@@ -6,6 +6,8 @@ use App\Domain\Accounting\Exceptions\ClosedFiscalPeriodException;
 use App\Domain\Accounting\Models\FiscalPeriod;
 use App\Domain\Audit\Services\AuditService;
 use App\Domain\Classification\Models\BusinessTransaction;
+use App\Domain\Fund\Exceptions\FundGlDiscrepancyException;
+use App\Domain\Fund\Services\FundGlReconciliationService;
 use App\Domain\Receivable\Exceptions\SubledgerGlDiscrepancyException;
 use App\Domain\Receivable\Services\SubledgerGlReconciliationService;
 use App\Models\User;
@@ -57,18 +59,21 @@ class FiscalPeriodService
     public function closePeriod(FiscalPeriod $period, User $user): FiscalPeriod
     {
         $discrepancyReport = null;
+        $fundDiscrepancyReport = null;
 
-        $closedPeriod = DB::transaction(function () use ($period, $user, &$discrepancyReport) {
+        $closedPeriod = DB::transaction(function () use ($period, $user, &$discrepancyReport, &$fundDiscrepancyReport) {
             $lockedPeriod = FiscalPeriod::withoutGlobalScopes()
                 ->where('id', $period->id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            $endDate = $lockedPeriod->end_date->format('Y-m-d');
+
             // P8.7 RSK-18 Gate: Block fiscal period close if Receivable Subledger vs GL Account 1210 has discrepancy
             $reconciliationService = app(SubledgerGlReconciliationService::class);
             $recon = $reconciliationService->reconcile(
                 organizationId: (int) $lockedPeriod->organization_id,
-                asOfDate: $lockedPeriod->end_date->format('Y-m-d'),
+                asOfDate: $endDate,
                 actor: $user
             );
 
@@ -82,6 +87,30 @@ class FiscalPeriodService
 
             if (! ($recon['receivable_reconciliation']['is_balanced'] ?? true) || ! empty($blockingExceptions)) {
                 $discrepancyReport = $recon;
+
+                return null;
+            }
+
+            // P9.7 RSK-F09 / RSK-F16 Gate: Block fiscal period close if Fund Subledger vs GL 21xx has discrepancy
+            $fundReconService = app(FundGlReconciliationService::class);
+            $fundRecon = $fundReconService->reconcile(
+                organizationId: (int) $lockedPeriod->organization_id,
+                asOfDate: $endDate,
+                actor: $user
+            );
+
+            $fundBlockingExceptions = array_values(array_filter(
+                $fundRecon['exceptions'] ?? [],
+                fn (array $ex) => in_array($ex['code'] ?? '', [
+                    'FUND_SUBLEDGER_GL_VARIANCE',
+                    'FUND_ALLOCATION_CACHE_MISMATCH',
+                    'FUND_COMMITMENT_CACHE_MISMATCH',
+                    'UNATTRIBUTED_FUND_GL_POSTING',
+                ], true)
+            ));
+
+            if (! ($fundRecon['summary']['is_balanced'] ?? true) || ! empty($fundBlockingExceptions)) {
+                $fundDiscrepancyReport = $fundRecon;
 
                 return null;
             }
@@ -142,6 +171,30 @@ class FiscalPeriodService
             throw new SubledgerGlDiscrepancyException(
                 "Penutupan periode fiskal '{$period->code}' diblokir: ditemukan selisih rekonsiliasi GL Akun 1210 terhadap Subledger Piutang sebesar Rp {$variance}.",
                 $discrepancyReport
+            );
+        }
+
+        if ($fundDiscrepancyReport !== null) {
+            AuditService::log(
+                action: 'PERIOD_CLOSE_BLOCKED_FUND_DISCREPANCY',
+                modelType: FiscalPeriod::class,
+                modelId: $period->id,
+                newValues: [
+                    'period_code' => $period->code,
+                    'as_of_date' => $period->end_date->format('Y-m-d'),
+                    'discrepancy' => $fundDiscrepancyReport['summary']['total_discrepancy'] ?? null,
+                    'exceptions' => $fundDiscrepancyReport['exceptions'] ?? [],
+                ],
+                notes: "Penutupan periode fiskal {$period->code} diblokir karena terdapat selisih rekonsiliasi Fund Subledger terhadap GL Akun 21xx.",
+                userId: $user->id,
+                organizationId: $period->organization_id
+            );
+
+            $variance = $fundDiscrepancyReport['summary']['total_discrepancy'] ?? '0.00';
+
+            throw new FundGlDiscrepancyException(
+                "Penutupan periode fiskal '{$period->code}' diblokir: ditemukan selisih rekonsiliasi GL Akun 21xx terhadap Fund Subledger sebesar Rp {$variance}.",
+                $fundDiscrepancyReport
             );
         }
 

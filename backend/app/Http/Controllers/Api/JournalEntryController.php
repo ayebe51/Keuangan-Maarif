@@ -2,8 +2,11 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Domain\Accounting\Models\Account;
 use App\Domain\Accounting\Models\JournalEntry;
 use App\Domain\Accounting\Services\JournalPostingService;
+use App\Domain\Fund\Exceptions\DirectFundControlAccountPostingException;
+use App\Domain\Fund\Models\Fund;
 use App\Domain\Organization\Services\TenantContext;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
@@ -70,6 +73,9 @@ class JournalEntryController extends Controller
 
         $validated['organization_id'] = $tenantId;
 
+        // P9.7 AD-F05 Preventive Guard: Block direct manual journal creation hitting Fund control accounts (21xx)
+        $this->assertNoDirectFundControlAccountPosting((int) $tenantId, $validated['lines']);
+
         $entry = $this->postingService->createDraft($validated, $request->user());
 
         return response()->json([
@@ -112,5 +118,46 @@ class JournalEntryController extends Controller
             'message' => 'Jurnal berhasil dibalik (reversed).',
             'data' => $reversal,
         ]);
+    }
+
+    /**
+     * Blocks direct manual journal lines targeting Fund control accounts (AD-F05).
+     *
+     * @param  array<int, array<string, mixed>>  $lines
+     */
+    private function assertNoDirectFundControlAccountPosting(int $organizationId, array $lines): void
+    {
+        $lineAccountIds = array_values(array_unique(array_map(
+            fn (array $line) => (int) $line['account_id'],
+            $lines
+        )));
+
+        if (empty($lineAccountIds)) {
+            return;
+        }
+
+        $fundBoundAccountIds = Fund::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->whereNotNull('account_id')
+            ->pluck('account_id')
+            ->map(fn ($id) => (int) $id)
+            ->all();
+
+        $accounts = Account::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->whereIn('id', $lineAccountIds)
+            ->get();
+
+        foreach ($accounts as $account) {
+            $isProtected = in_array((int) $account->id, $fundBoundAccountIds, true)
+                || ($account->is_postable && str_starts_with((string) $account->code, '21') && (string) $account->code !== '2200');
+
+            if ($isProtected) {
+                throw new DirectFundControlAccountPostingException(
+                    accountId: (int) $account->id,
+                    accountCode: (string) $account->code
+                );
+            }
+        }
     }
 }

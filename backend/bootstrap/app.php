@@ -15,6 +15,16 @@ use App\Domain\Accounting\Exceptions\UnpairedTransferException;
 use App\Domain\Bank\Exceptions\DuplicateImportException;
 use App\Domain\Bank\Exceptions\InvalidBankStatementFormatException;
 use App\Domain\Bank\Exceptions\UnsupportedBankFormatException;
+use App\Domain\Fund\Exceptions\DirectFundControlAccountPostingException;
+use App\Domain\Fund\Exceptions\ExcessiveFundReturnException;
+use App\Domain\Fund\Exceptions\FundAccountImmutableException;
+use App\Domain\Fund\Exceptions\FundCommitmentExceededException;
+use App\Domain\Fund\Exceptions\FundGlDiscrepancyException;
+use App\Domain\Fund\Exceptions\FundHasActiveBalanceException;
+use App\Domain\Fund\Exceptions\FundSelfApprovalException;
+use App\Domain\Fund\Exceptions\ImmutableFundLedgerException;
+use App\Domain\Fund\Exceptions\InvalidFundControlAccountException;
+use App\Domain\Fund\Exceptions\InvalidFundWorkflowStateException;
 use App\Domain\Fund\Exceptions\NegativeFundBalanceException;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Http\Middleware\AuditMiddleware;
@@ -159,6 +169,92 @@ return Application::configure(basePath: dirname(__DIR__))
                 'fund_code' => $e->fundCode,
                 'attempted_amount' => $e->attemptedAmount,
                 'available_amount' => $e->availableAmount,
+            ], 422);
+        });
+
+        $exceptions->render(function (FundAccountImmutableException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'FUND_ACCOUNT_IMMUTABLE',
+                'fund_code' => $e->fundCode,
+            ], 422);
+        });
+
+        $exceptions->render(function (FundHasActiveBalanceException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'FUND_HAS_ACTIVE_BALANCE',
+                'fund_code' => $e->fundCode,
+                'committed_amount' => $e->committedAmount,
+                'available_amount' => $e->availableAmount,
+            ], 422);
+        });
+
+        $exceptions->render(function (InvalidFundControlAccountException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'INVALID_FUND_CONTROL_ACCOUNT',
+                'account_code' => $e->accountCode,
+            ], 422);
+        });
+
+        $exceptions->render(function (InvalidFundWorkflowStateException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'INVALID_FUND_WORKFLOW_STATE',
+            ], 422);
+        });
+
+        $exceptions->render(function (FundSelfApprovalException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'FUND_SELF_APPROVAL_VIOLATION',
+                'actor_id' => $e->actorId,
+                'document_number' => $e->documentNumber,
+            ], 403);
+        });
+
+        $exceptions->render(function (FundCommitmentExceededException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'FUND_COMMITMENT_EXCEEDED',
+                'commitment_number' => $e->commitmentNumber,
+                'attempted_amount' => $e->attemptedAmount,
+                'remaining_amount' => $e->remainingAmount,
+            ], 422);
+        });
+
+        $exceptions->render(function (ExcessiveFundReturnException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'EXCESSIVE_FUND_RETURN',
+                'realization_number' => $e->realizationNumber,
+                'attempted_amount' => $e->attemptedAmount,
+                'returnable_amount' => $e->returnableAmount,
+            ], 422);
+        });
+
+        $exceptions->render(function (ImmutableFundLedgerException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'IMMUTABLE_FUND_LEDGER_VIOLATION',
+            ], 403);
+        });
+
+        $exceptions->render(function (FundGlDiscrepancyException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'FUND_GL_DISCREPANCY',
+                'reconciliation_report' => $e->reconciliationReport,
+            ], 422);
+        });
+
+        $exceptions->render(function (DirectFundControlAccountPostingException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'DIRECT_FUND_CONTROL_ACCOUNT_POSTING_BLOCKED',
+                'account_id' => $e->accountId,
+                'account_code' => $e->accountCode,
             ], 422);
         });
 

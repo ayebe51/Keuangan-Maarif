@@ -12,7 +12,12 @@ use App\Http\Controllers\Api\ClassificationRuleController;
 use App\Http\Controllers\Api\CounterpartyController;
 use App\Http\Controllers\Api\CreditBalanceController;
 use App\Http\Controllers\Api\FiscalPeriodController;
+use App\Http\Controllers\Api\FundAllocationController;
+use App\Http\Controllers\Api\FundCommitmentController;
 use App\Http\Controllers\Api\FundController;
+use App\Http\Controllers\Api\FundRealizationController;
+use App\Http\Controllers\Api\FundReportController;
+use App\Http\Controllers\Api\FundReturnController;
 use App\Http\Controllers\Api\JournalEntryController;
 use App\Http\Controllers\Api\OpeningBalanceController;
 use App\Http\Controllers\Api\OrganizationController;
@@ -86,13 +91,50 @@ Route::prefix('v1')->group(function () {
             // Master Data: Transaction Categories
             Route::apiResource('transaction-categories', TransactionCategoryController::class);
 
-            // Master Data: Funds & Allocations
+            // Master Data: Funds & Allocations (Phase 4 + Phase 9 Hardened)
             Route::get('/funds/{id}/summary', [FundController::class, 'summary'])->name('funds.summary');
+            Route::get('/funds/{id}/ledger', [FundController::class, 'ledger'])->name('funds.ledger');
+            Route::post('/funds/{id}/close', [FundController::class, 'close'])->name('funds.close');
             Route::post('/funds/{id}/allocate', [FundController::class, 'allocate'])->name('funds.allocate');
             Route::post('/funds/allocations/{allocationId}/commit', [FundController::class, 'commit'])->name('funds.commit');
             Route::post('/funds/allocations/{allocationId}/disburse', [FundController::class, 'disburse'])->name('funds.disburse');
             Route::post('/funds/allocations/{allocationId}/return', [FundController::class, 'returnFunds'])->name('funds.return');
             Route::apiResource('funds', FundController::class);
+
+            // Phase 9: GL-Integrated Fund Allocations (P9.2)
+            Route::post('/fund-allocations/{id}/submit', [FundAllocationController::class, 'submit'])->name('fund-allocations.submit');
+            Route::post('/fund-allocations/{id}/approve', [FundAllocationController::class, 'approve'])->name('fund-allocations.approve');
+            Route::post('/fund-allocations/{id}/reject', [FundAllocationController::class, 'reject'])->name('fund-allocations.reject');
+            Route::post('/fund-allocations/{id}/cancel', [FundAllocationController::class, 'cancel'])->name('fund-allocations.cancel');
+            Route::post('/fund-allocations/{id}/reverse', [FundAllocationController::class, 'reverse'])->name('fund-allocations.reverse');
+            Route::apiResource('fund-allocations', FundAllocationController::class)->only(['index', 'store', 'show']);
+
+            // Phase 9: Non-GL Fund Commitments / Encumbrance (P9.3)
+            Route::post('/fund-commitments/{id}/approve', [FundCommitmentController::class, 'approve'])->name('fund-commitments.approve');
+            Route::post('/fund-commitments/{id}/release', [FundCommitmentController::class, 'release'])->name('fund-commitments.release');
+            Route::post('/fund-commitments/{id}/cancel', [FundCommitmentController::class, 'cancel'])->name('fund-commitments.cancel');
+            Route::apiResource('fund-commitments', FundCommitmentController::class)->only(['index', 'store', 'show']);
+
+            // Phase 9: GL-Integrated Fund Realizations / Disbursements (P9.4 & P9.6)
+            Route::post('/fund-realizations/match-bank', [FundRealizationController::class, 'matchBank'])->name('fund-realizations.match-bank');
+            Route::post('/fund-realizations/{id}/submit', [FundRealizationController::class, 'submit'])->name('fund-realizations.submit');
+            Route::post('/fund-realizations/{id}/approve', [FundRealizationController::class, 'approve'])->name('fund-realizations.approve');
+            Route::post('/fund-realizations/{id}/reject', [FundRealizationController::class, 'reject'])->name('fund-realizations.reject');
+            Route::post('/fund-realizations/{id}/cancel', [FundRealizationController::class, 'cancel'])->name('fund-realizations.cancel');
+            Route::post('/fund-realizations/{id}/reverse', [FundRealizationController::class, 'reverse'])->name('fund-realizations.reverse');
+            Route::apiResource('fund-realizations', FundRealizationController::class)->only(['index', 'store', 'show']);
+
+            // Phase 9: GL-Integrated Fund Returns / LPJ Sisa Dana (P9.5)
+            Route::post('/fund-returns/{id}/submit', [FundReturnController::class, 'submit'])->name('fund-returns.submit');
+            Route::post('/fund-returns/{id}/approve', [FundReturnController::class, 'approve'])->name('fund-returns.approve');
+            Route::post('/fund-returns/{id}/reject', [FundReturnController::class, 'reject'])->name('fund-returns.reject');
+            Route::post('/fund-returns/{id}/cancel', [FundReturnController::class, 'cancel'])->name('fund-returns.cancel');
+            Route::post('/fund-returns/{id}/reverse', [FundReturnController::class, 'reverse'])->name('fund-returns.reverse');
+            Route::apiResource('fund-returns', FundReturnController::class)->only(['index', 'store', 'show']);
+
+            // Phase 9: Fund Subledger-to-GL Reconciliation & Dimensional Fund Position (P9.7)
+            Route::get('/reports/fund-gl-reconciliation', [FundReportController::class, 'glReconciliation'])->name('reports.fund-gl-reconciliation');
+            Route::get('/reports/fund-position', [FundReportController::class, 'position'])->name('reports.fund-position');
 
             // Master Data: Programs
             Route::apiResource('programs', ProgramController::class);
