@@ -10,7 +10,9 @@ use App\Domain\Accounting\Services\FiscalPeriodService;
 use App\Domain\Accounting\Services\JournalPostingService;
 use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Audit\Services\AuditService;
+use App\Domain\Bank\Models\BankTransaction;
 use App\Domain\Counterparty\Models\Counterparty;
+use App\Domain\Fund\Services\AllocationCalculationService;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Services\TenantContext;
@@ -20,6 +22,7 @@ use App\Domain\Receivable\Enums\CreditBalanceStatus;
 use App\Domain\Receivable\Enums\CreditBalanceType;
 use App\Domain\Receivable\Enums\CreditLedgerEventType;
 use App\Domain\Receivable\Enums\InvoiceStatus;
+use App\Domain\Receivable\Enums\PaymentMethod;
 use App\Domain\Receivable\Enums\PaymentReceiptStatus;
 use App\Domain\Receivable\Exceptions\CreditBalanceNotFoundException;
 use App\Domain\Receivable\Exceptions\CreditBalanceSelfApplicationException;
@@ -183,18 +186,43 @@ class CreditBalanceService
                 throw new InvalidArgumentException('Nominal saldo kredit harus lebih besar dari Rp 0,00.');
             }
 
+            // Non-locking probe so Level 0 fiscal_periods lock precedes Level 1 payment_receipts (P21.3 order)
+            $probeReceipt = PaymentReceipt::withoutGlobalScopes()->find($paymentReceiptId);
+            if (! $probeReceipt) {
+                throw new PaymentReceiptNotFoundException($paymentReceiptId);
+            }
+
+            $orgId = (int) $probeReceipt->organization_id;
+            $this->assertTenantAndActiveActor($actor, $orgId);
+
+            $effectiveDate = $creditDate ?? $probeReceipt->receipt_date->format('Y-m-d');
+
+            // Canonical Lock Order Level 0: fiscal_periods (with FOR UPDATE against TOCTOU)
+            $this->fiscalPeriodService->ensureDateInOpenPeriod($effectiveDate, $orgId, lockForUpdate: true);
+
             // Canonical Lock Order Level 1: payment_receipts
             $receipt = PaymentReceipt::withoutGlobalScopes()
                 ->where('id', $paymentReceiptId)
                 ->lockForUpdate()
-                ->first();
+                ->firstOrFail();
 
-            if (! $receipt) {
-                throw new PaymentReceiptNotFoundException($paymentReceiptId);
+            // DEC-P214-02: Unverified non-cash transfers cannot be parked into GL Account 2200
+            if ($receipt->payment_method !== PaymentMethod::CASH && $receipt->bank_transaction_id === null) {
+                throw new InvalidCreditBalanceUsageException(
+                    "Bukti penerimaan transfer bank {$receipt->receipt_number} belum terhubung ke mutasi bank Cash-In yang terverifikasi (DEC-P214-02)."
+                );
             }
-
-            $orgId = (int) $receipt->organization_id;
-            $this->assertTenantAndActiveActor($actor, $orgId);
+            if ($receipt->bank_transaction_id !== null) {
+                $bankTx = BankTransaction::withoutGlobalScopes()
+                    ->where('organization_id', $orgId)
+                    ->where('id', $receipt->bank_transaction_id)
+                    ->first();
+                if (! $bankTx || ! $bankTx->isCashIn()) {
+                    throw new InvalidCreditBalanceUsageException(
+                        "Mutasi bank #{$receipt->bank_transaction_id} pada {$receipt->receipt_number} tidak valid atau bukan Cash-In."
+                    );
+                }
+            }
 
             // Idempotency check with strict parameter verification (M-03)
             if ($idempotencyKey !== null) {
@@ -247,18 +275,13 @@ class CreditBalanceService
                 );
             }
 
-            $effectiveDate = $creditDate ?? $receipt->receipt_date->format('Y-m-d');
-
             // Verify via actual posted GL journal lines whether source is already posted to Account 2200
             $glSourceState = $this->unappliedGlVerifier->assertValidGlSourceForAllocation($receipt, $orgId);
             $sourceAlreadyInGl = $glSourceState['is_posted_in_2200'];
             $journalEntryId = $glSourceState['journal_entry_id'] ?? $receipt->gl_journal_entry_id;
 
-            // Canonical Lock Order Level 3: counterparty_credit_balances (strictly before Level 6 fiscal_periods)
+            // Canonical Lock Order Level 3: counterparty_credit_balances
             $creditNumber = $this->generateCreditNumber($orgId, $effectiveDate);
-
-            // Canonical Lock Order Level 6: fiscal_periods (with FOR UPDATE against TOCTOU)
-            $this->fiscalPeriodService->ensureDateInOpenPeriod($effectiveDate, $orgId, lockForUpdate: true);
 
             if (! $sourceAlreadyInGl) {
                 // Condition A: Cash not yet posted in GL -> Dr Bank (1120) / Cr Unapplied Cash (2200)
@@ -455,26 +478,19 @@ class CreditBalanceService
                 throw new InvalidCreditBalanceUsageException('Nominal penggunaan saldo kredit harus lebih besar dari Rp 0,00.');
             }
 
-            // Canonical Lock Order: Level 2 (receivables) -> Level 3 (counterparty_credit_balances) -> Level 6 (fiscal_periods)
-            $invoice = Receivable::withoutGlobalScopes()
-                ->where('id', $dto->invoiceId)
-                ->lockForUpdate()
-                ->first();
-
-            if (! $invoice) {
+            // Non-locking probes so row locks are acquired strictly in canonical deadlock-free order:
+            // Level 0: fiscal_periods -> Level 2: receivables -> Level 3: counterparty_credit_balances -> Level 4: receivable_allocations -> Level 5: receivable_ledger_entries -> Level 6: allocation_entitlements
+            $probeInvoice = Receivable::withoutGlobalScopes()->find($dto->invoiceId);
+            if (! $probeInvoice) {
                 throw new InvalidArgumentException("Tagihan / Invoice #{$dto->invoiceId} tidak ditemukan.");
             }
 
-            $credit = CounterpartyCreditBalance::withoutGlobalScopes()
-                ->where('id', $dto->creditBalanceId)
-                ->lockForUpdate()
-                ->first();
-
-            if (! $credit) {
+            $probeCredit = CounterpartyCreditBalance::withoutGlobalScopes()->find($dto->creditBalanceId);
+            if (! $probeCredit) {
                 throw new CreditBalanceNotFoundException($dto->creditBalanceId);
             }
 
-            $orgId = (int) $credit->organization_id;
+            $orgId = (int) $probeCredit->organization_id;
             $this->assertTenantAndActiveActor($actor, $orgId);
 
             // Idempotency replay check
@@ -486,8 +502,8 @@ class CreditBalanceService
 
                 if ($existingAlloc) {
                     if (
-                        (int) $existingAlloc->credit_balance_id !== (int) $credit->id
-                        || (int) $existingAlloc->receivable_id !== (int) $invoice->id
+                        (int) $existingAlloc->credit_balance_id !== (int) $probeCredit->id
+                        || (int) $existingAlloc->receivable_id !== (int) $probeInvoice->id
                         || bccomp((string) $existingAlloc->amount, $requested->getAmount(), 2) !== 0
                     ) {
                         throw new InvalidCreditBalanceUsageException(
@@ -500,10 +516,37 @@ class CreditBalanceService
             }
 
             // Cross-tenant check between credit balance and invoice
-            if ((int) $invoice->organization_id !== $orgId) {
+            if ((int) $probeInvoice->organization_id !== $orgId) {
                 throw new CrossTenantPaymentAllocationException(
-                    "Invoice #{$invoice->id} berada di organisasi #{$invoice->organization_id}, sedangkan saldo kredit #{$credit->id} berada di organisasi #{$orgId}."
+                    "Invoice #{$probeInvoice->id} berada di organisasi #{$probeInvoice->organization_id}, sedangkan saldo kredit #{$probeCredit->id} berada di organisasi #{$orgId}."
                 );
+            }
+
+            $applicationDate = $dto->applicationDate ?? now()->format('Y-m-d');
+
+            // Canonical Lock Order Level 0: fiscal_periods (with FOR UPDATE against TOCTOU & Fund-domain deadlocks)
+            $this->fiscalPeriodService->ensureDateInOpenPeriod($applicationDate, $orgId, lockForUpdate: true);
+
+            // Canonical Lock Order Level 2: receivables -> Level 3: counterparty_credit_balances
+            $invoice = Receivable::withoutGlobalScopes()
+                ->where('id', $dto->invoiceId)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $credit = CounterpartyCreditBalance::withoutGlobalScopes()
+                ->where('id', $dto->creditBalanceId)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            // Re-check idempotency under lock in case a concurrent worker committed while we waited
+            if ($dto->idempotencyKey !== null) {
+                $existingAlloc = ReceivableAllocation::withoutGlobalScopes()
+                    ->where('organization_id', $orgId)
+                    ->where('idempotency_key', $dto->idempotencyKey)
+                    ->first();
+                if ($existingAlloc) {
+                    return $existingAlloc->fresh(['receivable', 'creditBalance', 'journalEntry']);
+                }
             }
 
             // Maker-Checker guard (DEC-002): Fail-closed, tenant-scoped, NO SuperAdmin bypass, NO cross-tenant fallback
@@ -568,9 +611,6 @@ class CreditBalanceService
                 );
             }
 
-            // Effective application date (Level 6 lock acquired strictly after Levels 4–5)
-            $applicationDate = $dto->applicationDate ?? now()->format('Y-m-d');
-
             // GL Posting via Single Accounting Core: Dr 2200 / Cr 1210 (ZERO Bank Debit!)
             $unappliedAccount = $this->accountResolver->resolveUnappliedCashAccount($orgId);
             $receivableAccount = $this->resolveReceivableAccountForInvoice($invoice, $orgId);
@@ -581,9 +621,6 @@ class CreditBalanceService
 
             // Canonical Lock Order Level 5: receivable_ledger_entries
             $this->subledgerService->lockLatestEntry($orgId, (int) $invoice->counterparty_id);
-
-            // Canonical Lock Order Level 6: fiscal_periods (with row lock against TOCTOU)
-            $this->fiscalPeriodService->ensureDateInOpenPeriod($applicationDate, $orgId, lockForUpdate: true);
 
             $journalDraft = $this->postingService->createDraft([
                 'organization_id' => $orgId,
@@ -695,6 +732,12 @@ class CreditBalanceService
             $invoice->outstanding_amount = $newOutstanding->getAmount();
             $invoice->status = $newOutstanding->isZero() ? InvoiceStatus::PAID : InvoiceStatus::PARTIALLY_PAID;
             $invoice->save();
+
+            // P21.3 Full-Settlement Gate: release waiting internal allocation entitlements upon LUNAS via credit balance
+            if ($invoice->status === InvoiceStatus::PAID) {
+                app(AllocationCalculationService::class)
+                    ->releaseGatesForPaidReceivable((int) $invoice->id, $orgId);
+            }
 
             AuditService::log(
                 action: 'CREDIT_BALANCE_APPLIED_TO_INVOICE',

@@ -134,7 +134,7 @@ Route::prefix('v1')->group(function () {
             // Master Data: Transaction Categories
             Route::apiResource('transaction-categories', TransactionCategoryController::class);
 
-            // Master Data: Funds & Allocations (Phase 4 + Phase 9 Hardened)
+            // Master Data: Funds (Phase 9 Hardened; 4 legacy Phase 4 mutation routes decommissioned with 410 Gone under TD-F03)
             Route::get('/funds/{id}/summary', [FundController::class, 'summary'])->name('funds.summary');
             Route::get('/funds/{id}/ledger', [FundController::class, 'ledger'])->name('funds.ledger');
             Route::post('/funds/{id}/close', [FundController::class, 'close'])->name('funds.close');
@@ -237,6 +237,7 @@ Route::prefix('v1')->group(function () {
             // Phase 8: Payment Receipt & Allocation Engine (P8.4)
             Route::get('/payment-receipts/review-queue', [PaymentReceiptController::class, 'reviewQueue'])->name('payment-receipts.review-queue');
             Route::get('/payment-receipts/unapplied-summary', [CreditBalanceController::class, 'unappliedSummary'])->name('payment-receipts.unapplied-summary');
+            Route::post('/payment-receipts/{id}/link-bank-transaction', [PaymentReceiptController::class, 'linkBankTransaction'])->name('payment-receipts.link-bank-transaction');
             Route::post('/payment-receipts/{id}/mark-review', [PaymentReceiptController::class, 'markReview'])->name('payment-receipts.mark-review');
             Route::get('/payment-receipts/{id}/resolve-candidates', [PaymentReceiptController::class, 'resolveCandidates'])->name('payment-receipts.resolve-candidates');
             Route::get('/payment-receipts/{id}/allocations', [PaymentAllocationController::class, 'receiptHistory'])->name('payment-receipts.allocations');
@@ -244,6 +245,7 @@ Route::prefix('v1')->group(function () {
             Route::apiResource('payment-receipts', PaymentReceiptController::class)->only(['index', 'store', 'show']);
 
             Route::post('/receivable-allocations/auto-match', [PaymentAllocationController::class, 'autoMatch'])->name('receivable-allocations.auto-match');
+            Route::post('/receivable-allocations/multi', [PaymentAllocationController::class, 'storeMulti'])->name('receivable-allocations.multi');
             Route::post('/receivable-allocations/partial', [PaymentAllocationController::class, 'storePartial'])->name('receivable-allocations.partial');
             Route::post('/receivable-allocations/overpayment', [PaymentAllocationController::class, 'storeOverpayment'])->name('receivable-allocations.overpayment');
             Route::post('/receivable-allocations/{id}/reverse', [PaymentAllocationController::class, 'reverse'])->name('receivable-allocations.reverse');

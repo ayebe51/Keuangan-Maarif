@@ -13,6 +13,7 @@ use App\Models\User;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
 class BankTransactionController extends Controller
@@ -44,6 +45,17 @@ class BankTransactionController extends Controller
 
         if ($request->filled('direction')) {
             $query->where('direction', strtoupper($request->input('direction')));
+        }
+
+        if ($request->boolean('unlinked_receipt')) {
+            $query->where('direction', 'IN')
+                ->whereHas('bankAccount', fn ($bq) => $bq->where('is_active', true))
+                ->whereNotExists(function ($sub) use ($orgId) {
+                    $sub->select(DB::raw(1))
+                        ->from('payment_receipts')
+                        ->whereColumn('payment_receipts.bank_transaction_id', 'bank_transactions.id')
+                        ->where('payment_receipts.organization_id', $orgId);
+                });
         }
 
         if ($request->filled('status')) {
@@ -244,7 +256,7 @@ class BankTransactionController extends Controller
             return true;
         }
 
-        foreach (['bank.view', 'reconciliation.view', 'classification.view', 'audit.view'] as $permission) {
+        foreach (['bank.view', 'reconciliation.view', 'classification.view', 'receivable.view', 'receivable.allocate', 'receivable.create', 'audit.view'] as $permission) {
             try {
                 if ($user->hasPermissionTo($permission, 'sanctum') || $user->hasPermissionTo($permission)) {
                     return true;

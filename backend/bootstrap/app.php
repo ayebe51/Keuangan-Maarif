@@ -4,7 +4,9 @@ use App\Domain\Accounting\Exceptions\AlreadyPostedException;
 use App\Domain\Accounting\Exceptions\AlreadyReversedException;
 use App\Domain\Accounting\Exceptions\AmbiguousTransferPairingException;
 use App\Domain\Accounting\Exceptions\ClosedFiscalPeriodException;
+use App\Domain\Accounting\Exceptions\DirectControlAccountPostingException;
 use App\Domain\Accounting\Exceptions\ImmutableJournalException;
+use App\Domain\Accounting\Exceptions\InvalidBankTransferContextException;
 use App\Domain\Accounting\Exceptions\InvalidTransferPairingException;
 use App\Domain\Accounting\Exceptions\InvalidWorkflowStateException;
 use App\Domain\Accounting\Exceptions\NonPostableAccountException;
@@ -12,6 +14,7 @@ use App\Domain\Accounting\Exceptions\OpeningBalanceConfigurationException;
 use App\Domain\Accounting\Exceptions\SegregationOfDutiesException;
 use App\Domain\Accounting\Exceptions\UnbalancedJournalException;
 use App\Domain\Accounting\Exceptions\UnpairedTransferException;
+use App\Domain\Bank\Exceptions\BankTransactionNotFoundException;
 use App\Domain\Bank\Exceptions\DuplicateImportException;
 use App\Domain\Bank\Exceptions\InvalidBankStatementFormatException;
 use App\Domain\Bank\Exceptions\UnsupportedBankFormatException;
@@ -33,6 +36,7 @@ use App\Domain\Payroll\Exceptions\InvalidPayrollWorkflowException;
 use App\Domain\Payroll\Exceptions\PayrollGlDiscrepancyException;
 use App\Domain\Payroll\Exceptions\PayrollSelfApprovalException;
 use App\Domain\Payroll\Exceptions\UnauthorizedAttendanceScanException;
+use App\Domain\Receivable\Exceptions\BatchIdempotencyConflictException;
 use App\Domain\Reconciliation\Exceptions\AggregateMatchImbalanceException;
 use App\Domain\Reconciliation\Exceptions\AlreadyReconciledTransactionException;
 use App\Domain\Reconciliation\Exceptions\BankReconciliationPeriodCloseException;
@@ -147,6 +151,13 @@ return Application::configure(basePath: dirname(__DIR__))
                 'error' => 'INVALID_TRANSFER_PAIRING',
                 'source_transaction_id' => $e->sourceTransactionId,
                 'destination_transaction_id' => $e->destinationTransactionId,
+            ], 422);
+        });
+
+        $exceptions->render(function (InvalidBankTransferContextException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'INVALID_BANK_TRANSFER_CONTEXT',
             ], 422);
         });
 
@@ -298,6 +309,24 @@ return Application::configure(basePath: dirname(__DIR__))
             ], 422);
         });
 
+        $exceptions->render(function (DirectControlAccountPostingException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'DIRECT_CONTROL_ACCOUNT_POSTING_BLOCKED',
+                'account_id' => $e->accountId,
+                'account_code' => $e->accountCode,
+                'required_module' => $e->requiredModule,
+            ], 422);
+        });
+
+        $exceptions->render(function (BatchIdempotencyConflictException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'IDEMPOTENCY_CONFLICT',
+                'idempotency_key' => $e->idempotencyKey,
+            ], 409);
+        });
+
         $exceptions->render(function (ReconciliationImbalanceException $e, Request $request) {
             return response()->json([
                 'message' => $e->getMessage(),
@@ -364,6 +393,14 @@ return Application::configure(basePath: dirname(__DIR__))
                 'error' => 'BANK_RECONCILIATION_PERIOD_CLOSE_BLOCKED',
                 'blocking_details' => $e->blockingDetails,
             ], 422);
+        });
+
+        $exceptions->render(function (BankTransactionNotFoundException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'BANK_TRANSACTION_NOT_FOUND',
+                'bank_transaction_id' => $e->bankTransactionId,
+            ], 404);
         });
 
         $exceptions->render(function (DuplicateImportException $e, Request $request) {

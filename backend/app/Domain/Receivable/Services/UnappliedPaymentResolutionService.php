@@ -10,6 +10,7 @@ use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\DTOs\ResolveUnappliedPaymentDTO;
+use App\Domain\Receivable\Enums\PaymentMethod;
 use App\Domain\Receivable\Enums\PaymentReceiptStatus;
 use App\Domain\Receivable\Exceptions\InactiveActorException;
 use App\Domain\Receivable\Exceptions\PaymentReceiptNotFoundException;
@@ -69,6 +70,13 @@ class UnappliedPaymentResolutionService
 
             if ($receipt->isFullyAllocated()) {
                 throw new InvalidArgumentException("Bukti penerimaan {$receipt->receipt_number} tidak memiliki saldo belum teralokasi.");
+            }
+
+            // DEC-P214-02: Unverified non-cash transfer claims MUST be linked to a verified Cash-In BankTransaction first
+            if ($receipt->payment_method !== PaymentMethod::CASH && $receipt->bank_transaction_id === null) {
+                throw new InvalidArgumentException(
+                    "Bukti penerimaan transfer bank {$receipt->receipt_number} belum terhubung ke mutasi bank Cash-In yang terverifikasi (DEC-P214-02). Hubungkan mutasi bank terlebih dahulu sebelum menyelesaikan pembayaran."
+                );
             }
 
             // Validate counterparty is valid active ROLE_SCHOOL in same tenant

@@ -5,7 +5,9 @@ namespace App\Http\Controllers\Api;
 use App\Domain\Accounting\Exceptions\ClosedFiscalPeriodException;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
+use App\Domain\Receivable\DTOs\AllocateMultiPaymentDTO;
 use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
+use App\Domain\Receivable\Exceptions\BatchIdempotencyConflictException;
 use App\Domain\Receivable\Exceptions\ClosedPeriodPaymentAllocationException;
 use App\Domain\Receivable\Exceptions\CrossTenantPaymentAllocationException;
 use App\Domain\Receivable\Exceptions\InactiveActorException;
@@ -134,6 +136,67 @@ class PaymentAllocationController extends Controller
         $validated['idempotency_key'] = $request->header('Idempotency-Key') ?? $request->input('idempotency_key');
 
         return $this->executeAllocation($validated, $user, (bool) ($validated['allow_partial'] ?? false), true);
+    }
+
+    /**
+     * Atomic all-or-nothing multi-invoice allocation across any BillingType (DEC-P214-03).
+     * POST /api/v1/receivable-allocations/multi
+     */
+    public function storeMulti(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (! $this->canAllocate($user)) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melakukan alokasi pembayaran multi-tagihan.'], 403);
+        }
+
+        $validated = $request->validate([
+            'payment_receipt_id' => 'required|integer',
+            'counterparty_id' => 'nullable|integer',
+            'allocation_date' => 'nullable|date',
+            'remaining_action' => 'nullable|string|in:keep_unallocated,park_as_credit',
+            'notes' => 'nullable|string|max:500',
+            'idempotency_key' => 'nullable|string|max:120',
+            'allocations' => 'required|array|min:1',
+            'allocations.*.receivable_id' => 'required|integer',
+            'allocations.*.amount' => 'required|numeric|min:0.01',
+        ]);
+
+        $validated['idempotency_key'] = $request->header('Idempotency-Key') ?? ($validated['idempotency_key'] ?? null);
+
+        try {
+            $dto = AllocateMultiPaymentDTO::fromArray($validated);
+            $result = $this->allocationEngine->allocateMulti($dto, $user);
+
+            return response()->json([
+                'message' => ($result['replayed'] ?? false)
+                    ? 'Permintaan alokasi multi-tagihan telah diproses sebelumnya (idempotent replay).'
+                    : 'Alokasi multi-tagihan berhasil diposting secara atomik.',
+                'data' => $result,
+            ], ($result['replayed'] ?? false) ? 200 : 201);
+        } catch (PaymentReceiptNotFoundException $e) {
+            return response()->json(['message' => $e->getMessage()], 404);
+        } catch (BatchIdempotencyConflictException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'IDEMPOTENCY_CONFLICT',
+                'idempotency_key' => $e->idempotencyKey,
+            ], 409);
+        } catch (PaymentReceiptSelfApprovalException|CrossTenantPaymentAllocationException|CrossTenantViolationException|InactiveActorException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        } catch (ClosedFiscalPeriodException $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        } catch (
+            InvoiceNotEligibleForPaymentException|
+            PaymentAlreadyAllocatedException|
+            PaymentAmountMismatchException|
+            InsufficientReceiptBalanceException|
+            InsufficientOutstandingAmountException|
+            InvalidCreditBalanceUsageException|
+            ClosedPeriodPaymentAllocationException|
+            InvalidArgumentException $e
+        ) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
     }
 
     /**

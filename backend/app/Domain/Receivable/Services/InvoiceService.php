@@ -619,7 +619,21 @@ class InvoiceService
             $query->where('counterparty_id', (int) $filters['counterparty_id']);
         }
 
-        if (! empty($filters['status'])) {
+        if (! empty($filters['open_only'])) {
+            $query->whereIn('status', [
+                InvoiceStatus::ISSUED->value,
+                InvoiceStatus::PARTIALLY_PAID->value,
+                InvoiceStatus::OVERDUE->value,
+                InvoiceStatus::OUTSTANDING->value,
+            ])->where('outstanding_amount', '>', '0.00');
+        } elseif (! empty($filters['statuses'])) {
+            $statuses = is_array($filters['statuses'])
+                ? $filters['statuses']
+                : array_values(array_filter(array_map('trim', explode(',', (string) $filters['statuses']))));
+            if (! empty($statuses)) {
+                $query->whereIn('status', $statuses);
+            }
+        } elseif (! empty($filters['status'])) {
             $query->where('status', $filters['status']);
         }
 

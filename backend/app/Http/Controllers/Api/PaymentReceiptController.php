@@ -2,10 +2,12 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Domain\Bank\Exceptions\BankTransactionNotFoundException;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\Exceptions\DuplicatePaymentSourceException;
+use App\Domain\Receivable\Exceptions\InvalidBankTransactionLinkException;
 use App\Domain\Receivable\Exceptions\PaymentReceiptNotFoundException;
 use App\Domain\Receivable\Services\PaymentAllocationEngine;
 use App\Domain\Receivable\Services\PaymentReceiptService;
@@ -121,6 +123,63 @@ class PaymentReceiptController extends Controller
             return response()->json(['data' => $receipt]);
         } catch (PaymentReceiptNotFoundException $e) {
             return response()->json(['message' => $e->getMessage()], 404);
+        }
+    }
+
+    /**
+     * Links an unverified transfer-claim PaymentReceipt to a confirmed Cash-In BankTransaction (DEC-P214-02).
+     */
+    public function linkBankTransaction(Request $request, int $id): JsonResponse
+    {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.allocate', 'receivable.create', 'journal.approve'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.allocate atau receivable.create diperlukan untuk menghubungkan mutasi bank.');
+        }
+
+        $validated = $request->validate([
+            'bank_transaction_id' => 'required|integer',
+        ]);
+
+        try {
+            $linked = $this->receiptService->linkBankTransaction(
+                receiptId: $id,
+                bankTransactionId: (int) $validated['bank_transaction_id'],
+                actor: $request->user()
+            );
+
+            return response()->json([
+                'message' => 'Mutasi bank terverifikasi berhasil dihubungkan ke bukti penerimaan pembayaran.',
+                'data' => $linked,
+            ], 200);
+        } catch (BankTransactionNotFoundException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'BANK_TRANSACTION_NOT_FOUND',
+            ], 404);
+        } catch (PaymentReceiptNotFoundException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'PAYMENT_RECEIPT_NOT_FOUND',
+            ], 404);
+        } catch (DuplicatePaymentSourceException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'DUPLICATE_PAYMENT_SOURCE',
+            ], 409);
+        } catch (CrossTenantViolationException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'CROSS_TENANT_VIOLATION',
+            ], 403);
+        } catch (InvalidBankTransactionLinkException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => $e->errorCode,
+            ], 422);
+        } catch (InvalidArgumentException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'INVALID_BANK_TRANSACTION_LINK',
+            ], 422);
         }
     }
 

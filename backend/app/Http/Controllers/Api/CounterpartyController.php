@@ -9,6 +9,7 @@ use App\Domain\Organization\Services\TenantContext;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class CounterpartyController extends Controller
 {
@@ -23,7 +24,7 @@ class CounterpartyController extends Controller
         }
 
         $tenantId = TenantContext::getTenantId();
-        $query = Counterparty::where('organization_id', $tenantId)->with(['aliases']);
+        $query = Counterparty::where('organization_id', $tenantId)->with(['aliases', 'schoolProfile']);
 
         if ($request->has('role')) {
             $query->where('role', $request->query('role'));
@@ -34,12 +35,17 @@ class CounterpartyController extends Controller
         }
 
         if ($request->filled('q')) {
-            $search = '%'.$request->query('q').'%';
-            $query->where(function ($q) use ($search) {
-                $q->where('name', 'ilike', $search)
-                    ->orWhere('code', 'ilike', $search)
-                    ->orWhereHas('aliases', function ($aq) use ($search) {
-                        $aq->where('alias_name', 'ilike', $search);
+            $search = '%'.trim((string) $request->query('q')).'%';
+            $likeOp = DB::connection()->getDriverName() === 'pgsql' ? 'ilike' : 'like';
+            $query->where(function ($q) use ($search, $likeOp) {
+                $q->where('name', $likeOp, $search)
+                    ->orWhere('code', $likeOp, $search)
+                    ->orWhereHas('aliases', function ($aq) use ($search, $likeOp) {
+                        $aq->where('alias_name', $likeOp, $search);
+                    })
+                    ->orWhereHas('schoolProfile', function ($spq) use ($search, $likeOp) {
+                        $spq->where('district_name', $likeOp, $search)
+                            ->orWhere('briva_number', $likeOp, $search);
                     });
             });
         }

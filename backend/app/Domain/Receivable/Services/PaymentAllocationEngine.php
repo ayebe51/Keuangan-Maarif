@@ -11,17 +11,20 @@ use App\Domain\Accounting\Services\JournalPostingService;
 use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Audit\Services\AuditService;
 use App\Domain\Bank\Models\BankAccount;
+use App\Domain\Bank\Models\BankTransaction;
 use App\Domain\Classification\Models\BusinessTransaction;
 use App\Domain\Fund\Services\AllocationCalculationService;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Services\TenantContext;
+use App\Domain\Receivable\DTOs\AllocateMultiPaymentDTO;
 use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\Enums\AllocationStatus;
 use App\Domain\Receivable\Enums\InvoiceStatus;
 use App\Domain\Receivable\Enums\PaymentMethod;
 use App\Domain\Receivable\Enums\PaymentReceiptStatus;
 use App\Domain\Receivable\Enums\ReceivableMatchStatus;
+use App\Domain\Receivable\Exceptions\BatchIdempotencyConflictException;
 use App\Domain\Receivable\Exceptions\CrossTenantPaymentAllocationException;
 use App\Domain\Receivable\Exceptions\InactiveActorException;
 use App\Domain\Receivable\Exceptions\InsufficientOutstandingAmountException;
@@ -39,6 +42,7 @@ use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Collection;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -69,17 +73,15 @@ class PaymentAllocationEngine
 
         try {
             return DB::transaction(function () use ($dto, $actor) {
-                // Canonical Lock Order Level 1: Lock PaymentReceipt
-                $receipt = PaymentReceipt::withoutGlobalScopes()
-                    ->where('id', $dto->paymentReceiptId)
-                    ->lockForUpdate()
-                    ->first();
+                // Non-locking probes so row locks are acquired strictly in canonical deadlock-free order:
+                // Level 0: fiscal_periods -> Level 1: payment_receipts -> Level 2: receivables -> Level 3: credit_balances -> Level 4: receivable_allocations -> Level 5: receivable_ledger_entries -> Level 6: allocation_entitlements
+                $probeReceipt = PaymentReceipt::withoutGlobalScopes()->find($dto->paymentReceiptId);
 
-                if (! $receipt) {
+                if (! $probeReceipt) {
                     throw new PaymentReceiptNotFoundException($dto->paymentReceiptId);
                 }
 
-                $orgId = (int) $receipt->organization_id;
+                $orgId = (int) $probeReceipt->organization_id;
 
                 // Tenant Isolation & Active Actor/Organization Guard
                 $this->assertTenantAndActiveActor($actor, $orgId);
@@ -103,7 +105,7 @@ class PaymentAllocationEngine
                             && bccomp((string) ($existingAlloc->overpayment_amount ?? '0.00'), '0.00', 2) > 0;
 
                         if (
-                            (int) $existingAlloc->payment_receipt_id !== (int) $receipt->id
+                            (int) $existingAlloc->payment_receipt_id !== (int) $probeReceipt->id
                             || (int) $existingAlloc->receivable_id !== (int) $dto->invoiceId
                             || $requestedMismatch
                             || $overpayModeMismatch
@@ -113,6 +115,38 @@ class PaymentAllocationEngine
                             );
                         }
 
+                        return $existingAlloc->fresh(['receivable', 'paymentReceipt', 'journalEntry', 'generatedOverpaymentCredit']);
+                    }
+                }
+
+                $probeInvoice = Receivable::withoutGlobalScopes()->find($dto->invoiceId);
+                if (! $probeInvoice) {
+                    throw new InvalidArgumentException("Tagihan / Invoice #{$dto->invoiceId} tidak ditemukan.");
+                }
+                if ((int) $probeInvoice->organization_id !== $orgId) {
+                    throw new CrossTenantPaymentAllocationException(
+                        "Invoice #{$probeInvoice->id} belongs to organization {$probeInvoice->organization_id}, while payment belongs to {$orgId}."
+                    );
+                }
+
+                $allocationDate = $dto->allocationDate ?? $probeReceipt->receipt_date->format('Y-m-d');
+
+                // Canonical Lock Order Level 0: fiscal_periods (with FOR UPDATE against TOCTOU & Fund-domain deadlocks)
+                $this->fiscalPeriodService->ensureDateInOpenPeriod($allocationDate, $orgId, lockForUpdate: true);
+
+                // Canonical Lock Order Level 1: Lock PaymentReceipt
+                $receipt = PaymentReceipt::withoutGlobalScopes()
+                    ->where('id', $dto->paymentReceiptId)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                // Re-check idempotency under lock in case a concurrent worker committed while we waited
+                if ($dto->idempotencyKey !== null) {
+                    $existingAlloc = ReceivableAllocation::withoutGlobalScopes()
+                        ->where('organization_id', $orgId)
+                        ->where('idempotency_key', $dto->idempotencyKey)
+                        ->first();
+                    if ($existingAlloc) {
                         return $existingAlloc->fresh(['receivable', 'paymentReceipt', 'journalEntry', 'generatedOverpaymentCredit']);
                     }
                 }
@@ -128,6 +162,9 @@ class PaymentAllocationEngine
                     );
                 }
 
+                // DEC-P214-02: Bank transfers MUST be linked to a verified Cash-In BankTransaction before allocation
+                $this->assertReceiptVerifiedForAllocation($receipt, $orgId);
+
                 // Maker-Checker validation (DEC-002): Fail-closed, tenant-scoped, NO SuperAdmin bypass, NO cross-tenant fallback
                 $draftMaker = $this->resolveJournalMaker($receipt->created_by, $orgId, $actor);
 
@@ -135,18 +172,7 @@ class PaymentAllocationEngine
                 $invoice = Receivable::withoutGlobalScopes()
                     ->where('id', $dto->invoiceId)
                     ->lockForUpdate()
-                    ->first();
-
-                if (! $invoice) {
-                    throw new InvalidArgumentException("Tagihan / Invoice #{$dto->invoiceId} tidak ditemukan.");
-                }
-
-                // Cross-tenant check
-                if ((int) $invoice->organization_id !== $orgId) {
-                    throw new CrossTenantPaymentAllocationException(
-                        "Invoice #{$invoice->id} belongs to organization {$invoice->organization_id}, while payment belongs to {$orgId}."
-                    );
-                }
+                    ->firstOrFail();
 
                 // Invoice status eligibility
                 $eligibleStatuses = [
@@ -182,9 +208,6 @@ class PaymentAllocationEngine
                 if ($receipt->currency !== 'IDR') {
                     throw new InvalidArgumentException("Mata uang pembayaran '{$receipt->currency}' tidak didukung.");
                 }
-
-                // Effective allocation date (locked at Canonical Level 6 strictly after Levels 3–5)
-                $allocationDate = $dto->allocationDate ?? $receipt->receipt_date->format('Y-m-d');
 
                 // Resolve allocatedAmount vs overpaymentAmount according to mode
                 $availableReceipt = Money::of($receipt->unallocated_amount);
@@ -326,9 +349,6 @@ class PaymentAllocationEngine
 
                 // Canonical Lock Order Level 5: receivable_ledger_entries
                 $this->subledgerService->lockLatestEntry($orgId, (int) $invoice->counterparty_id);
-
-                // Canonical Lock Order Level 6: fiscal_periods (with FOR UPDATE against TOCTOU)
-                $this->fiscalPeriodService->ensureDateInOpenPeriod($allocationDate, $orgId, lockForUpdate: true);
 
                 $draft = $this->postingService->createDraft($journalDraftData, $draftMaker);
                 $postedJournal = $this->postingService->post($draft, $actor);
@@ -516,6 +536,422 @@ class PaymentAllocationEngine
     }
 
     /**
+     * Atomic all-or-nothing multi-invoice orchestrator (DEC-P214-03) built exclusively atop
+     * PaymentAllocationEngine::allocate() and CreditBalanceService::recordFromUnappliedReceipt().
+     *
+     * Guarantees:
+     * - Zero parallel payment/accounting engine: every invoice settlement flows through allocate()
+     * - Strict same-madrasah invariant (RSK-06) validated before any mutation
+     * - Canonical deadlock-free lock order (P21.3): fiscal_periods (L0) -> payment_receipts (L1) -> receivables ORDER BY id ASC (L2)
+     * - Batch-level idempotency with canonical payload SHA-256 fingerprint (409 on payload conflict)
+     * - Exclusive remaining handling: keep_unallocated OR park_as_credit (Account 2200), never both
+     *
+     * @return array{
+     *     payment_receipt: PaymentReceipt,
+     *     allocations: list<ReceivableAllocation>,
+     *     credit_balance: ?CounterpartyCreditBalance,
+     *     allocated_count: int,
+     *     total_allocated_amount: string,
+     *     parked_credit_amount: string,
+     *     remaining_unallocated_amount: string,
+     *     remaining_action: string,
+     *     replayed: bool
+     * }
+     */
+    public function allocateMulti(AllocateMultiPaymentDTO $dto, User $actor): array
+    {
+        // 1. Validate & normalize input lines before acquiring any lock
+        $seenIds = [];
+        $normalizedLines = [];
+        $totalRequested = Money::zero();
+
+        foreach ($dto->allocations as $line) {
+            $invId = (int) $line['receivable_id'];
+            if (isset($seenIds[$invId])) {
+                throw new InvalidArgumentException("Tagihan #{$invId} tercantum lebih dari satu kali dalam satu batch alokasi.");
+            }
+            $seenIds[$invId] = true;
+
+            $lineAmt = Money::of($line['amount']);
+            if (! $lineAmt->isPositive()) {
+                throw new InvalidArgumentException("Nominal alokasi untuk tagihan #{$invId} harus lebih besar dari Rp 0,00.");
+            }
+
+            $normalizedLines[$invId] = $lineAmt->getAmount();
+            $totalRequested = $totalRequested->add($lineAmt);
+        }
+
+        // Deterministic ordering by receivable_id ASC prevents deadlocks across concurrent batches
+        ksort($normalizedLines, SORT_NUMERIC);
+        $sortedInvoiceIds = array_keys($normalizedLines);
+
+        // 2. Non-locking probe of receipt so advisory lock & Level 0 fiscal_periods lock are acquired first
+        $probeReceipt = PaymentReceipt::withoutGlobalScopes()->find($dto->paymentReceiptId);
+        if (! $probeReceipt) {
+            throw new PaymentReceiptNotFoundException($dto->paymentReceiptId);
+        }
+
+        $orgId = (int) $probeReceipt->organization_id;
+        $this->assertTenantAndActiveActor($actor, $orgId);
+
+        $allocationDate = $dto->allocationDate ?? $probeReceipt->receipt_date->format('Y-m-d');
+
+        $batchKeyHash = $dto->idempotencyKey !== null
+            ? substr(hash('sha256', $dto->idempotencyKey), 0, 24)
+            : null;
+
+        $canonicalAllocationsForHash = [];
+        foreach ($normalizedLines as $invId => $amtStr) {
+            $canonicalAllocationsForHash[] = ['receivable_id' => $invId, 'amount' => $amtStr];
+        }
+
+        $payloadFingerprint = hash('sha256', json_encode([
+            'payment_receipt_id' => $dto->paymentReceiptId,
+            'allocations' => $canonicalAllocationsForHash,
+            'remaining_action' => $dto->remainingAction,
+            'allocation_date' => $allocationDate,
+        ], JSON_UNESCAPED_SLASHES));
+
+        try {
+            return DB::transaction(function () use (
+                $dto,
+                $actor,
+                $orgId,
+                $allocationDate,
+                $batchKeyHash,
+                $payloadFingerprint,
+                $normalizedLines,
+                $sortedInvoiceIds,
+                $totalRequested
+            ) {
+                // C-M2: Serialize concurrent batches sharing the same (org, Idempotency-Key) on PostgreSQL
+                // strictly BEFORE Level 0 fiscal_periods so cross-period / cross-receipt / disjoint-invoice
+                // duplicate keys never race into HTTP 500 or partial commits (zero DDL, auto-released on commit/rollback).
+                if ($batchKeyHash !== null && DB::getDriverName() === 'pgsql') {
+                    $lockInt = unpack('l', hex2bin(substr($batchKeyHash, 0, 8)))[1];
+                    DB::selectOne('SELECT pg_advisory_xact_lock(?, ?)', [$orgId, $lockInt]);
+                }
+
+                // 3. Canonical Lock Order Level 0: fiscal_periods (serializes batch idempotency & period close cleanly)
+                $this->fiscalPeriodService->ensureDateInOpenPeriod($allocationDate, $orgId, lockForUpdate: true);
+
+                // 4. Canonical Lock Order Level 1: payment_receipts
+                $receipt = PaymentReceipt::withoutGlobalScopes()
+                    ->where('id', $dto->paymentReceiptId)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+
+                // 5. Batch-Level Idempotency Verification under advisory + L0 + L1 lock
+                if ($batchKeyHash !== null) {
+                    $replayed = $this->resolveExistingMultiBatchIdempotency(
+                        orgId: $orgId,
+                        batchKeyHash: $batchKeyHash,
+                        dto: $dto,
+                        receipt: $receipt,
+                        normalizedLines: $normalizedLines,
+                        payloadFingerprint: $payloadFingerprint
+                    );
+                    if ($replayed !== null) {
+                        return $replayed;
+                    }
+                }
+
+                // 6. Receipt Eligibility, Maker-Checker (DEC-002), & Bank Verification (DEC-P214-02)
+                if ($receipt->isFullyAllocated()) {
+                    throw new PaymentAlreadyAllocatedException($receipt->receipt_number);
+                }
+
+                if ($receipt->status === PaymentReceiptStatus::REJECTED) {
+                    throw new InvalidArgumentException(
+                        "Bukti penerimaan {$receipt->receipt_number} berstatus REJECTED dan tidak dapat dialokasikan."
+                    );
+                }
+
+                $this->assertReceiptVerifiedForAllocation($receipt, $orgId);
+                $this->resolveJournalMaker($receipt->created_by, $orgId, $actor);
+
+                $availableReceipt = Money::of($receipt->unallocated_amount);
+                if ($totalRequested->isGreaterThan($availableReceipt)) {
+                    throw new InsufficientReceiptBalanceException(
+                        $totalRequested->getAmount(),
+                        $availableReceipt->getAmount(),
+                        $receipt->receipt_number
+                    );
+                }
+
+                // 7. Canonical Lock Order Level 2: Lock ALL target receivables strictly ORDER BY id ASC
+                $lockedInvoices = Receivable::withoutGlobalScopes()
+                    ->where('organization_id', $orgId)
+                    ->whereIn('id', $sortedInvoiceIds)
+                    ->orderBy('id', 'asc')
+                    ->lockForUpdate()
+                    ->get()
+                    ->keyBy('id');
+
+                $eligibleStatuses = [
+                    InvoiceStatus::ISSUED,
+                    InvoiceStatus::PARTIALLY_PAID,
+                    InvoiceStatus::OVERDUE,
+                    InvoiceStatus::OUTSTANDING,
+                ];
+
+                $expectedCounterpartyId = $receipt->counterparty_id ? (int) $receipt->counterparty_id : $dto->counterpartyId;
+
+                foreach ($sortedInvoiceIds as $invId) {
+                    /** @var ?Receivable $inv */
+                    $inv = $lockedInvoices->get($invId);
+                    if (! $inv) {
+                        $foreign = Receivable::withoutGlobalScopes()->find($invId);
+                        if ($foreign && (int) $foreign->organization_id !== $orgId) {
+                            throw new CrossTenantPaymentAllocationException(
+                                "Invoice #{$invId} belongs to organization {$foreign->organization_id}, while payment belongs to {$orgId}."
+                            );
+                        }
+                        throw new InvalidArgumentException("Tagihan / Invoice #{$invId} tidak ditemukan pada organisasi aktif.");
+                    }
+
+                    if ($expectedCounterpartyId === null) {
+                        $expectedCounterpartyId = (int) $inv->counterparty_id;
+                    } elseif ((int) $inv->counterparty_id !== $expectedCounterpartyId) {
+                        throw new InvoiceNotEligibleForPaymentException(
+                            $inv->receivable_number,
+                            "Tagihan {$inv->receivable_number} milik lembaga #{$inv->counterparty_id}, tidak cocok dengan lembaga pembayaran #{$expectedCounterpartyId} (RSK-06)."
+                        );
+                    }
+
+                    if (! in_array($inv->status, $eligibleStatuses, true)) {
+                        throw new InvoiceNotEligibleForPaymentException(
+                            $inv->receivable_number,
+                            "Status invoice {$inv->receivable_number} adalah '{$inv->status->value}' dan tidak dapat menerima alokasi pembayaran."
+                        );
+                    }
+
+                    $invOutstanding = Money::of($inv->outstanding_amount);
+                    $lineAmount = Money::of($normalizedLines[$invId]);
+                    if (! $invOutstanding->isPositive() || $lineAmount->isGreaterThan($invOutstanding)) {
+                        throw new InsufficientOutstandingAmountException(
+                            $lineAmount->getAmount(),
+                            $invOutstanding->getAmount(),
+                            $inv->receivable_number
+                        );
+                    }
+                }
+
+                if ($expectedCounterpartyId === null) {
+                    throw new InvalidArgumentException('Identitas madrasah (counterparty_id) tidak dapat ditentukan untuk batch alokasi.');
+                }
+
+                // 8. Execute each invoice settlement exclusively via $this->allocate() (Zero Second Engine)
+                $allocations = [];
+                foreach ($sortedInvoiceIds as $invId) {
+                    $lineKey = $batchKeyHash !== null ? "mb:{$batchKeyHash}:{$invId}" : null;
+
+                    $singleDto = new AllocatePaymentDTO(
+                        paymentReceiptId: $receipt->id,
+                        invoiceId: $invId,
+                        allocationDate: $allocationDate,
+                        notes: $dto->notes ?? "Alokasi multi-tagihan {$receipt->receipt_number}",
+                        allocationAmount: $normalizedLines[$invId],
+                        allowPartial: true,
+                        allowOverpayment: false,
+                        idempotencyKey: $lineKey
+                    );
+
+                    $allocations[] = $this->allocate($singleDto, $actor);
+                }
+
+                // 9. Handle remaining payment amount exclusively (keep_unallocated OR park_as_credit)
+                $receipt->refresh();
+                $creditBalance = null;
+                $remainingMoney = Money::of($receipt->unallocated_amount);
+
+                if ($dto->remainingAction === AllocateMultiPaymentDTO::REMAINING_PARK_AS_CREDIT && $remainingMoney->isPositive()) {
+                    $creditKey = $batchKeyHash !== null ? "mb:{$batchKeyHash}:credit" : null;
+                    $creditBalance = $this->creditBalanceService->recordFromUnappliedReceipt(
+                        paymentReceiptId: $receipt->id,
+                        counterpartyId: $expectedCounterpartyId,
+                        amount: $remainingMoney->getAmount(),
+                        actor: $actor,
+                        creditDate: $allocationDate,
+                        notes: $dto->notes
+                            ? "{$dto->notes} (Sisa diparkir ke Saldo Kredit 2200)"
+                            : "Sisa pembayaran {$receipt->receipt_number} diparkir ke Saldo Kredit Madrasah (2200)",
+                        idempotencyKey: $creditKey
+                    );
+                    $receipt->refresh();
+                }
+
+                // 10. Persist compact batch provenance metadata for exact idempotency replay & conflict checks
+                if ($batchKeyHash !== null) {
+                    $meta = is_array($receipt->metadata) ? $receipt->metadata : [];
+                    $meta['multi_batches'][$batchKeyHash] = [
+                        'idempotency_key' => $dto->idempotencyKey,
+                        'payload_hash' => $payloadFingerprint,
+                        'remaining_action' => $dto->remainingAction,
+                        'allocation_ids' => array_map(fn (ReceivableAllocation $a) => $a->id, $allocations),
+                        'credit_balance_id' => $creditBalance?->id,
+                        'executed_at' => now()->toIso8601String(),
+                    ];
+                    $receipt->metadata = $meta;
+                    $receipt->save();
+                }
+
+                $freshReceipt = $receipt->fresh(['bankAccount', 'counterparty', 'bankTransaction', 'creator']);
+                $result = $this->formatMultiAllocationResult(
+                    receipt: $freshReceipt,
+                    allocations: $allocations,
+                    creditBalance: $creditBalance,
+                    remainingAction: $dto->remainingAction,
+                    replayed: false
+                );
+
+                AuditService::log(
+                    action: 'MULTI_INVOICE_PAYMENT_ALLOCATED',
+                    modelType: PaymentReceipt::class,
+                    modelId: $receipt->id,
+                    newValues: [
+                        'receipt_number' => $receipt->receipt_number,
+                        'counterparty_id' => $expectedCounterpartyId,
+                        'allocation_ids' => array_map(fn (ReceivableAllocation $a) => $a->id, $allocations),
+                        'allocated_count' => $result['allocated_count'],
+                        'total_allocated_amount' => $result['total_allocated_amount'],
+                        'parked_credit_amount' => $result['parked_credit_amount'],
+                        'remaining_unallocated_amount' => $result['remaining_unallocated_amount'],
+                        'remaining_action' => $dto->remainingAction,
+                        'credit_balance_id' => $creditBalance?->id,
+                    ],
+                    notes: "Alokasi multi-tagihan {$receipt->receipt_number} ke {$result['allocated_count']} tagihan (total Rp {$result['total_allocated_amount']}, kredit 2200 Rp {$result['parked_credit_amount']}, sisa unallocated Rp {$result['remaining_unallocated_amount']})",
+                    userId: $actor->id,
+                    organizationId: $orgId
+                );
+
+                return $result;
+            });
+        } catch (QueryException $e) {
+            // C-M2 Defense-in-depth: Catch ONLY uk_alloc_org_idempotency unique violation after clean rollback.
+            // Never swallow unrelated DB errors; always verify payload fingerprint before returning replay.
+            if ($batchKeyHash === null || ! $this->isAllocationIdempotencyUniqueViolation($e)) {
+                throw $e;
+            }
+
+            $freshReceipt = PaymentReceipt::withoutGlobalScopes()
+                ->where('organization_id', $orgId)
+                ->find($dto->paymentReceiptId);
+
+            if (! $freshReceipt) {
+                throw $e;
+            }
+
+            $replayed = $this->resolveExistingMultiBatchIdempotency(
+                orgId: $orgId,
+                batchKeyHash: $batchKeyHash,
+                dto: $dto,
+                receipt: $freshReceipt,
+                normalizedLines: $normalizedLines,
+                payloadFingerprint: $payloadFingerprint
+            );
+
+            if ($replayed !== null) {
+                return $replayed;
+            }
+
+            throw $e;
+        }
+    }
+
+    /**
+     * Resolves an existing multi-invoice batch by (organization_id, batchKeyHash), verifying
+     * receipt identity, canonical payload fingerprint, and persisted allocation amounts.
+     * Throws BatchIdempotencyConflictException (409) on any mismatch.
+     *
+     * @param  array<int, string>  $normalizedLines
+     * @return ?array<string, mixed>
+     */
+    private function resolveExistingMultiBatchIdempotency(
+        int $orgId,
+        string $batchKeyHash,
+        AllocateMultiPaymentDTO $dto,
+        PaymentReceipt $receipt,
+        array $normalizedLines,
+        string $payloadFingerprint
+    ): ?array {
+        $keyPrefix = "mb:{$batchKeyHash}:%";
+        $existingRows = ReceivableAllocation::withoutGlobalScopes()
+            ->with(['receivable.counterparty', 'paymentReceipt', 'journalEntry', 'generatedOverpaymentCredit'])
+            ->where('organization_id', $orgId)
+            ->where('idempotency_key', 'LIKE', $keyPrefix)
+            ->orderBy('receivable_id', 'asc')
+            ->get();
+
+        if ($existingRows->isEmpty()) {
+            return null;
+        }
+
+        $belongsToSameReceipt = $existingRows->every(
+            fn (ReceivableAllocation $a) => (int) $a->payment_receipt_id === (int) $receipt->id
+        );
+
+        if (! $belongsToSameReceipt) {
+            throw new BatchIdempotencyConflictException(
+                (string) $dto->idempotencyKey,
+                "Idempotency-Key '{$dto->idempotencyKey}' sudah digunakan untuk bukti penerimaan pembayaran lain."
+            );
+        }
+
+        $storedMeta = is_array($receipt->metadata)
+            ? ($receipt->metadata['multi_batches'][$batchKeyHash] ?? null)
+            : null;
+
+        $storedHash = is_array($storedMeta) ? ($storedMeta['payload_hash'] ?? null) : null;
+
+        $actualRowsMap = [];
+        foreach ($existingRows as $row) {
+            $actualRowsMap[(int) $row->receivable_id] = Money::of($row->amount)->getAmount();
+        }
+        ksort($actualRowsMap, SORT_NUMERIC);
+
+        if (($storedHash !== null && $storedHash !== $payloadFingerprint) || $actualRowsMap !== $normalizedLines) {
+            throw new BatchIdempotencyConflictException((string) $dto->idempotencyKey);
+        }
+
+        $replayedCredit = null;
+        if (is_array($storedMeta) && ! empty($storedMeta['credit_balance_id'])) {
+            $replayedCredit = CounterpartyCreditBalance::withoutGlobalScopes()
+                ->with(['counterparty', 'sourcePaymentReceipt', 'ledgerEntries'])
+                ->where('organization_id', $orgId)
+                ->find((int) $storedMeta['credit_balance_id']);
+        }
+
+        return $this->formatMultiAllocationResult(
+            receipt: $receipt->fresh(['bankAccount', 'counterparty', 'bankTransaction', 'creator']),
+            allocations: $existingRows->all(),
+            creditBalance: $replayedCredit,
+            remainingAction: $dto->remainingAction,
+            replayed: true
+        );
+    }
+
+    /**
+     * Narrowly identifies unique constraint violations specifically on receivable_allocations idempotency key.
+     */
+    private function isAllocationIdempotencyUniqueViolation(QueryException $e): bool
+    {
+        $sqlState = (string) ($e->errorInfo[0] ?? $e->getCode());
+        $message = $e->getMessage();
+
+        if ($sqlState === '23505') {
+            return str_contains($message, 'uk_alloc_org_idempotency');
+        }
+
+        if ($sqlState === '23000' || $sqlState === '19') {
+            return str_contains($message, 'uk_alloc_org_idempotency')
+                || (str_contains($message, 'receivable_allocations') && str_contains($message, 'idempotency_key'));
+        }
+
+        return false;
+    }
+
+    /**
      * Atomically settles the Receivable Subledger after JournalPostingService::postSystemAutomated()
      * has verified all 11 Phase 7 gates and posted the GL journal (posted_by = NULL, posted_by_rule_id = $ruleId).
      * Intended to run inside the SAME DB::transaction() as AutoPostExecutionCoordinator::execute().
@@ -544,7 +980,41 @@ class PaymentAllocationEngine
                 throw new InvalidArgumentException("BusinessTransaction #{$transaction->id} tidak memiliki matched_receivable_id.");
             }
 
-            // Lock Receivable & verify exact match invariants
+            // DEC-P214-02: Automated receivable settlement MUST be backed by a verified Cash-In BankTransaction
+            if (! $transaction->bank_transaction_id) {
+                throw new InvalidArgumentException(
+                    "BusinessTransaction #{$transaction->id} tidak terhubung ke mutasi bank Cash-In yang sah (DEC-P214-02)."
+                );
+            }
+
+            $verifiedBankTx = BankTransaction::withoutGlobalScopes()
+                ->where('organization_id', $orgId)
+                ->where('id', $transaction->bank_transaction_id)
+                ->first();
+
+            if (! $verifiedBankTx || ! $verifiedBankTx->isCashIn()) {
+                throw new InvalidArgumentException(
+                    "Mutasi bank #{$transaction->bank_transaction_id} pada BusinessTransaction #{$transaction->id} tidak valid atau bukan Cash-In."
+                );
+            }
+
+            // Canonical Lock Order: Level 0 fiscal_periods already held by postSystemAutomated()
+            // Level 1: payment_receipts (if already exists) -> Level 2: receivables
+            $probeReceiptId = PaymentReceipt::withoutGlobalScopes()
+                ->where('organization_id', $orgId)
+                ->where(function ($q) use ($transaction) {
+                    $q->where('business_transaction_id', $transaction->id);
+                    if ($transaction->bank_transaction_id) {
+                        $q->orWhere('bank_transaction_id', $transaction->bank_transaction_id);
+                    }
+                })
+                ->value('id');
+
+            $receipt = $probeReceiptId
+                ? PaymentReceipt::withoutGlobalScopes()->where('id', $probeReceiptId)->lockForUpdate()->first()
+                : null;
+
+            // Level 2: Lock Receivable & verify exact match invariants
             $invoice = Receivable::withoutGlobalScopes()
                 ->where('id', $transaction->matched_receivable_id)
                 ->where('organization_id', $orgId)
@@ -561,18 +1031,6 @@ class PaymentAllocationEngine
             $allocationDate = $postedJournal->entry_date instanceof Carbon
                 ? $postedJournal->entry_date->format('Y-m-d')
                 : (string) $postedJournal->entry_date;
-
-            // Find or create linked PaymentReceipt cleanly within same tenant
-            $receipt = PaymentReceipt::withoutGlobalScopes()
-                ->where('organization_id', $orgId)
-                ->where(function ($q) use ($transaction) {
-                    $q->where('business_transaction_id', $transaction->id);
-                    if ($transaction->bank_transaction_id) {
-                        $q->orWhere('bank_transaction_id', $transaction->bank_transaction_id);
-                    }
-                })
-                ->lockForUpdate()
-                ->first();
 
             if (! $receipt) {
                 $bankTx = $transaction->bankTransaction;
@@ -680,6 +1138,12 @@ class PaymentAllocationEngine
             $invoice->status = $newOutstanding->isZero() ? InvoiceStatus::PAID : InvoiceStatus::PARTIALLY_PAID;
             $invoice->save();
 
+            // P21.3 Full-Settlement Gate: release waiting internal allocation entitlements upon automated PAID
+            if ($invoice->status === InvoiceStatus::PAID) {
+                app(AllocationCalculationService::class)
+                    ->releaseGatesForPaidReceivable((int) $invoice->id, $orgId);
+            }
+
             // Mark BusinessTransaction match status as AUTO_ALLOCATED
             $transaction->receivable_match_status = ReceivableMatchStatus::AUTO_ALLOCATED->value;
             $transaction->save();
@@ -719,7 +1183,12 @@ class PaymentAllocationEngine
 
             $this->assertTenantAndActiveActor($actor, $orgId);
 
+            $date = $reversalDate ?? $probe->allocation_date->format('Y-m-d');
+
             // Canonical Lock Order:
+            // Level 0: fiscal_periods (with FOR UPDATE against TOCTOU & Fund-domain deadlocks)
+            $this->fiscalPeriodService->ensureDateInOpenPeriod($date, $orgId, lockForUpdate: true);
+
             // Level 1: payment_receipts
             $receipt = $probe->payment_receipt_id
                 ? PaymentReceipt::withoutGlobalScopes()->where('id', $probe->payment_receipt_id)->lockForUpdate()->firstOrFail()
@@ -752,12 +1221,8 @@ class PaymentAllocationEngine
                 throw new InvalidArgumentException("Alokasi pembayaran #{$allocationId} telah dibalikkan (reversed) sebelumnya.");
             }
 
-            // Level 5: receivable_ledger_entries (strictly before Level 6 fiscal_periods)
+            // Level 5: receivable_ledger_entries
             $this->subledgerService->lockLatestEntry($orgId, (int) $invoice->counterparty_id);
-
-            // Level 6: Check period lock (with FOR UPDATE against TOCTOU)
-            $date = $reversalDate ?? $allocation->allocation_date->format('Y-m-d');
-            $this->fiscalPeriodService->ensureDateInOpenPeriod($date, $orgId, lockForUpdate: true);
 
             // If this allocation created an overpayment credit that was already applied elsewhere, reject reversal
             if ($generatedCredit && Money::of($generatedCredit->applied_amount)->isPositive()) {
@@ -803,6 +1268,12 @@ class PaymentAllocationEngine
             $invoice->outstanding_amount = $newOutstanding->getAmount();
             $invoice->status = $newPaid->isZero() ? InvoiceStatus::ISSUED : InvoiceStatus::PARTIALLY_PAID;
             $invoice->save();
+
+            // P21.3 Full-Settlement Gate: relock undisbursed entitlements when receivable reverts from PAID
+            if ($invoice->status !== InvoiceStatus::PAID) {
+                app(AllocationCalculationService::class)
+                    ->relockGatesForUnpaidReceivable((int) $invoice->id, $orgId);
+            }
 
             // Reverse generated overpayment credit if any
             if ($generatedCredit) {
@@ -1084,6 +1555,95 @@ class PaymentAllocationEngine
         }
 
         return [$requested, Money::zero()];
+    }
+
+    /**
+     * Enforces DEC-P214-02: Non-cash payment receipts MUST be linked to an authoritative Cash-In BankTransaction,
+     * cash payments MUST use an active cash account (type 'cash'), and unverified transfer claims cannot settle invoices.
+     */
+    private function assertReceiptVerifiedForAllocation(PaymentReceipt $receipt, int $organizationId): void
+    {
+        if ($receipt->payment_method !== PaymentMethod::CASH && $receipt->bank_transaction_id === null) {
+            throw new InvalidArgumentException(
+                "Bukti penerimaan transfer bank {$receipt->receipt_number} belum terhubung ke mutasi bank Cash-In yang terverifikasi (DEC-P214-02). Hubungkan ke mutasi bank terlebih dahulu sebelum melunasi tagihan."
+            );
+        }
+
+        if ($receipt->payment_method === PaymentMethod::CASH) {
+            $cashAccount = BankAccount::withoutGlobalScopes()
+                ->where('organization_id', $organizationId)
+                ->where('id', $receipt->bank_account_id)
+                ->first();
+            if (! $cashAccount || $cashAccount->type !== BankAccount::TYPE_CASH) {
+                throw new InvalidArgumentException(
+                    "Bukti penerimaan tunai {$receipt->receipt_number} wajib terhubung ke rekening Kas Tunai (type 'cash')."
+                );
+            }
+        }
+
+        if (
+            $receipt->status === PaymentReceiptStatus::REQUIRES_REVIEW
+            && (
+                $receipt->bank_transaction_id === null
+                || str_starts_with((string) $receipt->review_reason, 'UNVERIFIED_BANK_TRANSFER')
+            )
+        ) {
+            throw new InvalidArgumentException(
+                "Bukti penerimaan {$receipt->receipt_number} berstatus PERLU PEMERIKSAAN (requires_review) dan tidak dapat dialokasikan sebelum diverifikasi."
+            );
+        }
+
+        if ($receipt->bank_transaction_id !== null) {
+            $bankTx = BankTransaction::withoutGlobalScopes()
+                ->where('organization_id', $organizationId)
+                ->where('id', $receipt->bank_transaction_id)
+                ->first();
+
+            if (! $bankTx || ! $bankTx->isCashIn()) {
+                throw new InvalidArgumentException(
+                    "Mutasi bank #{$receipt->bank_transaction_id} pada bukti penerimaan {$receipt->receipt_number} tidak valid atau bukan transaksi Cash-In."
+                );
+            }
+        }
+    }
+
+    /**
+     * @param  list<ReceivableAllocation>  $allocations
+     * @return array{
+     *     payment_receipt: PaymentReceipt,
+     *     allocations: list<ReceivableAllocation>,
+     *     credit_balance: ?CounterpartyCreditBalance,
+     *     allocated_count: int,
+     *     total_allocated_amount: string,
+     *     parked_credit_amount: string,
+     *     remaining_unallocated_amount: string,
+     *     remaining_action: string,
+     *     replayed: bool
+     * }
+     */
+    private function formatMultiAllocationResult(
+        PaymentReceipt $receipt,
+        array $allocations,
+        ?CounterpartyCreditBalance $creditBalance,
+        string $remainingAction,
+        bool $replayed
+    ): array {
+        $totalAllocated = '0.00';
+        foreach ($allocations as $alloc) {
+            $totalAllocated = bcadd($totalAllocated, Money::of($alloc->amount)->getAmount(), 2);
+        }
+
+        return [
+            'payment_receipt' => $receipt,
+            'allocations' => $allocations,
+            'credit_balance' => $creditBalance,
+            'allocated_count' => count($allocations),
+            'total_allocated_amount' => $totalAllocated,
+            'parked_credit_amount' => $creditBalance ? Money::of($creditBalance->original_amount)->getAmount() : '0.00',
+            'remaining_unallocated_amount' => Money::of($receipt->unallocated_amount)->getAmount(),
+            'remaining_action' => $remainingAction,
+            'replayed' => $replayed,
+        ];
     }
 
     /**

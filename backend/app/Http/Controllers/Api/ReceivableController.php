@@ -46,6 +46,8 @@ class ReceivableController extends Controller
         $query = $this->invoiceService->list($tenantId, [
             'counterparty_id' => $request->query('counterparty_id'),
             'status' => $request->query('status'),
+            'statuses' => $request->query('statuses'),
+            'open_only' => $request->boolean('open_only'),
             'billing_period' => $request->query('billing_period'),
             'receivable_type' => $request->query('receivable_type'),
             'search' => $request->query('search'),
