@@ -5,6 +5,7 @@ use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BankAccountController;
 use App\Http\Controllers\Api\BankImportController;
 use App\Http\Controllers\Api\BankTransactionController;
+use App\Http\Controllers\Api\BillingTypeController;
 use App\Http\Controllers\Api\BusinessTransactionController;
 use App\Http\Controllers\Api\BusinessTransactionPostingController;
 use App\Http\Controllers\Api\ClassificationRuleController;
@@ -14,7 +15,11 @@ use App\Http\Controllers\Api\FundController;
 use App\Http\Controllers\Api\JournalEntryController;
 use App\Http\Controllers\Api\OpeningBalanceController;
 use App\Http\Controllers\Api\OrganizationController;
+use App\Http\Controllers\Api\PaymentAllocationController;
+use App\Http\Controllers\Api\PaymentReceiptController;
 use App\Http\Controllers\Api\ProgramController;
+use App\Http\Controllers\Api\ReceivableController;
+use App\Http\Controllers\Api\TariffController;
 use App\Http\Controllers\Api\TransactionCategoryController;
 use App\Http\Controllers\Api\TransactionClassificationController;
 use App\Http\Controllers\Api\UserController;
@@ -88,6 +93,38 @@ Route::prefix('v1')->group(function () {
 
             // Master Data: Programs
             Route::apiResource('programs', ProgramController::class);
+
+            // Phase 8: Master Data - Billing Types (P8.1)
+            Route::post('/billing-types/{id}/toggle-active', [BillingTypeController::class, 'toggleActive'])->name('billing-types.toggle-active');
+            Route::apiResource('billing-types', BillingTypeController::class);
+
+            // Phase 8: Billing Rules & Tariff Management (P8.2)
+            Route::get('/tariffs/resolve', [TariffController::class, 'resolve'])->name('tariffs.resolve');
+            Route::get('/billing-types/{billingTypeId}/tariffs', [TariffController::class, 'history'])->name('billing-types.tariffs.history');
+            Route::post('/tariffs/{id}/submit', [TariffController::class, 'submit'])->name('tariffs.submit');
+            Route::post('/tariffs/{id}/approve', [TariffController::class, 'approve'])->name('tariffs.approve');
+            Route::post('/tariffs/{id}/activate', [TariffController::class, 'activate'])->name('tariffs.activate');
+            Route::post('/tariffs/{id}/expire', [TariffController::class, 'expire'])->name('tariffs.expire');
+            Route::post('/tariffs/{id}/cancel', [TariffController::class, 'cancel'])->name('tariffs.cancel');
+            Route::apiResource('tariffs', TariffController::class);
+
+            // Phase 8: Invoicing & Receivable Subledger (P8.3)
+            Route::get('/counterparties/{counterpartyId}/receivable-ledger', [ReceivableController::class, 'counterpartyLedger'])->name('counterparties.receivable-ledger');
+            Route::get('/receivables/{id}/ledger', [ReceivableController::class, 'ledger'])->name('receivables.ledger');
+            Route::post('/receivables/{id}/submit', [ReceivableController::class, 'submit'])->name('receivables.submit');
+            Route::post('/receivables/{id}/approve', [ReceivableController::class, 'approve'])->name('receivables.approve');
+            Route::post('/receivables/{id}/issue', [ReceivableController::class, 'issue'])->name('receivables.issue');
+            Route::post('/receivables/{id}/cancel', [ReceivableController::class, 'cancel'])->name('receivables.cancel');
+            Route::apiResource('receivables', ReceivableController::class);
+
+            // Phase 8: Payment Receipt & Allocation Engine (P8.4)
+            Route::get('/payment-receipts/review-queue', [PaymentReceiptController::class, 'reviewQueue'])->name('payment-receipts.review-queue');
+            Route::post('/payment-receipts/{id}/mark-review', [PaymentReceiptController::class, 'markReview'])->name('payment-receipts.mark-review');
+            Route::get('/payment-receipts/{id}/resolve-candidates', [PaymentReceiptController::class, 'resolveCandidates'])->name('payment-receipts.resolve-candidates');
+            Route::apiResource('payment-receipts', PaymentReceiptController::class)->only(['index', 'store', 'show']);
+
+            Route::post('/receivable-allocations/{id}/reverse', [PaymentAllocationController::class, 'reverse'])->name('receivable-allocations.reverse');
+            Route::apiResource('receivable-allocations', PaymentAllocationController::class)->only(['index', 'store', 'show']);
 
             // Phase 5: Bank Ingestion & Statement Import Engine
             Route::post('/bank-imports', [BankImportController::class, 'store'])->name('bank-imports.store');
