@@ -427,7 +427,7 @@ class P85PartialOverpaymentCreditAgingApiTest extends TestCase
         $res->assertJsonPath('data.credit_balance.available_amount', '500000.00');
     }
 
-    public function test_deferred_p87_routes_are_not_exposed_and_credit_endpoints_enforce_tenant_isolation(): void
+    public function test_p87_aging_reconciliation_routes_and_credit_endpoints_enforce_tenant_isolation(): void
     {
         $invoice = $this->createIssuedInvoice('4000000.00', '2026-03-01', '2026-03-15');
         $r1 = $this->createReceipt('4500000.00', '2026-03-18');
@@ -439,13 +439,15 @@ class P85PartialOverpaymentCreditAgingApiTest extends TestCase
             'allocation_date' => '2026-03-18',
         ])->assertStatus(201);
 
-        // Verify all 4 deferred P8.7 endpoints (AR Aging & Subledger Reconciliation) return 404 in P8.5
-        $this->getJson('/api/v1/reports/receivable-aging?as_of_date=2026-03-31')->assertStatus(404);
-        $this->getJson('/api/v1/reports/receivable-aging/detail?as_of_date=2026-03-31')->assertStatus(404);
-        $this->getJson("/api/v1/counterparties/{$this->school->id}/receivable-balance")->assertStatus(404);
-        $this->getJson('/api/v1/reports/subledger-reconciliation')->assertStatus(404);
+        // Verify all 4 P8.7 endpoints (AR Aging & Subledger Reconciliation) are active in P8.7
+        $this->getJson('/api/v1/reports/receivable-aging?as_of_date=2026-03-31')->assertStatus(200);
+        $this->getJson('/api/v1/reports/receivable-aging/detail?as_of_date=2026-03-31')->assertStatus(200);
+        $this->getJson("/api/v1/counterparties/{$this->school->id}/receivable-balance")->assertStatus(200);
+        $this->getJson('/api/v1/reports/subledger-reconciliation')
+            ->assertStatus(200)
+            ->assertJsonPath('data.reconciliation_status', 'BALANCED');
 
-        // Tenant B isolation check on P8.5 credit balances
+        // Tenant B isolation check on P8.5 credit balances and P8.7 counterparty balance
         Sanctum::actingAs($this->orgBUser);
         TenantContext::setTenantId($this->orgB->id);
 
@@ -456,6 +458,9 @@ class P85PartialOverpaymentCreditAgingApiTest extends TestCase
         $this->getJson("/api/v1/counterparties/{$this->school->id}/credit-balances")
             ->assertStatus(200)
             ->assertJsonPath('data.available_credit_balance', '0.00');
+
+        $this->getJson("/api/v1/counterparties/{$this->school->id}/receivable-balance")
+            ->assertStatus(404);
     }
 
     public function test_rbac_and_period_lock_enforcement_via_api(): void
