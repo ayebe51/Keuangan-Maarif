@@ -218,3 +218,168 @@ Verified chronological test scenario (`ReceivableAgingAndReconciliationTest::tes
 ---
 
 ## 14. SUBLEDGER-TO-GL RECONCILIATION
+
+`SubledgerGlReconciliationService::reconcile()` verifies:
+1. **Account `1210` (Piutang Madrasah):**
+   - `GL 1210 Balance = SUM(debit) - SUM(credit)` across `journal_entries.status IN ('posted', 'reversed')` (since reversals post separate mirrored entries).
+   - `Subledger Total = SUM(debit_amount) - SUM(credit_amount)` across `receivable_ledger_entries`.
+   - `Cached Invoice Total = SUM(receivables.outstanding_amount)` for active invoices.
+   - `Discrepancy = GL 1210 Balance - Subledger Total` (must equal `0.00`).
+2. **Account `2200` (Unapplied Cash / Titipan Kas) Attribution:**
+   - `GL 2200 Balance = SUM(credit) - SUM(debit)` across `journal_entries.status IN ('posted', 'reversed')`.
+   - `Attributed Credit Balance Subledger = SUM(credit_amount) - SUM(debit_amount)` across `credit_balance_ledger_entries`.
+   - `Attributed Unapplied Receipts in GL = SUM(unallocated_amount)` of open `PaymentReceipt`s whose source `BusinessTransaction` is posted in GL 2200.
+   - `Other GL 2200 Components = GL 2200 Balance - Attributed Credit Balances - Attributed Unapplied Receipts` (explicitly preserving non-customer Phase 7 liability items without claiming all of 2200 as customer credit!).
+3. **Exception Reporting:** Discrepancies never trigger automatic balance mutation; structured exceptions (`SUBLEDGER_GL_1210_VARIANCE`, `INVOICE_CACHE_SUBLEDGER_MISMATCH`, `CREDIT_CACHE_LEDGER_MISMATCH`, `CREDIT_BALANCE_EXCEEDS_GL_2200`) are returned and logged via `SUBLEDGER_GL_DISCREPANCY_DETECTED`.
+
+---
+
+## 15. MAKER-CHECKER AND RBAC
+
+- **Maker-Checker (Server-Side Enforced):**
+  - Payment allocation: `receipt.created_by === actor.id` rejected with `PaymentReceiptSelfApprovalException` (403).
+  - Credit balance application: `credit.created_by === actor.id` rejected with `CreditBalanceSelfApplicationException` (403).
+  - Journal posting: Phase 7 `JournalPostingService::post()` enforces `draft.created_by !== poster.id`.
+- **RBAC Enforcement:**
+  - Partial / Overpayment allocation: requires `receivable.allocate`, `journal.approve`, or `journal.post` (blocks `REPORT_VIEWER`, `AUDITOR`, `RECONCILER`).
+  - Credit balance application & unapplied resolution: requires `journal.approve` or `journal.post` (blocks `ACCOUNTING_OPERATOR`, `REPORT_VIEWER`, `AUDITOR`).
+  - Allocation reversal: requires `journal.reverse` or `journal.approve` (blocks `ACCOUNTING_OPERATOR`, `REPORT_VIEWER`, `AUDITOR`).
+  - Aging reports: requires `receivable.view`, `report.view`, or `audit.view`.
+  - Reconciliation report: requires `audit.view`, `report.view`, or `reconciliation.view`.
+- **Actor & Organization Guard:** Server-side `$request->user()` is always authoritative; inactive users and inactive organizations throw `InactiveActorException` (403).
+
+---
+
+## 16. TENANT ISOLATION
+
+- Every new table (`counterparty_credit_balances`, `credit_balance_ledger_entries`), query, service, and controller enforces `organization_id` matching `TenantContext::getTenantId()`.
+- Cross-tenant allocation or credit application throws `CrossTenantPaymentAllocationException` / `CrossTenantViolationException` (403).
+- Cross-tenant aging/balance lookup returns empty tenant-scoped results or 404 for foreign counterparty/invoice/receipt IDs.
+
+---
+
+## 17. PERIOD LOCK
+
+- All P8.5 mutations (`PaymentAllocationEngine::allocate`, `reverse`, `CreditBalanceService::recordFromUnappliedReceipt`, `applyToInvoice`) enforce `FiscalPeriodService::ensureDateInOpenPeriod($date, $orgId, lockForUpdate: true)`.
+- Attempting allocation or credit application in a closed fiscal period throws `ClosedFiscalPeriodException` (HTTP `409 Conflict`).
+
+---
+
+## 18. IDEMPOTENCY AND CONCURRENCY
+
+- **Idempotency:** `Idempotency-Key` header is persisted on `receivable_allocations.idempotency_key` (backed by PostgreSQL partial unique index `uk_alloc_org_idempotency`) and `credit_balance_ledger_entries.idempotency_key` (`uk_cble_org_idempotency`). Replaying an identical request returns the original record without duplicate allocations, ledger rows, or GL journals; reusing the same key with mismatched parameters is rejected with HTTP 422.
+- **Deterministic Lock Ordering (Deadlock Prevention):**
+  1. `payment_receipts` (`FOR UPDATE`)
+  2. `receivables` (`FOR UPDATE`)
+  3. `counterparty_credit_balances` (`FOR UPDATE`)
+  4. `receivable_allocations` (`FOR UPDATE`)
+  5. `receivable_ledger_entries` / `credit_balance_ledger_entries` (latest row `FOR UPDATE`)
+  6. `fiscal_periods` (`FOR UPDATE`)
+- **Collision-Safe Numbering:** Both `ALLOC/...` and `CRD/LPM/...` use `ORDER BY ... DESC FOR UPDATE` within transaction boundaries.
+- **PostgreSQL 16.11 Verification:** Independently proven using separate raw PDO connections (`FOR UPDATE` vs `FOR UPDATE NOWAIT` returning PostgreSQL `55P03` lock contention).
+
+---
+
+## 19. API ENDPOINT INVENTORY
+
+All endpoints live under `/api/v1` with `auth:sanctum` + `tenant.require`:
+
+| Method | Route | Permission | Idempotency | Audit Event |
+| :--- | :--- | :--- | :---: | :--- |
+| `POST` | `/api/v1/receivable-allocations` | `receivable.allocate` / `journal.approve` / `journal.post` | `Idempotency-Key` | `PAYMENT_ALLOCATED_TO_INVOICE` |
+| `POST` | `/api/v1/receivable-allocations/partial` | `receivable.allocate` / `journal.approve` / `journal.post` | `Idempotency-Key` | `PAYMENT_ALLOCATED_TO_INVOICE` |
+| `POST` | `/api/v1/receivable-allocations/overpayment` | `receivable.allocate` / `journal.approve` / `journal.post` | `Idempotency-Key` | `PAYMENT_ALLOCATED_TO_INVOICE`, `CREDIT_BALANCE_CREATED` |
+| `POST` | `/api/v1/receivable-allocations/{id}/reverse` | `journal.reverse` / `journal.approve` | Reversal guard | `PAYMENT_ALLOCATION_REVERSED` |
+| `GET` | `/api/v1/receivables/{id}/allocations` | `receivable.view` / `report.view` / `audit.view` / `journal.view` | N/A (read) | N/A |
+| `GET` | `/api/v1/payment-receipts/{id}/allocations` | `receivable.view` / `report.view` / `audit.view` / `journal.view` | N/A (read) | N/A |
+| `GET` | `/api/v1/payment-receipts/unapplied-summary` | `receivable.view` / `report.view` / `audit.view` / `journal.view` | N/A (read) | N/A |
+| `POST` | `/api/v1/payment-receipts/{id}/resolve-unapplied` | `journal.approve` / `journal.post` | `Idempotency-Key` | `UNAPPLIED_PAYMENT_REVIEW_RESOLVED` |
+| `GET` | `/api/v1/credit-balances` | `receivable.view` / `report.view` / `audit.view` / `journal.view` | N/A (read) | N/A |
+| `GET` | `/api/v1/credit-balances/{id}` | `receivable.view` / `report.view` / `audit.view` / `journal.view` | N/A (read) | N/A |
+| `POST` | `/api/v1/credit-balances/apply` | `journal.approve` / `journal.post` | `Idempotency-Key` | `CREDIT_BALANCE_APPLIED_TO_INVOICE` |
+| `POST` | `/api/v1/unapplied-cash/allocate-to-receivable` | `journal.approve` / `journal.post` | `Idempotency-Key` | `CREDIT_BALANCE_APPLIED_TO_INVOICE` / `UNAPPLIED_PAYMENT_REVIEW_RESOLVED` |
+| `GET` | `/api/v1/counterparties/{counterpartyId}/credit-balances` | `receivable.view` / `report.view` / `audit.view` / `journal.view` | N/A (read) | N/A |
+| `GET` | `/api/v1/counterparties/{counterpartyId}/receivable-balance` | `receivable.view` / `report.view` / `audit.view` | N/A (read) | N/A |
+| `GET` | `/api/v1/reports/receivable-aging` | `receivable.view` / `report.view` / `audit.view` | N/A (read) | N/A |
+| `GET` | `/api/v1/reports/receivable-aging/detail` | `receivable.view` / `report.view` / `audit.view` | N/A (read) | N/A |
+| `GET` | `/api/v1/reports/subledger-reconciliation` | `audit.view` / `report.view` / `reconciliation.view` | N/A (read) | `SUBLEDGER_GL_DISCREPANCY_DETECTED` (if variance) |
+
+---
+
+## 20. DATABASE MIGRATIONS
+
+Two additive, rollback-safe migrations verified on live PostgreSQL 16.11 (`up` → `rollback --step=2` → `up`):
+
+1. **`backend/database/migrations/2026_10_01_500000_create_credit_balances_tables.php`**
+   - Creates `counterparty_credit_balances` (`DECIMAL(18,2)` amounts, `chk_ccb_balance_formula`, `chk_ccb_status`, `chk_ccb_credit_type`, partial unique `uk_ccb_org_source_alloc`).
+   - Creates `credit_balance_ledger_entries` (append-only, `chk_cble_exactly_one_side`, `chk_cble_running_balance_non_negative`, `chk_cble_event_type`, partial unique `uk_cble_org_idempotency`).
+2. **`backend/database/migrations/2026_10_01_510000_upgrade_payment_receipts_and_allocations_for_p85.php`**
+   - Adds `allocated_amount`, `overpayment_amount`, `gl_journal_entry_id` to `payment_receipts` with historical backfill `UPDATE payment_receipts SET allocated_amount = amount - unallocated_amount ...` and expands `chk_pr_status` with `'partially_allocated'`.
+   - Adds `overpayment_amount`, `credit_balance_id`, `idempotency_key`, aging indexes, and partial unique `uk_alloc_org_idempotency` to `receivable_allocations`.
+   - Adds aging index `idx_rcv_aging_issue` on `receivables`.
+   - Expands `chk_je_sources_type` on `journal_entry_sources` to include `'credit_balance'` and `'credit_application'`.
+
+Execution timings on PostgreSQL 16.11:
+- Initial migrate: `265.99ms` + `31.59ms`
+- Rollback `--step=2`: `31.31ms` + `21.92ms`
+- Re-migrate: `151.76ms` + `34.34ms`
+
+---
+
+## 21. FILE INVENTORY
+
+### Modified Files (10)
+- `backend/app/Domain/Receivable/DTOs/AllocatePaymentDTO.php`
+- `backend/app/Domain/Receivable/Enums/PaymentReceiptStatus.php`
+- `backend/app/Domain/Receivable/Models/PaymentReceipt.php`
+- `backend/app/Domain/Receivable/Models/ReceivableAllocation.php`
+- `backend/app/Domain/Receivable/Models/ReceivableLedgerEntry.php`
+- `backend/app/Domain/Receivable/Services/InvoiceService.php`
+- `backend/app/Domain/Receivable/Services/PaymentAllocationEngine.php`
+- `backend/app/Domain/Receivable/Services/ReceivableSubledgerService.php`
+- `backend/app/Http/Controllers/Api/PaymentAllocationController.php`
+- `backend/routes/api.php`
+
+### New Files (30 including this report)
+- **Migrations (2):**
+  - `backend/database/migrations/2026_10_01_500000_create_credit_balances_tables.php`
+  - `backend/database/migrations/2026_10_01_510000_upgrade_payment_receipts_and_allocations_for_p85.php`
+- **Enums (4):**
+  - `backend/app/Domain/Receivable/Enums/AgingBucket.php`
+  - `backend/app/Domain/Receivable/Enums/CreditBalanceStatus.php`
+  - `backend/app/Domain/Receivable/Enums/CreditBalanceType.php`
+  - `backend/app/Domain/Receivable/Enums/CreditLedgerEventType.php`
+- **Exceptions (8):**
+  - `backend/app/Domain/Receivable/Exceptions/CreditBalanceNotFoundException.php`
+  - `backend/app/Domain/Receivable/Exceptions/CreditBalanceSelfApplicationException.php`
+  - `backend/app/Domain/Receivable/Exceptions/ImmutableLedgerException.php`
+  - `backend/app/Domain/Receivable/Exceptions/InactiveActorException.php`
+  - `backend/app/Domain/Receivable/Exceptions/InsufficientCreditBalanceException.php`
+  - `backend/app/Domain/Receivable/Exceptions/InsufficientOutstandingAmountException.php`
+  - `backend/app/Domain/Receivable/Exceptions/InsufficientReceiptBalanceException.php`
+  - `backend/app/Domain/Receivable/Exceptions/InvalidCreditBalanceUsageException.php`
+- **DTOs (2):**
+  - `backend/app/Domain/Receivable/DTOs/ApplyCreditBalanceDTO.php`
+  - `backend/app/Domain/Receivable/DTOs/ResolveUnappliedPaymentDTO.php`
+- **Models (2):**
+  - `backend/app/Domain/Receivable/Models/CounterpartyCreditBalance.php`
+  - `backend/app/Domain/Receivable/Models/CreditBalanceLedgerEntry.php`
+- **Services (4):**
+  - `backend/app/Domain/Receivable/Services/CreditBalanceService.php`
+  - `backend/app/Domain/Receivable/Services/UnappliedPaymentResolutionService.php`
+  - `backend/app/Domain/Receivable/Services/ReceivableAgingService.php`
+  - `backend/app/Domain/Receivable/Services/SubledgerGlReconciliationService.php`
+- **Controllers (2):**
+  - `backend/app/Http/Controllers/Api/CreditBalanceController.php`
+  - `backend/app/Http/Controllers/Api/ReceivableAgingController.php`
+- **Tests (5):**
+  - `backend/tests/Unit/PartialPaymentAndOverpaymentTest.php`
+  - `backend/tests/Unit/CreditBalanceServiceTest.php`
+  - `backend/tests/Unit/ReceivableAgingAndReconciliationTest.php`
+  - `backend/tests/Feature/P85PartialOverpaymentCreditAgingApiTest.php`
+  - `backend/tests/Feature/PostgreSqlP85ConcurrencyAndIntegrationTest.php`
+- **Report (1):**
+  - `docs/phase_8/P8_5_IMPLEMENTATION_REPORT.md`
+
+---
+
