@@ -5,7 +5,9 @@ namespace App\Http\Controllers\Api;
 use App\Domain\Bank\Models\BankImport;
 use App\Domain\Bank\Models\BankRawSource;
 use App\Domain\Bank\Services\BankImportService;
+use App\Domain\Organization\Services\TenantContext;
 use App\Http\Controllers\Controller;
+use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -21,6 +23,9 @@ class BankImportController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
+        if (! $this->hasAnyPermission($request->user(), ['bank.import', 'bank.manage'])) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin mengimpor rekening koran bank.'], 403);
+        }
         $request->validate([
             'file' => ['required', 'file', 'max:10240'], // 10MB
             'bank_account_id' => ['required', 'integer', 'exists:bank_accounts,id'],
@@ -76,7 +81,11 @@ class BankImportController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
-        $orgId = (int) $request->user()->organization_id;
+        if (! $this->hasAnyPermission($request->user(), ['bank.view', 'reconciliation.view', 'audit.view'])) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melihat daftar import bank.'], 403);
+        }
+
+        $orgId = TenantContext::hasTenant() ? (int) TenantContext::getTenantId() : (int) $request->user()->organization_id;
 
         $query = BankImport::where('organization_id', $orgId)
             ->with(['bankAccount:id,bank_name,account_number,account_name', 'importedBy:id,name']);
@@ -100,7 +109,11 @@ class BankImportController extends Controller
      */
     public function show(Request $request, int $id): JsonResponse
     {
-        $orgId = (int) $request->user()->organization_id;
+        if (! $this->hasAnyPermission($request->user(), ['bank.view', 'reconciliation.view', 'audit.view'])) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melihat detail import bank.'], 403);
+        }
+
+        $orgId = TenantContext::hasTenant() ? (int) TenantContext::getTenantId() : (int) $request->user()->organization_id;
 
         $import = BankImport::where('organization_id', $orgId)
             ->with(['bankAccount', 'importedBy:id,name'])
@@ -117,7 +130,11 @@ class BankImportController extends Controller
      */
     public function rawSources(Request $request, int $id): JsonResponse
     {
-        $orgId = (int) $request->user()->organization_id;
+        if (! $this->hasAnyPermission($request->user(), ['bank.view', 'reconciliation.view', 'audit.view'])) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melihat raw source import bank.'], 403);
+        }
+
+        $orgId = TenantContext::hasTenant() ? (int) TenantContext::getTenantId() : (int) $request->user()->organization_id;
 
         $import = BankImport::where('organization_id', $orgId)->findOrFail($id);
 
@@ -139,7 +156,11 @@ class BankImportController extends Controller
      */
     public function exceptions(Request $request, int $id): JsonResponse
     {
-        $orgId = (int) $request->user()->organization_id;
+        if (! $this->hasAnyPermission($request->user(), ['bank.view', 'reconciliation.view', 'audit.view'])) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melihat antrean exception import bank.'], 403);
+        }
+
+        $orgId = TenantContext::hasTenant() ? (int) TenantContext::getTenantId() : (int) $request->user()->organization_id;
 
         $import = BankImport::where('organization_id', $orgId)->findOrFail($id);
 
@@ -153,5 +174,31 @@ class BankImportController extends Controller
             ->paginate($request->input('per_page', 50));
 
         return response()->json($exceptions);
+    }
+
+    /**
+     * @param  array<int, string>  $permissions
+     */
+    private function hasAnyPermission(?User $user, array $permissions): bool
+    {
+        if (! $user || ! $user->is_active) {
+            return false;
+        }
+
+        if ($user->isSuperAdmin()) {
+            return true;
+        }
+
+        foreach ($permissions as $permission) {
+            try {
+                if ($user->hasPermissionTo($permission, 'sanctum') || $user->hasPermissionTo($permission)) {
+                    return true;
+                }
+            } catch (\Throwable) {
+                continue;
+            }
+        }
+
+        return false;
     }
 }

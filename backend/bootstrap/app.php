@@ -27,6 +27,14 @@ use App\Domain\Fund\Exceptions\InvalidFundControlAccountException;
 use App\Domain\Fund\Exceptions\InvalidFundWorkflowStateException;
 use App\Domain\Fund\Exceptions\NegativeFundBalanceException;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
+use App\Domain\Reconciliation\Exceptions\AggregateMatchImbalanceException;
+use App\Domain\Reconciliation\Exceptions\AlreadyReconciledTransactionException;
+use App\Domain\Reconciliation\Exceptions\BankReconciliationPeriodCloseException;
+use App\Domain\Reconciliation\Exceptions\DuplicateBankReconciliationException;
+use App\Domain\Reconciliation\Exceptions\ImmutableReconciliationException;
+use App\Domain\Reconciliation\Exceptions\InvalidReconciliationWorkflowException;
+use App\Domain\Reconciliation\Exceptions\ReconciliationImbalanceException;
+use App\Domain\Reconciliation\Exceptions\ReconciliationSelfApprovalException;
 use App\Http\Middleware\AuditMiddleware;
 use App\Http\Middleware\RequireTenantMiddleware;
 use App\Http\Middleware\ResolveTenantMiddleware;
@@ -255,6 +263,74 @@ return Application::configure(basePath: dirname(__DIR__))
                 'error' => 'DIRECT_FUND_CONTROL_ACCOUNT_POSTING_BLOCKED',
                 'account_id' => $e->accountId,
                 'account_code' => $e->accountCode,
+            ], 422);
+        });
+
+        $exceptions->render(function (ReconciliationImbalanceException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'RECONCILIATION_IMBALANCE',
+                'reconciliation_number' => $e->reconciliationNumber,
+                'unexplained_difference' => $e->unexplainedDifference,
+            ], 422);
+        });
+
+        $exceptions->render(function (ReconciliationSelfApprovalException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'RECONCILIATION_SELF_APPROVAL_VIOLATION',
+                'actor_id' => $e->actorId,
+                'document_number' => $e->documentNumber,
+            ], 403);
+        });
+
+        $exceptions->render(function (DuplicateBankReconciliationException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'DUPLICATE_BANK_RECONCILIATION',
+                'bank_account_id' => $e->bankAccountId,
+                'fiscal_period_id' => $e->fiscalPeriodId,
+            ], 409);
+        });
+
+        $exceptions->render(function (AlreadyReconciledTransactionException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'ALREADY_RECONCILED_TRANSACTION',
+                'source_type' => $e->sourceType,
+                'source_id' => $e->sourceId,
+            ], 422);
+        });
+
+        $exceptions->render(function (ImmutableReconciliationException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'IMMUTABLE_RECONCILIATION_VIOLATION',
+                'target' => $e->target,
+            ], 403);
+        });
+
+        $exceptions->render(function (InvalidReconciliationWorkflowException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'INVALID_RECONCILIATION_WORKFLOW',
+            ], 422);
+        });
+
+        $exceptions->render(function (AggregateMatchImbalanceException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'AGGREGATE_MATCH_IMBALANCE',
+                'bank_total' => $e->bankTotal,
+                'ledger_total' => $e->ledgerTotal,
+            ], 422);
+        });
+
+        $exceptions->render(function (BankReconciliationPeriodCloseException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'BANK_RECONCILIATION_PERIOD_CLOSE_BLOCKED',
+                'blocking_details' => $e->blockingDetails,
             ], 422);
         });
 

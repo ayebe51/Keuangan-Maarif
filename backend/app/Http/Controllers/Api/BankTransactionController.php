@@ -3,7 +3,9 @@
 namespace App\Http\Controllers\Api;
 
 use App\Domain\Bank\Models\BankTransaction;
+use App\Domain\Organization\Services\TenantContext;
 use App\Http\Controllers\Controller;
+use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -15,7 +17,11 @@ class BankTransactionController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
-        $orgId = (int) $request->user()->organization_id;
+        if (! $this->canView($request->user())) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melihat daftar transaksi bank.'], 403);
+        }
+
+        $orgId = TenantContext::hasTenant() ? (int) TenantContext::getTenantId() : (int) $request->user()->organization_id;
 
         $query = BankTransaction::where('organization_id', $orgId)
             ->with([
@@ -34,6 +40,10 @@ class BankTransactionController extends Controller
 
         if ($request->filled('status')) {
             $query->where('status', strtolower($request->input('status')));
+        }
+
+        if ($request->filled('reconciliation_status')) {
+            $query->where('reconciliation_status', strtolower($request->input('reconciliation_status')));
         }
 
         if ($request->filled('counterparty_id')) {
@@ -70,7 +80,11 @@ class BankTransactionController extends Controller
      */
     public function show(Request $request, int $id): JsonResponse
     {
-        $orgId = (int) $request->user()->organization_id;
+        if (! $this->canView($request->user())) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melihat detail transaksi bank.'], 403);
+        }
+
+        $orgId = TenantContext::hasTenant() ? (int) TenantContext::getTenantId() : (int) $request->user()->organization_id;
 
         $tx = BankTransaction::where('organization_id', $orgId)
             ->with([
@@ -84,5 +98,28 @@ class BankTransactionController extends Controller
         return response()->json([
             'data' => $tx,
         ]);
+    }
+
+    private function canView(?User $user): bool
+    {
+        if (! $user || ! $user->is_active) {
+            return false;
+        }
+
+        if ($user->isSuperAdmin()) {
+            return true;
+        }
+
+        foreach (['bank.view', 'reconciliation.view', 'classification.view', 'audit.view'] as $permission) {
+            try {
+                if ($user->hasPermissionTo($permission, 'sanctum') || $user->hasPermissionTo($permission)) {
+                    return true;
+                }
+            } catch (\Throwable) {
+                continue;
+            }
+        }
+
+        return false;
     }
 }

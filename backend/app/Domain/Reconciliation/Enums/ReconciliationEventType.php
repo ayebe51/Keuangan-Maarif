@@ -1,0 +1,20 @@
+<?php
+
+namespace App\Domain\Reconciliation\Enums;
+
+enum ReconciliationEventType: string
+{
+    case SESSION_CREATED = 'SESSION_CREATED';
+    case AUTO_MATCH_RUN = 'AUTO_MATCH_RUN';
+    case ITEM_MATCHED = 'ITEM_MATCHED';
+    case ITEM_UNMATCHED = 'ITEM_UNMATCHED';
+    case EXCEPTION_CREATED = 'EXCEPTION_CREATED';
+    case EXCEPTION_APPROVED = 'EXCEPTION_APPROVED';
+    case EXCEPTION_REJECTED = 'EXCEPTION_REJECTED';
+    case ADJUSTMENT_POSTED = 'ADJUSTMENT_POSTED';
+    case SUBMITTED = 'SUBMITTED';
+    case COMPLETED = 'COMPLETED';
+    case REJECTED = 'REJECTED';
+    case REOPENED = 'REOPENED';
+    case CANCELLED = 'CANCELLED';
+}

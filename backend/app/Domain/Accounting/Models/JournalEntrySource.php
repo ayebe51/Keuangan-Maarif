@@ -33,6 +33,8 @@ class JournalEntrySource extends Model
 
     public const TYPE_FUND_CLOSURE = 'fund_closure';
 
+    public const TYPE_RECONCILIATION_ADJUSTMENT = 'reconciliation_adjustment';
+
     protected $table = 'journal_entry_sources';
 
     protected $fillable = [

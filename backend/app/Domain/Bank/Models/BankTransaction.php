@@ -10,7 +10,9 @@ use App\Domain\Classification\Models\ClassificationSuggestion;
 use App\Domain\Counterparty\Models\Counterparty;
 use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Traits\BelongsToTenant;
-use Illuminate\Database\Eloquent\Casts\Attribute;
+use App\Domain\Reconciliation\Enums\BankReconciliationStatus;
+use App\Domain\Reconciliation\Models\Reconciliation;
+use App\Domain\Reconciliation\Models\ReconciliationItem;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -39,6 +41,9 @@ class BankTransaction extends Model
         'counterparty_id',
         'fingerprint',
         'status',
+        'reconciliation_status',
+        'reconciliation_id',
+        'reconciled_at',
         'classification_status',
         'business_transaction_id',
         'notes',
@@ -47,25 +52,15 @@ class BankTransaction extends Model
     protected $casts = [
         'direction' => BankTransactionDirection::class,
         'status' => BankTransactionStatus::class,
+        'reconciliation_status' => BankReconciliationStatus::class,
         'classification_status' => ClassificationStatus::class,
         'transaction_date' => 'date:Y-m-d',
         'value_date' => 'date:Y-m-d',
+        'reconciled_at' => 'datetime',
+        'amount' => 'decimal:2',
+        'balance_after' => 'decimal:2',
         'row_sequence' => 'integer',
     ];
-
-    protected function amount(): Attribute
-    {
-        return Attribute::make(
-            get: fn ($val) => number_format((float) ($val ?? 0), 2, '.', ''),
-        );
-    }
-
-    protected function balanceAfter(): Attribute
-    {
-        return Attribute::make(
-            get: fn ($val) => $val !== null ? number_format((float) $val, 2, '.', '') : null,
-        );
-    }
 
     public function organization(): BelongsTo
     {
@@ -100,6 +95,16 @@ class BankTransaction extends Model
     public function suggestions(): HasMany
     {
         return $this->hasMany(ClassificationSuggestion::class, 'bank_transaction_id');
+    }
+
+    public function reconciliation(): BelongsTo
+    {
+        return $this->belongsTo(Reconciliation::class, 'reconciliation_id');
+    }
+
+    public function reconciliationItems(): HasMany
+    {
+        return $this->hasMany(ReconciliationItem::class, 'bank_transaction_id');
     }
 
     public function isCashIn(): bool
