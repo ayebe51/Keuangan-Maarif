@@ -128,7 +128,7 @@ describe('P12 Settings Page & Embrix Theme Engine', () => {
     await wrapper.find('#settings-tab-profile').trigger('click');
     expect(wrapper.text()).toContain('Bendahara LP Maarif');
     expect(wrapper.text()).toContain('bendahara@maarif-cilacap.org');
-    expect(wrapper.text()).toContain('ACCOUNTING_ADMIN');
+    expect(wrapper.text()).toContain('Admin Keuangan');
     expect(wrapper.text()).toContain('3 izin modul aktif');
 
     // Switch to Preferensi Sistem tab

@@ -91,7 +91,15 @@ describe('P12.7 Administrasi User, Organisasi & Audit Trail', () => {
     await addBtn!.trigger('click');
     await flushPromises();
 
-    // ACCOUNTING_ADMIN must NOT see SUPER_ADMIN option in role list
+    // Primary operational roles shown immediately; SUPER_ADMIN must NOT be assignable by tenant admin
+    expect(wrapper.text()).toContain('(KETUA)');
+    expect(wrapper.text()).toContain('(SEKRETARIS)');
+    expect(wrapper.text()).toContain('(STAFF_KEUANGAN)');
+    expect(wrapper.text()).not.toContain('(SUPER_ADMIN)');
+
+    const legacyToggle = wrapper.findAll('button').find((b) => b.text().includes('Peran Teknis / Legacy'));
+    await legacyToggle!.trigger('click');
+    await flushPromises();
     expect(wrapper.text()).not.toContain('(SUPER_ADMIN)');
     expect(wrapper.text()).toContain('(ACCOUNTING_OPERATOR)');
 
