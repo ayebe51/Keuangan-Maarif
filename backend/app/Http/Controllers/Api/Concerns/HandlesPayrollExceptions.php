@@ -8,6 +8,7 @@ use App\Domain\Payroll\Exceptions\ImmutablePayrollStateException;
 use App\Domain\Payroll\Exceptions\InvalidPayrollWorkflowException;
 use App\Domain\Payroll\Exceptions\PayrollGlDiscrepancyException;
 use App\Domain\Payroll\Exceptions\PayrollSelfApprovalException;
+use App\Domain\Payroll\Exceptions\UnauthorizedAttendanceScanException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\JsonResponse;
 use InvalidArgumentException;
@@ -23,6 +24,10 @@ trait HandlesPayrollExceptions
 
         if ($e instanceof PayrollSelfApprovalException) {
             return response()->json(['message' => $e->getMessage(), 'error' => 'PAYROLL_SELF_APPROVAL_PROHIBITED'], 403);
+        }
+
+        if ($e instanceof UnauthorizedAttendanceScanException) {
+            return response()->json(['message' => $e->getMessage(), 'error' => $e->reasonCode], 403);
         }
 
         if ($e instanceof ImmutablePayrollStateException) {

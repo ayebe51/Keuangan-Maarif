@@ -25,10 +25,12 @@ use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\PaymentAllocationController;
 use App\Http\Controllers\Api\PaymentReceiptController;
 use App\Http\Controllers\Api\PayrollAttendanceController;
+use App\Http\Controllers\Api\PayrollDeviceAndLocationController;
 use App\Http\Controllers\Api\PayrollDisbursementController;
 use App\Http\Controllers\Api\PayrollMasterController;
 use App\Http\Controllers\Api\PayrollRunController;
 use App\Http\Controllers\Api\ProgramController;
+use App\Http\Controllers\Api\PwaAttendanceController;
 use App\Http\Controllers\Api\ReceivableAgingController;
 use App\Http\Controllers\Api\ReceivableController;
 use App\Http\Controllers\Api\ReceivableWaiverController;
@@ -52,6 +54,19 @@ Route::prefix('v1')->group(function () {
     Route::post('/auth/login', [AuthController::class, 'login'])
         ->middleware('throttle:auth-login')
         ->name('auth.login');
+
+    // Phase 19 (Public PWA Scanner without user login; device-token authenticated)
+    Route::prefix('pwa-attendance')->name('pwa-attendance.')->group(function () {
+        Route::get('/context', [PwaAttendanceController::class, 'context'])
+            ->middleware('throttle:60,1')
+            ->name('context');
+        Route::post('/challenge', [PwaAttendanceController::class, 'challenge'])
+            ->middleware(['pwa.device', 'throttle:60,1'])
+            ->name('challenge');
+        Route::post('/scan', [PwaAttendanceController::class, 'scan'])
+            ->middleware(['pwa.device', 'throttle:batch-mutation'])
+            ->name('scan');
+    });
 
     // Protected routes (Sanctum)
     Route::middleware('auth:sanctum')->group(function () {
@@ -371,6 +386,38 @@ Route::prefix('v1')->group(function () {
                     ->middleware('throttle:report-export')
                     ->name('disbursements.export-xlsx');
                 Route::get('/reconciliation', [PayrollDisbursementController::class, 'reconciliation'])->name('reconciliation');
+
+                // Phase 19: Locations (Geofencing), Shifts WIB, QR Badges, Devices & Scan Logs
+                Route::get('/locations', [PayrollDeviceAndLocationController::class, 'locationsIndex'])->name('locations.index');
+                Route::post('/locations', [PayrollDeviceAndLocationController::class, 'locationsStore'])->name('locations.store');
+                Route::post('/locations/{locationId}/submit', [PayrollDeviceAndLocationController::class, 'locationsSubmit'])->name('locations.submit');
+                Route::post('/locations/{locationId}/approve', [PayrollDeviceAndLocationController::class, 'locationsApprove'])->name('locations.approve');
+                Route::post('/locations/{locationId}/reject', [PayrollDeviceAndLocationController::class, 'locationsReject'])->name('locations.reject');
+                Route::post('/locations/{locationId}/deactivate', [PayrollDeviceAndLocationController::class, 'locationsDeactivate'])->name('locations.deactivate');
+
+                Route::get('/shifts', [PayrollDeviceAndLocationController::class, 'shiftsIndex'])->name('shifts.index');
+                Route::post('/shifts', [PayrollDeviceAndLocationController::class, 'shiftsStore'])->name('shifts.store');
+
+                Route::get('/badges', [PayrollDeviceAndLocationController::class, 'badgesIndex'])->name('badges.index');
+                Route::post('/badges/issue', [PayrollDeviceAndLocationController::class, 'badgesIssue'])->name('badges.issue');
+                Route::post('/badges/{badgeId}/revoke', [PayrollDeviceAndLocationController::class, 'badgesRevoke'])->name('badges.revoke');
+                Route::get('/badges/{badgeId}/card-pdf', [PayrollDeviceAndLocationController::class, 'badgesCardPdf'])
+                    ->middleware('throttle:report-export')
+                    ->name('badges.card-pdf');
+
+                Route::get('/devices', [PayrollDeviceAndLocationController::class, 'devicesIndex'])->name('devices.index');
+                Route::post('/devices', [PayrollDeviceAndLocationController::class, 'devicesStore'])->name('devices.store');
+                Route::post('/devices/{deviceId}/approve', [PayrollDeviceAndLocationController::class, 'devicesApprove'])->name('devices.approve');
+                Route::post('/devices/{deviceId}/reject', [PayrollDeviceAndLocationController::class, 'devicesReject'])->name('devices.reject');
+                Route::post('/devices/{deviceId}/revoke', [PayrollDeviceAndLocationController::class, 'devicesRevoke'])->name('devices.revoke');
+
+                Route::get('/scan-events', [PayrollDeviceAndLocationController::class, 'scanEventsIndex'])->name('scan-events.index');
+                Route::get('/scan-events/{eventId}/snapshot', [PayrollDeviceAndLocationController::class, 'scanEventSnapshot'])->name('scan-events.snapshot');
+            });
+
+            // Phase 19: Authenticated Personal Scan History (Privacy Mode)
+            Route::prefix('pwa-attendance')->name('pwa-attendance.')->group(function () {
+                Route::get('/my-history', [PwaAttendanceController::class, 'myHistory'])->name('my-history');
             });
 
             // Phase 5: Bank Ingestion & Statement Import Engine

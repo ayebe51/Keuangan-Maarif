@@ -31,6 +31,7 @@ use App\Domain\Payroll\Exceptions\ImmutablePayrollStateException;
 use App\Domain\Payroll\Exceptions\InvalidPayrollWorkflowException;
 use App\Domain\Payroll\Exceptions\PayrollGlDiscrepancyException;
 use App\Domain\Payroll\Exceptions\PayrollSelfApprovalException;
+use App\Domain\Payroll\Exceptions\UnauthorizedAttendanceScanException;
 use App\Domain\Reconciliation\Exceptions\AggregateMatchImbalanceException;
 use App\Domain\Reconciliation\Exceptions\AlreadyReconciledTransactionException;
 use App\Domain\Reconciliation\Exceptions\BankReconciliationPeriodCloseException;
@@ -42,6 +43,7 @@ use App\Domain\Reconciliation\Exceptions\ReconciliationSelfApprovalException;
 use App\Domain\Report\Exceptions\InvalidReportFilterException;
 use App\Domain\Report\Exceptions\UnsupportedExportFormatException;
 use App\Http\Middleware\AuditMiddleware;
+use App\Http\Middleware\EnsurePwaDevice;
 use App\Http\Middleware\RequireTenantMiddleware;
 use App\Http\Middleware\ResolveTenantMiddleware;
 use App\Http\Middleware\SecurityHeadersMiddleware;
@@ -72,6 +74,7 @@ return Application::configure(basePath: dirname(__DIR__))
         $middleware->alias([
             'tenant.resolve' => ResolveTenantMiddleware::class,
             'tenant.require' => RequireTenantMiddleware::class,
+            'pwa.device' => EnsurePwaDevice::class,
             'audit.trail' => AuditMiddleware::class,
             'security.headers' => SecurityHeadersMiddleware::class,
             'role' => RoleMiddleware::class,
@@ -398,6 +401,13 @@ return Application::configure(basePath: dirname(__DIR__))
             return response()->json([
                 'message' => $e->getMessage(),
                 'error' => 'PAYROLL_SELF_APPROVAL_PROHIBITED',
+            ], 403);
+        });
+
+        $exceptions->render(function (UnauthorizedAttendanceScanException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => $e->reasonCode,
             ], 403);
         });
 
