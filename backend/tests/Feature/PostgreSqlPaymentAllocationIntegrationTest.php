@@ -14,7 +14,7 @@ class PostgreSqlPaymentAllocationIntegrationTest extends TestCase
         try {
             config([
                 'database.default' => 'pgsql',
-                'database.connections.pgsql.database' => 'maarif_keuangan',
+                'database.connections.pgsql.database' => env('PG_TEST_DATABASE', 'maarif_keuangan_test'),
             ]);
             DB::purge('pgsql');
             $driver = DB::connection('pgsql')->getDriverName();

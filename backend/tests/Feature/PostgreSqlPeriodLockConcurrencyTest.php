@@ -22,7 +22,7 @@ class PostgreSqlPeriodLockConcurrencyTest extends TestCase
     {
         try {
             config([
-                'database.connections.pgsql.database' => 'maarif_keuangan',
+                'database.connections.pgsql.database' => env('PG_TEST_DATABASE', 'maarif_keuangan_test'),
                 'database.default' => 'pgsql',
             ]);
             DB::purge('pgsql');

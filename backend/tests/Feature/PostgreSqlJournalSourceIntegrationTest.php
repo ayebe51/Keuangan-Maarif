@@ -11,7 +11,7 @@ class PostgreSqlJournalSourceIntegrationTest extends TestCase
     private function skipIfNotPostgreSql(): void
     {
         try {
-            config(['database.connections.pgsql.database' => 'maarif_keuangan']);
+            config(['database.connections.pgsql.database' => env('PG_TEST_DATABASE', 'maarif_keuangan_test')]);
             DB::purge('pgsql');
             $driver = DB::connection('pgsql')->getDriverName();
             if ($driver !== 'pgsql') {
@@ -241,7 +241,7 @@ class PostgreSqlJournalSourceIntegrationTest extends TestCase
     protected function tearDown(): void
     {
         try {
-            config(['database.connections.pgsql.database' => 'maarif_keuangan']);
+            config(['database.connections.pgsql.database' => env('PG_TEST_DATABASE', 'maarif_keuangan_test')]);
             DB::purge('pgsql');
             DB::connection('pgsql')->table('journal_entry_sources')
                 ->where('source_type', 'business_transaction')
