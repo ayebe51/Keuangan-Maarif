@@ -243,16 +243,19 @@ class PostgreSqlJournalSourceIntegrationTest extends TestCase
         try {
             config(['database.connections.pgsql.database' => env('PG_TEST_DATABASE', 'maarif_keuangan_test')]);
             DB::purge('pgsql');
-            DB::connection('pgsql')->table('journal_entry_sources')
-                ->where('source_type', 'business_transaction')
-                ->where('leg_role', 'primary')
-                ->delete();
-            DB::connection('pgsql')->table('business_transactions')
-                ->where('transaction_number', 'BT-PGSQL-TEST')
-                ->delete();
-            DB::connection('pgsql')->table('journal_entries')
-                ->where('entry_number', 'JE-PGSQL-TEST')
-                ->delete();
+            $conn = DB::connection('pgsql');
+            \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers($conn, function () use ($conn) {
+                $conn->table('journal_entry_sources')
+                    ->where('source_type', 'business_transaction')
+                    ->where('leg_role', 'primary')
+                    ->delete();
+                $conn->table('business_transactions')
+                    ->where('transaction_number', 'BT-PGSQL-TEST')
+                    ->delete();
+                $conn->table('journal_entries')
+                    ->where('entry_number', 'JE-PGSQL-TEST')
+                    ->delete();
+            });
         } catch (\Throwable) {
             // Ignore teardown errors
         }

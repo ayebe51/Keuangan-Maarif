@@ -65,37 +65,40 @@ class PostgreSqlP86BankMatchingAndAutoPostTest extends TestCase
         if ($this->pgAvailable && ! empty($this->createdOrgIds)) {
             try {
                 $ids = $this->createdOrgIds;
-                DB::connection('pgsql')->transaction(function () use ($ids) {
-                    DB::connection('pgsql')->table('credit_balance_ledger_entries')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('counterparty_credit_balances')->whereIn('organization_id', $ids)->update(['source_allocation_id' => null]);
-                    DB::connection('pgsql')->table('receivable_allocations')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('counterparty_credit_balances')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('receivable_ledger_entries')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('payment_receipts')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('journal_entry_sources')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('bank_transactions')->whereIn('organization_id', $ids)->update(['business_transaction_id' => null]);
-                    DB::connection('pgsql')->table('business_transactions')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('bank_transactions')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('bank_imports')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('invoice_items')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('receivables')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('journal_lines')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('journal_entries')->whereIn('organization_id', $ids)->update(['reversed_entry_id' => null]);
-                    DB::connection('pgsql')->table('journal_entries')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('classification_rules')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('billing_types')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('bank_accounts')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('counterparties')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('fiscal_periods')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('accounts')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('audit_logs')->whereIn('organization_id', $ids)->delete();
-                    $userIds = DB::connection('pgsql')->table('users')->whereIn('organization_id', $ids)->pluck('id')->all();
-                    if (! empty($userIds)) {
-                        DB::connection('pgsql')->table('model_has_roles')->whereIn('model_id', $userIds)->delete();
-                        DB::connection('pgsql')->table('model_has_permissions')->whereIn('model_id', $userIds)->delete();
-                    }
-                    DB::connection('pgsql')->table('users')->whereIn('organization_id', $ids)->delete();
-                    DB::connection('pgsql')->table('organizations')->whereIn('id', $ids)->delete();
+                $conn = DB::connection('pgsql');
+                \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers($conn, function () use ($conn, $ids) {
+                    $conn->transaction(function () use ($conn, $ids) {
+                        $conn->table('credit_balance_ledger_entries')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('counterparty_credit_balances')->whereIn('organization_id', $ids)->update(['source_allocation_id' => null]);
+                        $conn->table('receivable_allocations')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('counterparty_credit_balances')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('receivable_ledger_entries')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('payment_receipts')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('journal_entry_sources')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('bank_transactions')->whereIn('organization_id', $ids)->update(['business_transaction_id' => null]);
+                        $conn->table('business_transactions')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('bank_transactions')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('bank_imports')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('invoice_items')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('receivables')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('journal_lines')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('journal_entries')->whereIn('organization_id', $ids)->update(['reversed_entry_id' => null]);
+                        $conn->table('journal_entries')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('classification_rules')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('billing_types')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('bank_accounts')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('counterparties')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('fiscal_periods')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('accounts')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('audit_logs')->whereIn('organization_id', $ids)->delete();
+                        $userIds = $conn->table('users')->whereIn('organization_id', $ids)->pluck('id')->all();
+                        if (! empty($userIds)) {
+                            $conn->table('model_has_roles')->whereIn('model_id', $userIds)->delete();
+                            $conn->table('model_has_permissions')->whereIn('model_id', $userIds)->delete();
+                        }
+                        $conn->table('users')->whereIn('organization_id', $ids)->delete();
+                        $conn->table('organizations')->whereIn('id', $ids)->delete();
+                    });
                 });
             } catch (\Throwable) {
                 // Best effort cleanup for ephemeral test orgs

@@ -53,14 +53,16 @@ class PostgreSqlReportIntegrationTest extends TestCase
         if ($this->tempOrgId !== null) {
             try {
                 $pg = DB::connection('pgsql');
-                $pg->table('audit_logs')->where('organization_id', $this->tempOrgId)->delete();
-                $pg->table('journal_entry_sources')->where('organization_id', $this->tempOrgId)->delete();
-                $pg->table('journal_lines')->where('organization_id', $this->tempOrgId)->delete();
-                $pg->table('journal_entries')->where('organization_id', $this->tempOrgId)->delete();
-                $pg->table('bank_accounts')->where('organization_id', $this->tempOrgId)->delete();
-                $pg->table('fiscal_periods')->where('organization_id', $this->tempOrgId)->delete();
-                $pg->table('accounts')->where('organization_id', $this->tempOrgId)->delete();
-                $pg->table('organizations')->where('id', $this->tempOrgId)->delete();
+                \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers($pg, function () use ($pg) {
+                    $pg->table('audit_logs')->where('organization_id', $this->tempOrgId)->delete();
+                    $pg->table('journal_entry_sources')->where('organization_id', $this->tempOrgId)->delete();
+                    $pg->table('journal_lines')->where('organization_id', $this->tempOrgId)->delete();
+                    $pg->table('journal_entries')->where('organization_id', $this->tempOrgId)->delete();
+                    $pg->table('bank_accounts')->where('organization_id', $this->tempOrgId)->delete();
+                    $pg->table('fiscal_periods')->where('organization_id', $this->tempOrgId)->delete();
+                    $pg->table('accounts')->where('organization_id', $this->tempOrgId)->delete();
+                    $pg->table('organizations')->where('id', $this->tempOrgId)->delete();
+                });
             } catch (\Throwable) {
                 // Best effort cleanup
             }

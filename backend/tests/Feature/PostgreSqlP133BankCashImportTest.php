@@ -14,6 +14,7 @@ use Database\Seeders\RbacSeeder;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Tests\Support\PostgresTestCleanup;
 use Tests\TestCase;
 
 class PostgreSqlP133BankCashImportTest extends TestCase
@@ -36,31 +37,33 @@ class PostgreSqlP133BankCashImportTest extends TestCase
                 $dbName = $conn->selectOne('SELECT current_database() AS db')->db ?? '';
                 if ($dbName === 'maarif_keuangan_test') {
                     $orgId = $this->tempOrgId;
-                    foreach ([
-                        'audit_logs',
-                        'bank_transactions',
-                        'bank_raw_sources',
-                        'bank_imports',
-                        'billing_types',
-                        'funds',
-                        'bank_accounts',
-                        'counterparty_aliases',
-                        'counterparties',
-                        'transaction_categories',
-                        'account_mappings',
-                        'programs',
-                        'accounts',
-                        'fiscal_periods',
-                    ] as $table) {
-                        if (Schema::connection('pgsql')->hasTable($table)) {
-                            $conn->table($table)->where('organization_id', $orgId)->delete();
+                    PostgresTestCleanup::withoutImmutabilityTriggers($conn, function () use ($conn, $orgId) {
+                        foreach ([
+                            'audit_logs',
+                            'bank_transactions',
+                            'bank_raw_sources',
+                            'bank_imports',
+                            'billing_types',
+                            'funds',
+                            'bank_accounts',
+                            'counterparty_aliases',
+                            'counterparties',
+                            'transaction_categories',
+                            'account_mappings',
+                            'programs',
+                            'accounts',
+                            'fiscal_periods',
+                        ] as $table) {
+                            if (Schema::connection('pgsql')->hasTable($table)) {
+                                $conn->table($table)->where('organization_id', $orgId)->delete();
+                            }
                         }
-                    }
-                    $conn->table('model_has_roles')
-                        ->whereIn('model_id', $conn->table('users')->where('organization_id', $orgId)->pluck('id'))
-                        ->delete();
-                    $conn->table('users')->where('organization_id', $orgId)->delete();
-                    $conn->table('organizations')->where('id', $orgId)->delete();
+                        $conn->table('model_has_roles')
+                            ->whereIn('model_id', $conn->table('users')->where('organization_id', $orgId)->pluck('id'))
+                            ->delete();
+                        $conn->table('users')->where('organization_id', $orgId)->delete();
+                        $conn->table('organizations')->where('id', $orgId)->delete();
+                    });
                 }
             } catch (\Throwable $e) {
                 fwrite(STDERR, 'P13.3 PG tearDown cleanup error: '.$e->getMessage().PHP_EOL);

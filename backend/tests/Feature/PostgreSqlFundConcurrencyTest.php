@@ -90,8 +90,7 @@ class PostgreSqlFundConcurrencyTest extends TestCase
 
                 // Safety guard: NEVER touch anything other than the dedicated test database
                 if ($conn->getDatabaseName() === $expectedTestDb) {
-                    $conn->statement('ALTER TABLE fund_ledger_entries DISABLE TRIGGER trg_fund_ledger_entries_immutable');
-                    try {
+                    \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers($conn, function () use ($conn) {
                         foreach ($this->createdOrgIds as $orgId) {
                             $conn->table('audit_logs')->where('organization_id', $orgId)->delete();
                             $conn->table('fund_ledger_entries')->where('organization_id', $orgId)->delete();
@@ -110,9 +109,7 @@ class PostgreSqlFundConcurrencyTest extends TestCase
                             $conn->table('users')->where('organization_id', $orgId)->delete();
                             $conn->table('organizations')->where('id', $orgId)->delete();
                         }
-                    } finally {
-                        $conn->statement('ALTER TABLE fund_ledger_entries ENABLE TRIGGER trg_fund_ledger_entries_immutable');
-                    }
+                    });
                 }
             } catch (\Throwable) {
                 // Best-effort cleanup

@@ -16,6 +16,7 @@ use Database\Seeders\RbacSeeder;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Tests\Support\PostgresTestCleanup;
 use Tests\TestCase;
 
 class PostgreSqlP134ClassificationStagingTest extends TestCase
@@ -37,9 +38,8 @@ class PostgreSqlP134ClassificationStagingTest extends TestCase
                 $conn = DB::connection('pgsql');
                 $dbName = $conn->selectOne('SELECT current_database() AS db')->db ?? '';
                 if ($dbName === 'maarif_keuangan_test') {
-                    $conn->statement('ALTER TABLE fund_ledger_entries DISABLE TRIGGER trg_fund_ledger_entries_immutable');
-                    try {
-                        $orgId = $this->tempOrgId;
+                    $orgId = $this->tempOrgId;
+                    PostgresTestCleanup::withoutImmutabilityTriggers($conn, function () use ($conn, $orgId) {
                         foreach ([
                             'audit_logs',
                             'fund_realizations',
@@ -79,9 +79,7 @@ class PostgreSqlP134ClassificationStagingTest extends TestCase
                             ->delete();
                         $conn->table('users')->where('organization_id', $orgId)->delete();
                         $conn->table('organizations')->where('id', $orgId)->delete();
-                    } finally {
-                        $conn->statement('ALTER TABLE fund_ledger_entries ENABLE TRIGGER trg_fund_ledger_entries_immutable');
-                    }
+                    });
                 }
             } catch (\Throwable $e) {
                 fwrite(STDERR, 'P13.4 PG tearDown cleanup error: '.$e->getMessage().PHP_EOL);

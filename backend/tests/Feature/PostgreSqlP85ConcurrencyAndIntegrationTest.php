@@ -276,30 +276,32 @@ class PostgreSqlP85ConcurrencyAndIntegrationTest extends TestCase
         // (never touches pre-existing rows or primary organization LP-MAARIF-CLP)
         if (! empty($this->createdOrgIds)) {
             $conn = DB::connection('pgsql');
-            foreach ($this->createdOrgIds as $orgId) {
-                $conn->transaction(function () use ($conn, $orgId) {
-                    $conn->table('credit_balance_ledger_entries')->where('organization_id', $orgId)->delete();
-                    $conn->table('counterparty_credit_balances')->where('organization_id', $orgId)->update(['source_allocation_id' => null]);
-                    $conn->table('receivable_allocations')->where('organization_id', $orgId)->delete();
-                    $conn->table('counterparty_credit_balances')->where('organization_id', $orgId)->delete();
-                    $conn->table('receivable_ledger_entries')->where('organization_id', $orgId)->delete();
-                    $conn->table('payment_receipts')->where('organization_id', $orgId)->delete();
-                    $conn->table('journal_entry_sources')->where('organization_id', $orgId)->delete();
-                    $conn->table('business_transactions')->where('organization_id', $orgId)->delete();
-                    $conn->table('invoice_items')->where('organization_id', $orgId)->delete();
-                    $conn->table('receivables')->where('organization_id', $orgId)->delete();
-                    $conn->table('journal_lines')->where('organization_id', $orgId)->delete();
-                    $conn->table('journal_entries')->where('organization_id', $orgId)->delete();
-                    $conn->table('billing_types')->where('organization_id', $orgId)->delete();
-                    $conn->table('bank_accounts')->where('organization_id', $orgId)->delete();
-                    $conn->table('counterparties')->where('organization_id', $orgId)->delete();
-                    $conn->table('fiscal_periods')->where('organization_id', $orgId)->delete();
-                    $conn->table('accounts')->where('organization_id', $orgId)->delete();
-                    $conn->table('audit_logs')->where('organization_id', $orgId)->delete();
-                    $conn->table('users')->where('organization_id', $orgId)->delete();
-                    $conn->table('organizations')->where('id', $orgId)->delete();
-                });
-            }
+            \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers($conn, function () use ($conn) {
+                foreach ($this->createdOrgIds as $orgId) {
+                    $conn->transaction(function () use ($conn, $orgId) {
+                        $conn->table('credit_balance_ledger_entries')->where('organization_id', $orgId)->delete();
+                        $conn->table('counterparty_credit_balances')->where('organization_id', $orgId)->update(['source_allocation_id' => null]);
+                        $conn->table('receivable_allocations')->where('organization_id', $orgId)->delete();
+                        $conn->table('counterparty_credit_balances')->where('organization_id', $orgId)->delete();
+                        $conn->table('receivable_ledger_entries')->where('organization_id', $orgId)->delete();
+                        $conn->table('payment_receipts')->where('organization_id', $orgId)->delete();
+                        $conn->table('journal_entry_sources')->where('organization_id', $orgId)->delete();
+                        $conn->table('business_transactions')->where('organization_id', $orgId)->delete();
+                        $conn->table('invoice_items')->where('organization_id', $orgId)->delete();
+                        $conn->table('receivables')->where('organization_id', $orgId)->delete();
+                        $conn->table('journal_lines')->where('organization_id', $orgId)->delete();
+                        $conn->table('journal_entries')->where('organization_id', $orgId)->delete();
+                        $conn->table('billing_types')->where('organization_id', $orgId)->delete();
+                        $conn->table('bank_accounts')->where('organization_id', $orgId)->delete();
+                        $conn->table('counterparties')->where('organization_id', $orgId)->delete();
+                        $conn->table('fiscal_periods')->where('organization_id', $orgId)->delete();
+                        $conn->table('accounts')->where('organization_id', $orgId)->delete();
+                        $conn->table('audit_logs')->where('organization_id', $orgId)->delete();
+                        $conn->table('users')->where('organization_id', $orgId)->delete();
+                        $conn->table('organizations')->where('id', $orgId)->delete();
+                    });
+                }
+            });
             $this->createdOrgIds = [];
         }
 

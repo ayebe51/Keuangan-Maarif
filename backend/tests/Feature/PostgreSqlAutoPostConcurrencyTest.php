@@ -33,30 +33,32 @@ class PostgreSqlAutoPostConcurrencyTest extends TestCase
                 $dbName = $conn->selectOne('SELECT current_database() AS db')->db ?? '';
                 if ($dbName === 'maarif_keuangan_test') {
                     $orgId = $this->tempOrgId;
-                    foreach ([
-                        'audit_logs',
-                        'journal_entry_sources',
-                        'journal_lines',
-                        'journal_entries',
-                        'business_transactions',
-                        'classification_suggestions',
-                        'classification_rules',
-                        'bank_transactions',
-                        'bank_accounts',
-                        'accounts',
-                        'fiscal_periods',
-                    ] as $table) {
-                        if (Schema::connection('pgsql')->hasTable($table)) {
-                            $conn->table($table)->where('organization_id', $orgId)->delete();
+                    \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers($conn, function () use ($conn, $orgId) {
+                        foreach ([
+                            'audit_logs',
+                            'journal_entry_sources',
+                            'journal_lines',
+                            'journal_entries',
+                            'business_transactions',
+                            'classification_suggestions',
+                            'classification_rules',
+                            'bank_transactions',
+                            'bank_accounts',
+                            'accounts',
+                            'fiscal_periods',
+                        ] as $table) {
+                            if (Schema::connection('pgsql')->hasTable($table)) {
+                                $conn->table($table)->where('organization_id', $orgId)->delete();
+                            }
                         }
-                    }
-                    $userIds = $conn->table('users')->where('organization_id', $orgId)->pluck('id');
-                    if ($userIds->isNotEmpty()) {
-                        $conn->table('model_has_permissions')->whereIn('model_id', $userIds)->delete();
-                        $conn->table('model_has_roles')->whereIn('model_id', $userIds)->delete();
-                    }
-                    $conn->table('users')->where('organization_id', $orgId)->delete();
-                    $conn->table('organizations')->where('id', $orgId)->delete();
+                        $userIds = $conn->table('users')->where('organization_id', $orgId)->pluck('id');
+                        if ($userIds->isNotEmpty()) {
+                            $conn->table('model_has_permissions')->whereIn('model_id', $userIds)->delete();
+                            $conn->table('model_has_roles')->whereIn('model_id', $userIds)->delete();
+                        }
+                        $conn->table('users')->where('organization_id', $orgId)->delete();
+                        $conn->table('organizations')->where('id', $orgId)->delete();
+                    });
                 }
             } catch (\Throwable $e) {
                 fwrite(STDERR, 'P7.5 PG tearDown cleanup error: '.$e->getMessage().PHP_EOL);

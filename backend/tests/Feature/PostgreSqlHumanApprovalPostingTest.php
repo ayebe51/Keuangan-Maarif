@@ -288,10 +288,12 @@ class PostgreSqlHumanApprovalPostingTest extends TestCase
         $this->assertNotNull($audit);
 
         // Cleanup
-        DB::connection('pgsql')->table('journal_entry_sources')->where('business_transaction_id', $tx->id)->delete();
-        DB::connection('pgsql')->table('journal_lines')->where('journal_entry_id', $je->id)->delete();
-        DB::connection('pgsql')->table('journal_entries')->where('id', $je->id)->delete();
-        DB::connection('pgsql')->table('business_transactions')->where('id', $tx->id)->delete();
+        \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers(DB::connection('pgsql'), function () use ($tx, $je) {
+            DB::connection('pgsql')->table('journal_entry_sources')->where('business_transaction_id', $tx->id)->delete();
+            DB::connection('pgsql')->table('journal_lines')->where('journal_entry_id', $je->id)->delete();
+            DB::connection('pgsql')->table('journal_entries')->where('id', $je->id)->delete();
+            DB::connection('pgsql')->table('business_transactions')->where('id', $tx->id)->delete();
+        });
     }
 
     public function test_postgresql_segregation_of_duties_enforcement(): void
@@ -370,10 +372,12 @@ class PostgreSqlHumanApprovalPostingTest extends TestCase
         $this->assertEquals(0, (float) $reversalLines[1]->credit);
 
         // Cleanup
-        DB::connection('pgsql')->table('journal_entry_sources')->where('business_transaction_id', $tx->id)->delete();
-        DB::connection('pgsql')->table('journal_lines')->whereIn('journal_entry_id', [$je->id, $reversalJeId])->delete();
-        DB::connection('pgsql')->table('journal_entries')->whereIn('id', [$je->id, $reversalJeId])->delete();
-        DB::connection('pgsql')->table('business_transactions')->where('id', $tx->id)->delete();
+        \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers(DB::connection('pgsql'), function () use ($tx, $je, $reversalJeId) {
+            DB::connection('pgsql')->table('journal_entry_sources')->where('business_transaction_id', $tx->id)->delete();
+            DB::connection('pgsql')->table('journal_lines')->whereIn('journal_entry_id', [$je->id, $reversalJeId])->delete();
+            DB::connection('pgsql')->table('journal_entries')->whereIn('id', [$je->id, $reversalJeId])->delete();
+            DB::connection('pgsql')->table('business_transactions')->where('id', $tx->id)->delete();
+        });
     }
 
     public function test_postgresql_rejection_cleans_up_draft_sources_and_records_error(): void

@@ -103,9 +103,7 @@ class PostgreSqlReconciliationConcurrencyTest extends TestCase
                 $conn = DB::connection('pgsql');
 
                 if ($conn->getDatabaseName() === $expectedTestDb) {
-                    $conn->statement('ALTER TABLE reconciliation_events DISABLE TRIGGER trg_reconciliation_events_immutable');
-                    $conn->statement('ALTER TABLE reconciliation_items DISABLE TRIGGER trg_reconciliation_items_lock_on_completed');
-                    try {
+                    \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers($conn, function () use ($conn) {
                         foreach ($this->createdOrgIds as $orgId) {
                             $conn->table('audit_logs')->where('organization_id', $orgId)->delete();
                             $conn->table('reconciliation_events')->where('organization_id', $orgId)->delete();
@@ -124,10 +122,7 @@ class PostgreSqlReconciliationConcurrencyTest extends TestCase
                             $conn->table('users')->where('organization_id', $orgId)->delete();
                             $conn->table('organizations')->where('id', $orgId)->delete();
                         }
-                    } finally {
-                        $conn->statement('ALTER TABLE reconciliation_items ENABLE TRIGGER trg_reconciliation_items_lock_on_completed');
-                        $conn->statement('ALTER TABLE reconciliation_events ENABLE TRIGGER trg_reconciliation_events_immutable');
-                    }
+                    });
                 }
             } catch (\Throwable) {
                 // Best-effort cleanup

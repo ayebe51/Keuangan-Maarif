@@ -171,10 +171,12 @@ class PostgreSqlAutomationPostingIntegrationTest extends TestCase
             DB::connection('pgsql')->table('classification_rules')->where('id', $f['rule_id'])->delete();
         } finally {
             // Clean up
-            DB::connection('pgsql')->table('journal_entries')->where('id', $f['je_id'])->update(['posted_by_rule_id' => null, 'status' => 'draft']);
-            DB::connection('pgsql')->table('journal_entries')->where('id', $f['je_id'])->delete();
-            DB::connection('pgsql')->table('business_transactions')->where('id', $f['bt_id'])->delete();
-            DB::connection('pgsql')->table('classification_rules')->where('id', $f['rule_id'])->delete();
+            \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers(DB::connection('pgsql'), function () use ($f) {
+                DB::connection('pgsql')->table('journal_entries')->where('id', $f['je_id'])->update(['posted_by_rule_id' => null, 'status' => 'draft']);
+                DB::connection('pgsql')->table('journal_entries')->where('id', $f['je_id'])->delete();
+                DB::connection('pgsql')->table('business_transactions')->where('id', $f['bt_id'])->delete();
+                DB::connection('pgsql')->table('classification_rules')->where('id', $f['rule_id'])->delete();
+            });
         }
     }
 
@@ -240,10 +242,12 @@ class PostgreSqlAutomationPostingIntegrationTest extends TestCase
         $this->assertSame($f['je_id'], (int) $postedBt->posted_journal_entry_id);
 
         // Clean up
-        DB::connection('pgsql')->table('journal_entries')->where('id', $f['je_id'])->update(['posted_by_rule_id' => null, 'status' => 'draft']);
-        DB::connection('pgsql')->table('journal_entries')->where('id', $f['je_id'])->delete();
-        DB::connection('pgsql')->table('business_transactions')->where('id', $f['bt_id'])->delete();
-        DB::connection('pgsql')->table('classification_rules')->where('id', $f['rule_id'])->delete();
+        \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers(DB::connection('pgsql'), function () use ($f) {
+            DB::connection('pgsql')->table('journal_entries')->where('id', $f['je_id'])->update(['posted_by_rule_id' => null, 'status' => 'draft']);
+            DB::connection('pgsql')->table('journal_entries')->where('id', $f['je_id'])->delete();
+            DB::connection('pgsql')->table('business_transactions')->where('id', $f['bt_id'])->delete();
+            DB::connection('pgsql')->table('classification_rules')->where('id', $f['rule_id'])->delete();
+        });
     }
 
     public function test_postgresql_rollback_on_failed_validation(): void
@@ -300,9 +304,11 @@ class PostgreSqlAutomationPostingIntegrationTest extends TestCase
         $this->assertSame('JOURNAL_POSTED_AUTOMATED', $audit->action);
 
         // Clean up
-        DB::connection('pgsql')->table('audit_logs')->where('id', $auditId)->delete();
-        DB::connection('pgsql')->table('journal_entries')->where('id', $f['je_id'])->delete();
-        DB::connection('pgsql')->table('business_transactions')->where('id', $f['bt_id'])->delete();
-        DB::connection('pgsql')->table('classification_rules')->where('id', $f['rule_id'])->delete();
+        \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers(DB::connection('pgsql'), function () use ($f, $auditId) {
+            DB::connection('pgsql')->table('audit_logs')->where('id', $auditId)->delete();
+            DB::connection('pgsql')->table('journal_entries')->where('id', $f['je_id'])->delete();
+            DB::connection('pgsql')->table('business_transactions')->where('id', $f['bt_id'])->delete();
+            DB::connection('pgsql')->table('classification_rules')->where('id', $f['rule_id'])->delete();
+        });
     }
 }
