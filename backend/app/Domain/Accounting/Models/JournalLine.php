@@ -3,6 +3,7 @@
 namespace App\Domain\Accounting\Models;
 
 use App\Domain\Accounting\Exceptions\ImmutableJournalException;
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Organization\Traits\BelongsToTenant;
 use App\Domain\Program\Models\Program;
 use Illuminate\Database\Eloquent\Casts\Attribute;
@@ -38,14 +39,14 @@ class JournalLine extends Model
     protected function debit(): Attribute
     {
         return Attribute::make(
-            get: fn ($val) => number_format((float) ($val ?? 0), 2, '.', ''),
+            get: fn ($val) => Money::of($val ?? '0.00')->getAmount(),
         );
     }
 
     protected function credit(): Attribute
     {
         return Attribute::make(
-            get: fn ($val) => number_format((float) ($val ?? 0), 2, '.', ''),
+            get: fn ($val) => Money::of($val ?? '0.00')->getAmount(),
         );
     }
 

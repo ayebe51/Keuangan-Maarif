@@ -7,6 +7,7 @@ use App\Domain\Accounting\Models\Account;
 use App\Domain\Accounting\Models\FiscalPeriod;
 use App\Domain\Accounting\Models\JournalEntry;
 use App\Domain\Accounting\Models\JournalEntrySource;
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Bank\Models\BankTransaction;
 use App\Domain\Classification\Enums\ClassificationStatus;
 use App\Domain\Counterparty\Models\Counterparty;
@@ -84,7 +85,7 @@ class BusinessTransaction extends Model
     protected function amount(): Attribute
     {
         return Attribute::make(
-            get: fn ($val) => number_format((float) ($val ?? 0), 2, '.', ''),
+            get: fn ($val) => Money::of($val ?? '0.00')->getAmount(),
         );
     }
 
