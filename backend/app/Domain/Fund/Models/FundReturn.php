@@ -1,0 +1,154 @@
+<?php
+
+namespace App\Domain\Fund\Models;
+
+use App\Domain\Accounting\Models\FiscalPeriod;
+use App\Domain\Accounting\Models\JournalEntry;
+use App\Domain\Bank\Models\BankAccount;
+use App\Domain\Classification\Models\BusinessTransaction;
+use App\Domain\Counterparty\Models\Counterparty;
+use App\Domain\Fund\Enums\FundReturnStatus;
+use App\Domain\Organization\Models\Organization;
+use App\Domain\Organization\Traits\BelongsToTenant;
+use App\Models\User;
+use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\BelongsTo;
+
+class FundReturn extends Model
+{
+    use BelongsToTenant, HasFactory;
+
+    public const STATUS_DRAFT = FundReturnStatus::DRAFT->value;
+
+    public const STATUS_PENDING_APPROVAL = FundReturnStatus::PENDING_APPROVAL->value;
+
+    public const STATUS_POSTED = FundReturnStatus::POSTED->value;
+
+    public const STATUS_REVERSED = FundReturnStatus::REVERSED->value;
+
+    public const STATUS_REJECTED = FundReturnStatus::REJECTED->value;
+
+    public const STATUS_CANCELLED = FundReturnStatus::CANCELLED->value;
+
+    protected $table = 'fund_returns';
+
+    protected $fillable = [
+        'organization_id',
+        'fund_id',
+        'fund_allocation_id',
+        'fund_realization_id',
+        'fiscal_period_id',
+        'return_number',
+        'return_date',
+        'counterparty_id',
+        'bank_account_id',
+        'business_transaction_id',
+        'amount',
+        'reason',
+        'reference_document',
+        'status',
+        'created_by',
+        'submitted_at',
+        'approved_by',
+        'approved_at',
+        'rejected_by',
+        'rejected_at',
+        'rejection_reason',
+        'posted_journal_entry_id',
+        'reversal_journal_entry_id',
+        'reversed_by',
+        'reversed_at',
+        'reversal_reason',
+        'idempotency_key',
+    ];
+
+    protected $casts = [
+        'amount' => 'decimal:2',
+        'return_date' => 'date:Y-m-d',
+        'submitted_at' => 'datetime',
+        'approved_at' => 'datetime',
+        'rejected_at' => 'datetime',
+        'reversed_at' => 'datetime',
+    ];
+
+    public function organization(): BelongsTo
+    {
+        return $this->belongsTo(Organization::class, 'organization_id');
+    }
+
+    public function fund(): BelongsTo
+    {
+        return $this->belongsTo(Fund::class, 'fund_id');
+    }
+
+    public function allocation(): BelongsTo
+    {
+        return $this->belongsTo(FundAllocation::class, 'fund_allocation_id');
+    }
+
+    public function realization(): BelongsTo
+    {
+        return $this->belongsTo(FundRealization::class, 'fund_realization_id');
+    }
+
+    public function fiscalPeriod(): BelongsTo
+    {
+        return $this->belongsTo(FiscalPeriod::class, 'fiscal_period_id');
+    }
+
+    public function counterparty(): BelongsTo
+    {
+        return $this->belongsTo(Counterparty::class, 'counterparty_id');
+    }
+
+    public function bankAccount(): BelongsTo
+    {
+        return $this->belongsTo(BankAccount::class, 'bank_account_id');
+    }
+
+    public function businessTransaction(): BelongsTo
+    {
+        return $this->belongsTo(BusinessTransaction::class, 'business_transaction_id');
+    }
+
+    public function creator(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function approver(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'approved_by');
+    }
+
+    public function postedJournalEntry(): BelongsTo
+    {
+        return $this->belongsTo(JournalEntry::class, 'posted_journal_entry_id');
+    }
+
+    public function reversalJournalEntry(): BelongsTo
+    {
+        return $this->belongsTo(JournalEntry::class, 'reversal_journal_entry_id');
+    }
+
+    public function isDraft(): bool
+    {
+        return $this->status === self::STATUS_DRAFT;
+    }
+
+    public function isPendingApproval(): bool
+    {
+        return $this->status === self::STATUS_PENDING_APPROVAL;
+    }
+
+    public function isPosted(): bool
+    {
+        return $this->status === self::STATUS_POSTED;
+    }
+
+    public function isReversed(): bool
+    {
+        return $this->status === self::STATUS_REVERSED;
+    }
+}
