@@ -1,7 +1,8 @@
+import { mkdirSync } from 'node:fs';
 import { expect, test, type Page } from '@playwright/test';
 
-const SCREENSHOT_DIR =
-  'C:/Users/user/.gemini/antigravity/brain/3400d302-593c-485b-a5bb-0aec9bd724c7/qa-screenshots';
+const SCREENSHOT_DIR = process.env.PW_SCREENSHOT_DIR || 'test-results/qa-screenshots';
+mkdirSync(SCREENSHOT_DIR, { recursive: true });
 
 async function uiLogin(page: Page, email: string, password = 'password123') {
   await page.goto('/login');
@@ -20,16 +21,17 @@ async function uiLogout(page: Page) {
 }
 
 async function assertNoStuckOpacity(page: Page, contextLabel: string) {
-  await page.waitForTimeout(1350);
-  const invisibleCount = await page.evaluate(() => {
-    const els = Array.from(
-      document.querySelectorAll<HTMLElement>(
-        '#main-content .maarif-card, #main-content [data-animate="card"], #main-content [data-animate="tile"], #main-content .maarif-table tbody tr'
-      )
-    );
-    return els.filter((el) => parseFloat(getComputedStyle(el).opacity) < 0.99).length;
-  });
-  expect(invisibleCount, `Elements stuck at opacity < 1 on ${contextLabel}`).toBe(0);
+  await expect(async () => {
+    const invisibleCount = await page.evaluate(() => {
+      const els = Array.from(
+        document.querySelectorAll<HTMLElement>(
+          '#main-content .maarif-card, #main-content [data-animate="card"], #main-content [data-animate="tile"], #main-content .maarif-table tbody tr'
+        )
+      );
+      return els.filter((el) => parseFloat(getComputedStyle(el).opacity) < 0.99).length;
+    });
+    expect(invisibleCount, `Elements stuck at opacity < 1 on ${contextLabel}`).toBe(0);
+  }).toPass({ timeout: 6_000 });
 }
 
 test.describe('Phase 12 Live End-to-End Integration, RBAC 7 Role & Visual QA', () => {

@@ -1,4 +1,11 @@
+import { existsSync } from 'node:fs';
 import { defineConfig } from '@playwright/test';
+
+const winFallbackChrome =
+  'C:\\Users\\user\\AppData\\Local\\ms-playwright\\chromium-1234\\chrome-win64\\chrome.exe';
+
+const resolvedExecutablePath =
+  process.env.PW_EXECUTABLE_PATH || (existsSync(winFallbackChrome) ? winFallbackChrome : undefined);
 
 export default defineConfig({
   testDir: './tests/e2e',
@@ -9,15 +16,13 @@ export default defineConfig({
   fullyParallel: false,
   workers: 1,
   reporter: [['list']],
-  outputDir: 'C:/Users/user/.gemini/antigravity/brain/3400d302-593c-485b-a5bb-0aec9bd724c7/pw-test-output',
+  outputDir: process.env.PW_OUTPUT_DIR || 'test-results',
   use: {
-    baseURL: process.env.E2E_BASE_URL || 'http://127.0.0.1:5173',
+    baseURL: process.env.E2E_BASE_URL || 'http://localhost:5173',
     headless: true,
     trace: 'off',
     launchOptions: {
-      executablePath:
-        process.env.PW_EXECUTABLE_PATH ||
-        'C:\\Users\\user\\AppData\\Local\\ms-playwright\\chromium-1234\\chrome-win64\\chrome.exe',
+      ...(resolvedExecutablePath ? { executablePath: resolvedExecutablePath } : {}),
       args: ['--no-sandbox', '--disable-dev-shm-usage'],
     },
   },
