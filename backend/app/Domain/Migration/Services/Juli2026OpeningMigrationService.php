@@ -388,17 +388,17 @@ class Juli2026OpeningMigrationService
                 'description' => 'Saldo Awal Kas Tunai (1101 -> 1110) per 1 Juli 2026',
             ],
             [
-                'account_number' => '0106-01-000538-53-8',
+                'account_number' => '010601006013538',
                 'amount' => $opening['bank_accounts']['1103']['balance'],
                 'description' => 'Saldo Awal BRI Tabungan 538 (1103 -> 1140) per 1 Juli 2026',
             ],
             [
-                'account_number' => '0106-01-000304-30-0',
+                'account_number' => '010601002332304',
                 'amount' => $opening['bank_accounts']['1104']['balance'],
                 'description' => 'Saldo Awal BRI Giro 304 (1104 -> 1130) per 1 Juli 2026',
             ],
             [
-                'account_number' => '0106-01-000308-30-8',
+                'account_number' => '010601003863308',
                 'amount' => $opening['bank_accounts']['1105']['balance'],
                 'description' => 'Saldo Awal BRI Giro 308 (1105 -> 1120) per 1 Juli 2026',
             ],

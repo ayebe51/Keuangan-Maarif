@@ -25,9 +25,9 @@ use RuntimeException;
 /**
  * Orchestrates Subphase P13.6 (Bank Reconciliation L1/L2/L3/L4 as of 31 Juli 2026):
  *
- * 1. BRI Giro 308 (1120 / 0106-01-000308-30-8): Opening 101.955.926,20 -> Ending 102.043.930,20 (3 rows, diff 0.00)
- * 2. BRI Giro 304 (1130 / 0106-01-000304-30-0): Opening 504.040.556,00 -> Ending 672.378.216,00 (87 rows, diff 0.00)
- * 3. BRI Tabungan 538 (1140 / 0106-01-000538-53-8): Opening 806.408.954,80 -> Ending 494.968.241,80 (91 rows, diff 0.00)
+ * 1. BRI Giro 308 (1120 / 010601003863308): Opening 101.955.926,20 -> Ending 102.043.930,20 (3 rows, diff 0.00)
+ * 2. BRI Giro 304 (1130 / 010601002332304): Opening 504.040.556,00 -> Ending 672.378.216,00 (87 rows, diff 0.00)
+ * 3. BRI Tabungan 538 (1140 / 010601006013538): Opening 806.408.954,80 -> Ending 494.968.241,80 (91 rows, diff 0.00)
  * 4. Kas Tunai 1101 (1110 / KAS-TUNAI-01): Opening 68.985.967,00 -> Ending 96.845.917,00 (134 rows, diff 0.00)
  *    with explicit D-P13-05 physical cash disclosure (RINCIAN KAS RIIL 103.694.000,00 vs Book 96.845.917,00,
  *    explained difference +6.848.083,00 involving employee receivables 14.150.000,00).
@@ -41,19 +41,19 @@ class Juli2026ReconciliationService
      * @var array<string, array{opening: string, ending: string, expected_rows: int, notes: string}>
      */
     private const ACCOUNT_TARGETS = [
-        '0106-01-000308-30-8' => [
+        '010601003863308' => [
             'opening' => '101955926.20',
             'ending' => '102043930.20',
             'expected_rows' => 3,
             'notes' => 'Rekonsiliasi BRI Giro 308 (1105/1120) Juli 2026 sesuai REKAP REK GIRO 308 & NERACA AKHIR BULAN!C81.',
         ],
-        '0106-01-000304-30-0' => [
+        '010601002332304' => [
             'opening' => '504040556.00',
             'ending' => '672378216.00',
             'expected_rows' => 87,
             'notes' => 'Rekonsiliasi BRI Giro 304 (1104/1130) Juli 2026 sesuai REKAP REK GIRO 304 & NERACA AKHIR BULAN!C80.',
         ],
-        '0106-01-000538-53-8' => [
+        '010601006013538' => [
             'opening' => '806408954.80',
             'ending' => '494968241.80',
             'expected_rows' => 91,

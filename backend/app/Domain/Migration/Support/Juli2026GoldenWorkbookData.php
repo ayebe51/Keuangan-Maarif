@@ -25,9 +25,9 @@ final class Juli2026GoldenWorkbookData
             'as_of' => '2026-07-01',
             'cash' => '68985967.00',
             'bank_accounts' => [
-                '1103' => ['name' => 'BRI Tabungan 538', 'account_number' => '0106-01-000538-53-8', 'balance' => '806408954.80'],
-                '1104' => ['name' => 'BRI Giro 304', 'account_number' => '0106-01-000304-30-0', 'balance' => '504040556.00'],
-                '1105' => ['name' => 'BRI Giro 308', 'account_number' => '0106-01-000308-30-8', 'balance' => '101955926.20'],
+                '1103' => ['name' => 'BRI Tabungan 538', 'account_number' => '010601006013538', 'balance' => '806408954.80'],
+                '1104' => ['name' => 'BRI Giro 304', 'account_number' => '010601002332304', 'balance' => '504040556.00'],
+                '1105' => ['name' => 'BRI Giro 308', 'account_number' => '010601003863308', 'balance' => '101955926.20'],
             ],
             'receivables_pre_briva_mi' => [
                 ['row' => 10, 'label' => 'Piutang PTS II MI 2016/2017', 'legacy_code' => '1215', 'amount' => '15316000.00'],

@@ -343,11 +343,11 @@ class Juli2026ClassificationAndSettlementService
 
         $tab538Account = BankAccount::withoutGlobalScopes()
             ->where('organization_id', $organizationId)
-            ->where('account_number', '0106-01-000538-53-8')
+            ->where('account_number', '010601006013538')
             ->first();
 
         if (! $tab538Account) {
-            throw new RuntimeException("BankAccount '0106-01-000538-53-8' tidak ditemukan pada organisasi #{$organizationId}.");
+            throw new RuntimeException("BankAccount '010601006013538' tidak ditemukan pada organisasi #{$organizationId}.");
         }
 
         $outLegBankTx = BankTransaction::withoutGlobalScopes()

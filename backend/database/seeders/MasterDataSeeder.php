@@ -39,7 +39,7 @@ class MasterDataSeeder extends Seeder
             $bankAccounts = [
                 [
                     'bank_name' => 'Bank BRI',
-                    'account_number' => '0106-01-000308-30-8',
+                    'account_number' => '010601003863308',
                     'account_name' => 'LP MAARIF NU CILACAP (GIRO 308)',
                     'branch' => 'Cilacap',
                     'type' => BankAccount::TYPE_GIRO,
@@ -47,7 +47,7 @@ class MasterDataSeeder extends Seeder
                 ],
                 [
                     'bank_name' => 'Bank BRI',
-                    'account_number' => '0106-01-000304-30-0',
+                    'account_number' => '010601002332304',
                     'account_name' => 'LP MAARIF NU CILACAP (GIRO 304)',
                     'branch' => 'Cilacap',
                     'type' => BankAccount::TYPE_GIRO,
@@ -55,7 +55,7 @@ class MasterDataSeeder extends Seeder
                 ],
                 [
                     'bank_name' => 'Bank BRI',
-                    'account_number' => '0106-01-000538-53-8',
+                    'account_number' => '010601006013538',
                     'account_name' => 'LP MAARIF NU CILACAP (TABUNGAN 538)',
                     'branch' => 'Cilacap',
                     'type' => BankAccount::TYPE_SAVINGS,

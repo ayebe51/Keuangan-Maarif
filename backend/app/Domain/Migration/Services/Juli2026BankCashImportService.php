@@ -273,7 +273,7 @@ class Juli2026BankCashImportService
 
         return [
             'giro_308' => [
-                'account_number' => '0106-01-000308-30-8',
+                'account_number' => '010601003863308',
                 'sheet_name' => 'REKAP REK GIRO 308',
                 'mapping_version' => 'bri_giro_v1',
                 'expected_rows' => 3,
@@ -282,7 +282,7 @@ class Juli2026BankCashImportService
                 'expected_ending_balance' => $summary['ending_balance']['bri_giro_308'],
             ],
             'giro_304' => [
-                'account_number' => '0106-01-000304-30-0',
+                'account_number' => '010601002332304',
                 'sheet_name' => 'REKAP REK GIRO 304',
                 'mapping_version' => 'bri_giro_v1',
                 'expected_rows' => 87,
@@ -291,7 +291,7 @@ class Juli2026BankCashImportService
                 'expected_ending_balance' => $summary['ending_balance']['bri_giro_304'],
             ],
             'tabungan_538' => [
-                'account_number' => '0106-01-000538-53-8',
+                'account_number' => '010601006013538',
                 'sheet_name' => 'REKAP REK TABUNGAN 538',
                 'mapping_version' => 'bri_tabungan_v1',
                 'expected_rows' => 91,
