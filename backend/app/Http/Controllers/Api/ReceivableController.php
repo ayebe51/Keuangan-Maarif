@@ -37,6 +37,10 @@ class ReceivableController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.view', 'receivable.create', 'receivable.allocate', 'report.view', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.view diperlukan untuk melihat daftar tagihan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $query = $this->invoiceService->list($tenantId, [
@@ -60,8 +64,12 @@ class ReceivableController extends Controller
     /**
      * Shows a specific invoice with items and relations.
      */
-    public function show(int $id): JsonResponse
+    public function show(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.view', 'receivable.create', 'receivable.allocate', 'report.view', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.view diperlukan untuk melihat detail tagihan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $invoice = Receivable::withoutGlobalScopes()
@@ -77,6 +85,10 @@ class ReceivableController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.create'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.create diperlukan untuk membuat draf tagihan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([
@@ -117,6 +129,10 @@ class ReceivableController extends Controller
      */
     public function update(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.create'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.create diperlukan untuk mengubah draf tagihan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $invoice = Receivable::withoutGlobalScopes()
@@ -156,6 +172,10 @@ class ReceivableController extends Controller
      */
     public function submit(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.create'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.create diperlukan untuk mengajukan tagihan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $invoice = Receivable::withoutGlobalScopes()
@@ -181,6 +201,10 @@ class ReceivableController extends Controller
      */
     public function approve(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['journal.approve', 'journal.post', 'receivable.approve'])) {
+            return $this->denyPermission('Akses ditolak: izin persetujuan diperlukan untuk menyetujui tagihan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $invoice = Receivable::withoutGlobalScopes()
@@ -208,6 +232,10 @@ class ReceivableController extends Controller
      */
     public function issue(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['journal.approve', 'journal.post', 'receivable.approve', 'receivable.create'])) {
+            return $this->denyPermission('Akses ditolak: izin penerbitan diperlukan untuk menerbitkan tagihan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $invoice = Receivable::withoutGlobalScopes()
@@ -235,6 +263,10 @@ class ReceivableController extends Controller
      */
     public function cancel(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.create', 'journal.approve'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.create diperlukan untuk membatalkan tagihan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $invoice = Receivable::withoutGlobalScopes()
@@ -272,8 +304,12 @@ class ReceivableController extends Controller
     /**
      * Retrieves subledger ledger entries for an invoice.
      */
-    public function ledger(int $id): JsonResponse
+    public function ledger(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.view', 'receivable.create', 'receivable.allocate', 'report.view', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.view diperlukan untuk melihat buku besar piutang.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $invoice = Receivable::withoutGlobalScopes()
@@ -299,6 +335,10 @@ class ReceivableController extends Controller
      */
     public function counterpartyLedger(Request $request, int $counterpartyId): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.view', 'receivable.create', 'receivable.allocate', 'report.view', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.view diperlukan untuk melihat saldo piutang lembaga.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $history = $this->subledgerService->getHistory(

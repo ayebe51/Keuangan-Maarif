@@ -32,6 +32,10 @@ class TariffController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.view', 'receivable.create', 'receivable.allocate', 'report.view', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.view diperlukan untuk melihat daftar tarif.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $query = $this->tariffService->list($tenantId, [
@@ -54,8 +58,12 @@ class TariffController extends Controller
     /**
      * Shows a specific tariff version.
      */
-    public function show(int $id): JsonResponse
+    public function show(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.view', 'receivable.create', 'receivable.allocate', 'report.view', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.view diperlukan untuk melihat detail tarif.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $tariff = TariffVersion::withoutGlobalScopes()
@@ -71,6 +79,10 @@ class TariffController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.create'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.create diperlukan untuk membuat draf tarif.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([
@@ -103,6 +115,10 @@ class TariffController extends Controller
      */
     public function update(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.create'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.create diperlukan untuk memperbarui draf tarif.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $tariff = TariffVersion::withoutGlobalScopes()
@@ -136,6 +152,10 @@ class TariffController extends Controller
      */
     public function submit(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.create'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.create diperlukan untuk mengajukan tarif.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $tariff = TariffVersion::withoutGlobalScopes()
@@ -161,6 +181,10 @@ class TariffController extends Controller
      */
     public function approve(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['journal.approve', 'journal.post', 'receivable.approve'])) {
+            return $this->denyPermission('Akses ditolak: izin persetujuan diperlukan untuk menyetujui tarif.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $tariff = TariffVersion::withoutGlobalScopes()
@@ -196,6 +220,10 @@ class TariffController extends Controller
      */
     public function activate(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['journal.approve', 'journal.post', 'receivable.approve', 'receivable.create'])) {
+            return $this->denyPermission('Akses ditolak: izin pengelolaan atau persetujuan diperlukan untuk mengaktifkan tarif.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $tariff = TariffVersion::withoutGlobalScopes()
@@ -221,6 +249,10 @@ class TariffController extends Controller
      */
     public function expire(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['journal.approve', 'journal.post', 'receivable.approve', 'receivable.create'])) {
+            return $this->denyPermission('Akses ditolak: izin pengelolaan atau persetujuan diperlukan untuk mengakhiri tarif.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $tariff = TariffVersion::withoutGlobalScopes()
@@ -254,6 +286,10 @@ class TariffController extends Controller
      */
     public function cancel(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.create', 'journal.approve'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.create diperlukan untuk membatalkan tarif.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $tariff = TariffVersion::withoutGlobalScopes()
@@ -287,6 +323,10 @@ class TariffController extends Controller
      */
     public function resolve(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.view', 'receivable.create', 'receivable.allocate', 'report.view'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.view diperlukan untuk membaca tarif.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([
@@ -318,6 +358,10 @@ class TariffController extends Controller
      */
     public function history(Request $request, int $billingTypeId): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.view', 'receivable.create', 'receivable.allocate', 'report.view', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.view diperlukan untuk melihat riwayat tarif.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $schoolLevel = $request->query('school_level');

@@ -26,6 +26,10 @@ class PaymentReceiptController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.view', 'receivable.allocate', 'receivable.create', 'report.view', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.view diperlukan untuk melihat daftar penerimaan pembayaran.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $filters = [
@@ -48,6 +52,10 @@ class PaymentReceiptController extends Controller
      */
     public function store(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.allocate', 'receivable.create', 'journal.approve'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.allocate atau receivable.create diperlukan untuk mencatat penerimaan pembayaran.');
+        }
+
         $user = $request->user();
         $tenantId = TenantContext::getTenantId();
 
@@ -99,8 +107,12 @@ class PaymentReceiptController extends Controller
     /**
      * Displays a single payment receipt.
      */
-    public function show(int $id): JsonResponse
+    public function show(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.view', 'receivable.allocate', 'receivable.create', 'report.view', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.view diperlukan untuk melihat detail penerimaan pembayaran.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         try {
@@ -117,6 +129,10 @@ class PaymentReceiptController extends Controller
      */
     public function markReview(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.allocate', 'receivable.create', 'journal.review', 'journal.approve'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.allocate diperlukan untuk menandai review penerimaan.');
+        }
+
         $user = $request->user();
         $tenantId = TenantContext::getTenantId();
 
@@ -140,8 +156,12 @@ class PaymentReceiptController extends Controller
     /**
      * Retrieves the Payment Receipt Review Queue.
      */
-    public function reviewQueue(): JsonResponse
+    public function reviewQueue(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.view', 'receivable.allocate', 'receivable.create', 'report.view'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.view diperlukan untuk melihat antrean review penerimaan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $queue = $this->receiptService->getReviewQueue($tenantId);
 
@@ -151,8 +171,12 @@ class PaymentReceiptController extends Controller
     /**
      * Resolves candidate invoices for a payment receipt.
      */
-    public function resolveCandidates(int $id): JsonResponse
+    public function resolveCandidates(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.view', 'receivable.allocate', 'receivable.create'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.view diperlukan untuk mencari kandidat tagihan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         try {

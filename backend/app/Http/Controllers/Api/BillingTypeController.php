@@ -18,6 +18,10 @@ class BillingTypeController extends Controller
 
     public function index(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.view', 'receivable.create', 'receivable.allocate', 'master_data.view', 'report.view', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.view diperlukan untuk melihat jenis tagihan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $query = BillingType::withoutGlobalScopes()
             ->where('organization_id', $tenantId)
@@ -36,8 +40,12 @@ class BillingTypeController extends Controller
         return response()->json(['data' => $billingTypes]);
     }
 
-    public function show(int $id): JsonResponse
+    public function show(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.view', 'receivable.create', 'receivable.allocate', 'master_data.view', 'report.view', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.view diperlukan untuk melihat detail jenis tagihan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $billingType = BillingType::withoutGlobalScopes()
             ->where('organization_id', $tenantId)
@@ -49,6 +57,10 @@ class BillingTypeController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.create', 'master_data.manage'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.create diperlukan untuk membuat jenis tagihan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([
@@ -74,6 +86,10 @@ class BillingTypeController extends Controller
 
     public function update(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.create', 'master_data.manage'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.create diperlukan untuk mengubah jenis tagihan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $billingType = BillingType::withoutGlobalScopes()
             ->where('organization_id', $tenantId)
@@ -101,6 +117,10 @@ class BillingTypeController extends Controller
 
     public function toggleActive(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['receivable.create', 'master_data.manage'])) {
+            return $this->denyPermission('Akses ditolak: izin receivable.create diperlukan untuk mengubah status jenis tagihan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $billingType = BillingType::withoutGlobalScopes()
             ->where('organization_id', $tenantId)
