@@ -13,6 +13,8 @@ use App\Domain\Counterparty\Models\Counterparty;
 use App\Domain\Fund\Models\Fund;
 use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Traits\BelongsToTenant;
+use App\Domain\Receivable\Enums\ReceivableMatchStatus;
+use App\Domain\Receivable\Models\Receivable;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
@@ -41,6 +43,9 @@ class BusinessTransaction extends Model
         'transaction_category_id',
         'fund_id',
         'paired_business_transaction_id',
+        'matched_receivable_id',
+        'receivable_match_status',
+        'receivable_match_evidence',
         'classification_status',
         'classification_method',
         'classification_confidence',
@@ -65,6 +70,7 @@ class BusinessTransaction extends Model
         'is_period_locked' => 'boolean',
         'auto_post_eligible' => 'boolean',
         'rule_snapshot' => 'array',
+        'receivable_match_evidence' => 'array',
         'posted_at' => 'datetime',
         'posting_error' => 'array',
     ];
@@ -132,6 +138,17 @@ class BusinessTransaction extends Model
     public function pairedTransaction(): BelongsTo
     {
         return $this->belongsTo(self::class, 'paired_business_transaction_id');
+    }
+
+    public function matchedReceivable(): BelongsTo
+    {
+        return $this->belongsTo(Receivable::class, 'matched_receivable_id');
+    }
+
+    public function isReceivableExactMatched(): bool
+    {
+        return $this->matched_receivable_id !== null
+            && $this->receivable_match_status === ReceivableMatchStatus::EXACT_MATCH->value;
     }
 
     public function suggestions(): HasMany
