@@ -124,8 +124,8 @@ class PostgreSqlGoldenGateConcurrencyTest extends TestCase
                 'code' => $periodCode,
                 'name' => 'Period P78 Concurrency 2026',
                 'period_type' => 'monthly',
-                'start_date' => '2026-07-01',
-                'end_date' => '2026-07-31',
+                'start_date' => '2026-08-01',
+                'end_date' => '2026-08-31',
                 'status' => 'open',
                 'is_current' => false,
                 'created_at' => now(),
@@ -135,7 +135,13 @@ class PostgreSqlGoldenGateConcurrencyTest extends TestCase
             $periodId = $period->id;
             DB::connection('pgsql')->table('fiscal_periods')
                 ->where('id', $periodId)
-                ->update(['status' => 'open', 'closed_at' => null, 'closed_by' => null]);
+                ->update([
+                    'start_date' => '2026-08-01',
+                    'end_date' => '2026-08-31',
+                    'status' => 'open',
+                    'closed_at' => null,
+                    'closed_by' => null,
+                ]);
         }
 
         // Accounts
@@ -264,7 +270,7 @@ class PostgreSqlGoldenGateConcurrencyTest extends TestCase
         // Create draft journal entry
         $draft = $journalPostingService->createDraft([
             'organization_id' => $fixtures['org']->id,
-            'entry_date' => '2026-07-10',
+            'entry_date' => '2026-08-10',
             'lines' => [
                 ['account_id' => $fixtures['acc_kas_id'], 'debit' => '250000.00', 'credit' => '0.00'],
                 ['account_id' => $fixtures['acc_pendapatan_id'], 'debit' => '0.00', 'credit' => '250000.00'],
@@ -289,7 +295,7 @@ class PostgreSqlGoldenGateConcurrencyTest extends TestCase
         TenantContext::setTenantId($fixtures['org']->id);
 
         // Create transaction and draft
-        $tx = $this->createPostgresTransactionDraft($fixtures, 500000.00, '2026-07-15');
+        $tx = $this->createPostgresTransactionDraft($fixtures, 500000.00, '2026-08-15');
 
         /** @var BusinessTransactionPostingCoordinator $postingCoordinator */
         $postingCoordinator = app(BusinessTransactionPostingCoordinator::class);
@@ -325,10 +331,10 @@ class PostgreSqlGoldenGateConcurrencyTest extends TestCase
         $coordinator = app(BankTransferPostingCoordinator::class);
 
         // Contested Leg OUT
-        $txOut = $this->createPostgresBankTransaction($fixtures, 'OUT', 1000000.00, $fixtures['bank_a_id'], '2026-07-12');
+        $txOut = $this->createPostgresBankTransaction($fixtures, 'OUT', 1000000.00, $fixtures['bank_a_id'], '2026-08-12');
         // Two competing candidate Leg INs
-        $txIn1 = $this->createPostgresBankTransaction($fixtures, 'IN', 1000000.00, $fixtures['bank_b_id'], '2026-07-12');
-        $txIn2 = $this->createPostgresBankTransaction($fixtures, 'IN', 1000000.00, $fixtures['bank_b_id'], '2026-07-12');
+        $txIn1 = $this->createPostgresBankTransaction($fixtures, 'IN', 1000000.00, $fixtures['bank_b_id'], '2026-08-12');
+        $txIn2 = $this->createPostgresBankTransaction($fixtures, 'IN', 1000000.00, $fixtures['bank_b_id'], '2026-08-12');
 
         // Worker 1 pairs txOut with txIn1
         $res1 = $coordinator->pair($txOut, $txIn1, $fixtures['approver']);
@@ -357,7 +363,7 @@ class PostgreSqlGoldenGateConcurrencyTest extends TestCase
         // Create draft journal in the period
         $draft = $journalPostingService->createDraft([
             'organization_id' => $fixtures['org']->id,
-            'entry_date' => '2026-07-20',
+            'entry_date' => '2026-08-20',
             'lines' => [
                 ['account_id' => $fixtures['acc_kas_id'], 'debit' => '100000.00', 'credit' => '0.00'],
                 ['account_id' => $fixtures['acc_pendapatan_id'], 'debit' => '0.00', 'credit' => '100000.00'],
@@ -399,7 +405,7 @@ class PostgreSqlGoldenGateConcurrencyTest extends TestCase
                     'organization_id' => $fixtures['org']->id,
                     'fiscal_period_id' => $fixtures['period_id'],
                     'entry_number' => 'JE-FAIL-TEST-'.uniqid(),
-                    'entry_date' => '2026-07-25',
+                    'entry_date' => '2026-08-25',
                     'entry_type' => 'adjustment',
                     'description' => 'Test Transaction that will abort',
                     'status' => 'draft',
