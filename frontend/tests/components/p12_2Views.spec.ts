@@ -227,9 +227,102 @@ describe('P12.2 Dashboard, Master Data, Fiscal Periods & RBAC', () => {
     expect(getSpy).toHaveBeenCalledWith('/reports/dashboard', expect.any(Object));
     expect(getSpy).toHaveBeenCalledWith('/reports/cash-flow', expect.any(Object));
     expect(wrapper.text()).toContain('Rp 1.234.243.037,00');
+    expect(wrapper.text()).toContain('Kas Bebas Siap Pakai');
+    expect(wrapper.text()).toContain('Rp 909.243.037,00');
+    expect(wrapper.text()).toContain('Aman Digunakan');
+    expect(wrapper.text()).toContain('Total Aset (Neraca)');
+    expect(wrapper.text()).toContain('Rp 1.450.000.000,00');
     expect(wrapper.text()).toContain('JE-202603-0010');
     expect(wrapper.text()).toContain('28 Mar 2026');
     expect(wrapper.text().toUpperCase()).not.toContain('RINCIAN MAKMUR');
+  });
+
+  it('renders DashboardView Card 2 Free Cash in COVERED_ACTIVE_ONLY and TIGHT_DEFICIT modes with historical bridge', async () => {
+    const router = makeRouter();
+    await router.push('/dashboard');
+    await router.isReady();
+
+    const auth = useAuthStore();
+    auth.user = {
+      id: 2,
+      name: 'Admin Keuangan',
+      email: 'admin@maarif.or.id',
+      organization: { id: 1, code: 'PCNU', name: 'LP Maarif Cilacap' },
+      roles: ['ACCOUNTING_ADMIN'],
+      permissions: ['report.view', 'journal.view', 'bank.view', 'reconciliation.view', 'fund.view'],
+    };
+
+    const julyLikeDashboard: DashboardReportResponse = {
+      ...sampleDashboard,
+      as_of_date: '2026-07-31',
+      cash_position: {
+        ...sampleDashboard.cash_position,
+        is_bank_filtered: false,
+        total_cash_and_bank_gl: '1358934388.00',
+        total_restricted_funds_21xx: '2002059022.00',
+        active_program_restricted_funds_21xx: '970230328.20',
+        historical_restricted_funds_21xx: '1031828693.80',
+        total_unapplied_cash_2200: '1000.00',
+        total_unrestricted_cash: '-643125634.00',
+        spendable_free_cash: '0.00',
+        cash_after_active_programs: '388703059.80',
+        receivables_1210_backing_21xx: '539610578.00',
+        employee_advances_1220_kasbon: '14150000.00',
+        net_economic_liquidity_with_ar_and_bon: '-89365056.00',
+        liquidity_status: 'COVERED_ACTIVE_ONLY',
+      },
+      period_performance: {
+        date_from: '2026-07-01',
+        date_to: '2026-07-31',
+        period_revenue: '97487999.00',
+        period_expense: '102947548.00',
+        period_surplus_deficit: '-5459549.00',
+      },
+    };
+
+    const getSpy = vi.spyOn(apiClient, 'get').mockImplementation(async (url) => {
+      if (url === '/reports/dashboard') return { data: julyLikeDashboard };
+      if (url === '/reports/cash-flow') return { data: sampleCashFlow };
+      return { data: { data: [] } };
+    });
+
+    const [plugin, opts] = makeQueryPlugin();
+    const wrapper = mount(DashboardView, {
+      global: { plugins: [router, [plugin, opts]] },
+    });
+    await flushPromises();
+
+    expect(getSpy).toHaveBeenCalledWith('/reports/dashboard', expect.any(Object));
+    expect(wrapper.find('.maarif-card--tone-warn').exists()).toBe(true);
+    expect(wrapper.text()).toContain('Terikat Kewajiban');
+    expect(wrapper.text()).toContain('Rp 0,00');
+    expect(wrapper.text()).toContain('-Rp 643.125.634,00');
+    expect(wrapper.text()).toContain('+Rp 388.703.059,80');
+    expect(wrapper.text()).toContain('Rp 1.031.828.693,80');
+    expect(wrapper.text()).toContain('Rp 14.150.000,00');
+
+    // Switch to TIGHT_DEFICIT scenario
+    getSpy.mockImplementation(async (url) => {
+      if (url === '/reports/dashboard') {
+        return {
+          data: {
+            ...julyLikeDashboard,
+            cash_position: {
+              ...julyLikeDashboard.cash_position,
+              cash_after_active_programs: '-400000000.00',
+              liquidity_status: 'TIGHT_DEFICIT',
+            },
+          },
+        };
+      }
+      if (url === '/reports/cash-flow') return { data: sampleCashFlow };
+      return { data: { data: [] } };
+    });
+
+    await wrapper.get('button').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('.maarif-card--tone-bad').exists()).toBe(true);
+    expect(wrapper.text()).toContain('Defisit Likuiditas');
   });
 
   it('skips /fiscal-periods bootstrap fetch for roles without period.view', async () => {

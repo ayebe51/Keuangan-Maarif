@@ -299,7 +299,13 @@ class ReportDashboardAndDrillDownTest extends TestCase
         // Cash: Giro 308 (15M - 2.5M = 12.5M) + Giro 304 (10M) = 22.5M
         $this->assertSame('22500000.00', $dashboard['cash_position']['total_cash_and_bank_gl']);
         $this->assertSame('10000000.00', $dashboard['cash_position']['total_restricted_funds_21xx']);
+        $this->assertSame('10000000.00', $dashboard['cash_position']['active_program_restricted_funds_21xx']);
+        $this->assertSame('0.00', $dashboard['cash_position']['historical_restricted_funds_21xx']);
         $this->assertSame('12500000.00', $dashboard['cash_position']['total_unrestricted_cash']);
+        $this->assertSame('12500000.00', $dashboard['cash_position']['spendable_free_cash']);
+        $this->assertSame('12500000.00', $dashboard['cash_position']['cash_after_active_programs']);
+        $this->assertSame('SURPLUS_AVAILABLE', $dashboard['cash_position']['liquidity_status']);
+        $this->assertFalse($dashboard['cash_position']['is_bank_filtered']);
         $this->assertTrue($dashboard['cash_position']['is_tied_to_gl']);
 
         // Assets: 22.5M Cash + 4M AR = 26.5M; Liabilities: 10M Fund; Revenue: 15M + 4M = 19M; Expense: 2.5M; Surplus: 16.5M
@@ -521,6 +527,102 @@ class ReportDashboardAndDrillDownTest extends TestCase
         // Invalid target_type
         $this->expectException(InvalidReportFilterException::class);
         $drillService->drillDown($filterA, 'unknown_type', 1, $this->viewerA);
+    }
+
+    public function test_dashboard_cash_bridge_separates_historical_funds_active_deficit_and_bank_filter(): void
+    {
+        TenantContext::setTenantId((int) $this->orgA->id);
+
+        $acc2150 = $this->account('2150');
+        $acc3100 = $this->account('3100');
+
+        // 1. Seed 10M cash receipt on Giro 308 (+10M Cash)
+        $this->postEntry('2026-03-05', JournalEntry::TYPE_RECEIPT, 'INC-BR-01', 'Penerimaan Operasional', [
+            ['account_id' => $this->acc1120->id, 'debit' => '10000000.00', 'credit' => '0.00', 'bank_account_id' => $this->giro308->id],
+            ['account_id' => $this->acc4100->id, 'debit' => '0.00', 'credit' => '10000000.00'],
+        ]);
+
+        // 2. Active Fund Allocation on Giro 304: +5M Cash, +5M Restricted Active 21xx (Total Cash = 15M)
+        $allocService = app(FundAllocationService::class);
+        $activeAlloc = $allocService->createDraft([
+            'organization_id' => $this->orgA->id,
+            'fund_id' => $this->fundAbadi->id,
+            'allocation_date' => '2026-03-06',
+            'source_type' => FundAllocation::SOURCE_CASH_RECEIPT,
+            'bank_account_id' => $this->giro304->id,
+            'allocated_amount' => '5000000.00',
+            'description' => 'Alokasi Program Aktif',
+        ], $this->operatorA);
+        $allocService->submit($activeAlloc->id, $this->operatorA);
+        $allocService->approveAndPost($activeAlloc->id, $this->approverA);
+
+        // 3. Historical Fund FND-HIST-BRIVA: +20M Earmark via Opening Balance 3100 (non-cash historical obligation)
+        $histFund = Fund::create([
+            'organization_id' => $this->orgA->id,
+            'code' => 'FND-HIST-BRIVA',
+            'name' => 'Akumulasi Historis BRIVA',
+            'fund_type' => Fund::TYPE_RESTRICTED,
+            'account_id' => $acc2150->id,
+            'academic_year' => '2016/2025',
+            'legacy_code' => '21xx',
+            'status' => 'active',
+            'is_active' => true,
+            'created_by' => $this->adminA->id,
+        ]);
+
+        $histAlloc = $allocService->createDraft([
+            'organization_id' => $this->orgA->id,
+            'fund_id' => $histFund->id,
+            'allocation_date' => '2026-03-06',
+            'source_type' => FundAllocation::SOURCE_OPENING_BALANCE,
+            'source_account_id' => $acc3100->id,
+            'allocated_amount' => '20000000.00',
+            'description' => 'Kewajiban Dana Historis 2016-2025',
+        ], $this->operatorA);
+        $allocService->submit($histAlloc->id, $this->operatorA);
+        $allocService->approveAndPost($histAlloc->id, $this->approverA);
+
+        $dashboardService = app(DashboardReportService::class);
+        $filterAll = ReportFilterDTO::fromArray($this->orgA->id, ['fiscal_period_id' => $this->periodMar->id]);
+        $coveredActive = $dashboardService->generate($filterAll, $this->viewerA);
+
+        // Cash 15M - Active 5M - Hist 20M = -10M Unrestricted; Cash 15M - Active 5M = +10M After Active Programs
+        $this->assertFalse($coveredActive['cash_position']['is_bank_filtered']);
+        $this->assertSame('15000000.00', $coveredActive['cash_position']['total_cash_and_bank_gl']);
+        $this->assertSame('5000000.00', $coveredActive['cash_position']['active_program_restricted_funds_21xx']);
+        $this->assertSame('20000000.00', $coveredActive['cash_position']['historical_restricted_funds_21xx']);
+        $this->assertSame('-10000000.00', $coveredActive['cash_position']['total_unrestricted_cash']);
+        $this->assertSame('0.00', $coveredActive['cash_position']['spendable_free_cash']);
+        $this->assertSame('10000000.00', $coveredActive['cash_position']['cash_after_active_programs']);
+        $this->assertSame('COVERED_ACTIVE_ONLY', $coveredActive['cash_position']['liquidity_status']);
+
+        // Single-bank filter guard disables organization-wide AR/Bon bridge
+        $filterBank = ReportFilterDTO::fromArray($this->orgA->id, [
+            'fiscal_period_id' => $this->periodMar->id,
+            'bank_account_id' => $this->giro308->id,
+        ]);
+        $filtered = $dashboardService->generate($filterBank, $this->viewerA);
+        $this->assertTrue($filtered['cash_position']['is_bank_filtered']);
+        $this->assertSame('BANK_FILTERED', $filtered['cash_position']['liquidity_status']);
+        $this->assertNull($filtered['cash_position']['net_economic_liquidity_with_ar_and_bon']);
+
+        // 4. Escalate active obligation (+12M -> 17M Active > 15M Cash) => TIGHT_DEFICIT
+        $tightAlloc = $allocService->createDraft([
+            'organization_id' => $this->orgA->id,
+            'fund_id' => $this->fundAbadi->id,
+            'allocation_date' => '2026-03-07',
+            'source_type' => FundAllocation::SOURCE_OPENING_BALANCE,
+            'source_account_id' => $acc3100->id,
+            'allocated_amount' => '12000000.00',
+            'description' => 'Tambahan Kewajiban Aktif',
+        ], $this->operatorA);
+        $allocService->submit($tightAlloc->id, $this->operatorA);
+        $allocService->approveAndPost($tightAlloc->id, $this->approverA);
+
+        $tightDeficit = $dashboardService->generate($filterAll, $this->viewerA);
+        $this->assertSame('-2000000.00', $tightDeficit['cash_position']['cash_after_active_programs']);
+        $this->assertSame('0.00', $tightDeficit['cash_position']['spendable_free_cash']);
+        $this->assertSame('TIGHT_DEFICIT', $tightDeficit['cash_position']['liquidity_status']);
     }
 
     private function account(string $code): Account
