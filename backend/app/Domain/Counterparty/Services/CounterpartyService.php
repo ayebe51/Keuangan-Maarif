@@ -101,6 +101,24 @@ class CounterpartyService
     {
         DB::transaction(function () use ($counterparty, $user) {
             $orgId = (int) $counterparty->organization_id;
+
+            if ($counterparty->role === Counterparty::ROLE_SCHOOL && $counterparty->schoolProfile()->exists()) {
+                throw new InvalidArgumentException(
+                    "Madrasah '{$counterparty->name}' sudah memiliki profil madrasah/BRIVA dan tidak dapat dihapus. Nonaktifkan status aktifnya sebagai gantinya."
+                );
+            }
+
+            $hasReceivables = DB::table('receivables')
+                ->where('organization_id', $orgId)
+                ->where('counterparty_id', $counterparty->id)
+                ->exists();
+
+            if ($hasReceivables) {
+                throw new InvalidArgumentException(
+                    "Counterparty '{$counterparty->name}' memiliki riwayat piutang dan tidak dapat dihapus. Nonaktifkan status aktifnya sebagai gantinya."
+                );
+            }
+
             $before = $counterparty->toArray();
 
             $counterparty->delete();

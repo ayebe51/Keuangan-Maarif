@@ -23,6 +23,9 @@ class AcademicYear extends Model
         'start_date',
         'end_date',
         'is_active',
+        'is_closed',
+        'closed_at',
+        'closed_by',
         'created_by',
     ];
 
@@ -31,6 +34,9 @@ class AcademicYear extends Model
         'start_date' => 'date:Y-m-d',
         'end_date' => 'date:Y-m-d',
         'is_active' => 'boolean',
+        'is_closed' => 'boolean',
+        'closed_at' => 'datetime',
+        'closed_by' => 'integer',
     ];
 
     public function organization(): BelongsTo
@@ -51,5 +57,10 @@ class AcademicYear extends Model
     public function creator(): BelongsTo
     {
         return $this->belongsTo(User::class, 'created_by');
+    }
+
+    public function closer(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'closed_by');
     }
 }

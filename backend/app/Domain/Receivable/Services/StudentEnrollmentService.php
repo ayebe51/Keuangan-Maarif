@@ -9,7 +9,6 @@ use App\Domain\Receivable\Enums\EnrollmentStatus;
 use App\Domain\Receivable\Enums\SchoolLevel;
 use App\Domain\Receivable\Exceptions\EnrollmentSelfApprovalException;
 use App\Domain\Receivable\Exceptions\ImmutableEnrollmentException;
-use App\Domain\Receivable\Models\AcademicYear;
 use App\Domain\Receivable\Models\SchoolProfile;
 use App\Domain\Receivable\Models\SchoolStudentEnrollment;
 use App\Models\User;
@@ -89,14 +88,7 @@ class StudentEnrollmentService
                 throw new InvalidArgumentException("Madrasah '{$school->name}' belum memiliki profil jenjang/afiliasi (school_profiles).");
             }
 
-            $academicYear = AcademicYear::withoutGlobalScopes()
-                ->where('organization_id', $organizationId)
-                ->where('id', $academicYearId)
-                ->first();
-
-            if (! $academicYear) {
-                throw new CrossTenantViolationException("Tahun Pelajaran #{$academicYearId} tidak ditemukan pada organisasi #{$organizationId}.");
-            }
+            $academicYear = app(AcademicYearService::class)->ensureOpenForBilling($organizationId, $academicYearId, lockForUpdate: true);
 
             $gradeCounts = $this->normalizeAndValidateGradeCounts($data['grade_counts'] ?? [], $profile->school_level);
             $totalStudents = array_sum($gradeCounts);
@@ -169,6 +161,8 @@ class StudentEnrollmentService
                 throw new InvalidArgumentException("Hanya data siswa berstatus DRAFT yang dapat diajukan. Status saat ini: {$locked->status->value}.");
             }
 
+            app(AcademicYearService::class)->ensureOpenForBilling((int) $locked->organization_id, (int) $locked->academic_year_id, lockForUpdate: true);
+
             $oldValues = $locked->toArray();
             $locked->status = EnrollmentStatus::PENDING_APPROVAL;
             $locked->save();
@@ -205,6 +199,8 @@ class StudentEnrollmentService
             if (! in_array($locked->status, [EnrollmentStatus::DRAFT, EnrollmentStatus::PENDING_APPROVAL], true)) {
                 throw new InvalidArgumentException("Data siswa #{$locked->id} tidak dapat disetujui pada status {$locked->status->value}.");
             }
+
+            app(AcademicYearService::class)->ensureOpenForBilling((int) $locked->organization_id, (int) $locked->academic_year_id, lockForUpdate: true);
 
             if ($locked->created_by !== null && (int) $locked->created_by === (int) $checker->id) {
                 throw new EnrollmentSelfApprovalException(
@@ -246,6 +242,7 @@ class StudentEnrollmentService
         ?string $schoolLevel = null
     ): array {
         $this->ensureTenantAccess($organizationId);
+        app(AcademicYearService::class)->ensureOpenForBilling($organizationId, $academicYearId);
 
         $query = SchoolStudentEnrollment::withoutGlobalScopes()
             ->where('organization_id', $organizationId)

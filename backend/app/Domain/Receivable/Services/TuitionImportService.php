@@ -13,11 +13,11 @@ use App\Domain\Receivable\Enums\SchoolLevel;
 use App\Domain\Receivable\Enums\TuitionImportStatus;
 use App\Domain\Receivable\Enums\TuitionImportType;
 use App\Domain\Receivable\Exceptions\InvalidTuitionImportException;
-use App\Domain\Receivable\Models\AcademicYear;
 use App\Domain\Receivable\Models\SchoolProfile;
 use App\Domain\Receivable\Models\SchoolStudentEnrollment;
 use App\Domain\Receivable\Models\TuitionImportBatch;
 use App\Domain\Receivable\Models\TuitionImportRow;
+use App\Domain\Receivable\Support\SchoolNameNormalizer;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
@@ -58,13 +58,7 @@ class TuitionImportService
             if (! $academicYearId || ! in_array($semester, [1, 2], true)) {
                 throw new InvalidTuitionImportException('Import data siswa wajib menyertakan academic_year_id dan semester (1 atau 2).');
             }
-            $ayExists = AcademicYear::withoutGlobalScopes()
-                ->where('organization_id', $organizationId)
-                ->where('id', $academicYearId)
-                ->exists();
-            if (! $ayExists) {
-                throw new CrossTenantViolationException("Tahun Pelajaran #{$academicYearId} tidak ditemukan pada organisasi #{$organizationId}.");
-            }
+            app(AcademicYearService::class)->ensureOpenForBilling($organizationId, $academicYearId);
         }
 
         $parsedRows = match ($importType) {
@@ -158,6 +152,14 @@ class TuitionImportService
 
             if ($locked->status !== TuitionImportStatus::PREVIEW) {
                 throw new InvalidTuitionImportException("Hanya batch berstatus PREVIEW yang dapat di-commit (status saat ini: {$locked->status->value}).");
+            }
+
+            if ($locked->import_type === TuitionImportType::SCHOOL_ENROLLMENTS && $locked->academic_year_id) {
+                app(AcademicYearService::class)->ensureOpenForBilling(
+                    (int) $locked->organization_id,
+                    (int) $locked->academic_year_id,
+                    lockForUpdate: true
+                );
             }
 
             $rows = TuitionImportRow::withoutGlobalScopes()
@@ -718,23 +720,17 @@ class TuitionImportService
 
     private function normalizeSchoolKey(string $name): string
     {
-        $clean = strtolower($this->cleanString($name));
-        $clean = str_replace(["'", '’', '`', '.', ','], '', $clean);
-        $clean = str_replace('maarif', 'maarif', $clean);
-
-        return preg_replace('/\s+/', ' ', trim($clean)) ?? '';
+        return SchoolNameNormalizer::strictKey($name);
     }
 
     private function cleanString(string $value): string
     {
-        return preg_replace('/\s+/', ' ', trim($value)) ?? '';
+        return SchoolNameNormalizer::cleanSpaces($value);
     }
 
     private function cleanBrivaToken(mixed $value): ?string
     {
-        $cleaned = ltrim(trim((string) ($value ?? '')), "'\" ");
-
-        return $cleaned === '' ? null : $cleaned;
+        return SchoolNameNormalizer::cleanBrivaToken($value);
     }
 
     private function inferSchoolLevelFromNameAndGroup(string $name, ?string $groupId, string $groupName): SchoolLevel

@@ -86,14 +86,7 @@ class TuitionBillingBatchService
             throw new InvalidArgumentException("Format billing_period harus YYYY-MM, diberikan: '{$billingPeriod}'.");
         }
 
-        $academicYear = AcademicYear::withoutGlobalScopes()
-            ->where('organization_id', $organizationId)
-            ->where('id', $academicYearId)
-            ->first();
-
-        if (! $academicYear) {
-            throw new CrossTenantViolationException("Tahun Pelajaran #{$academicYearId} tidak ditemukan pada organisasi #{$organizationId}.");
-        }
+        $academicYear = app(AcademicYearService::class)->ensureOpenForBilling($organizationId, $academicYearId);
 
         $billingType = $this->resolveTuitionBillingType($organizationId);
 
@@ -246,8 +239,9 @@ class TuitionBillingBatchService
                 throw new InvalidArgumentException("Tanggal jatuh tempo ({$dueDate}) tidak boleh lebih awal dari tanggal terbit ({$issueDate}).");
             }
 
-            $fiscalPeriod = $this->fiscalPeriodService->ensureDateInOpenPeriod($issueDate, $organizationId);
+            $fiscalPeriod = $this->fiscalPeriodService->ensureDateInOpenPeriod($issueDate, $organizationId, lockForUpdate: true);
             $preview = $this->preview($organizationId, array_merge($data, ['issue_date' => $issueDate]));
+            app(AcademicYearService::class)->ensureOpenForBilling($organizationId, (int) $preview['academic_year_id'], lockForUpdate: true);
 
             $allowPartialAlreadyBilled = array_key_exists('skip_already_billed', $data)
                 ? (bool) $data['skip_already_billed']
@@ -328,6 +322,8 @@ class TuitionBillingBatchService
                 throw new InvalidArgumentException("Hanya batch berstatus DRAFT yang dapat diajukan. Status saat ini: {$locked->status->value}.");
             }
 
+            app(AcademicYearService::class)->ensureOpenForBilling((int) $locked->organization_id, (int) $locked->academic_year_id, lockForUpdate: true);
+
             $oldValues = $locked->toArray();
             $locked->status = TuitionBillingBatchStatus::PENDING_APPROVAL;
             $locked->save();
@@ -360,11 +356,13 @@ class TuitionBillingBatchService
                 lockForUpdate: true
             );
 
-            // Canonical Lock Order 2: Lock Batch
+            // Canonical Lock Order 2: Lock Batch & AcademicYear
             $locked = TuitionBillingBatch::withoutGlobalScopes()
                 ->where('id', $batch->id)
                 ->lockForUpdate()
                 ->firstOrFail();
+
+            app(AcademicYearService::class)->ensureOpenForBilling($orgId, (int) $locked->academic_year_id, lockForUpdate: true);
 
             if (! in_array($locked->status, [TuitionBillingBatchStatus::DRAFT, TuitionBillingBatchStatus::PENDING_APPROVAL], true)) {
                 throw new InvalidArgumentException("Batch {$locked->batch_number} tidak dapat disetujui pada status {$locked->status->value}.");

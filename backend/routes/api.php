@@ -131,6 +131,22 @@ Route::prefix('v1')->group(function () {
             Route::delete('/counterparties/{id}/aliases/{aliasId}', [CounterpartyController::class, 'removeAlias'])->name('counterparties.remove-alias');
             Route::apiResource('counterparties', CounterpartyController::class);
 
+            // P22.1 Canonical Master Madrasah & Academic Years (DEC-P22-003 Option A)
+            Route::prefix('master-data')->name('master-data.')->group(function () {
+                Route::get('/schools/check-duplicates', [TuitionMasterController::class, 'schoolsCheckDuplicates'])->name('schools.check-duplicates');
+                Route::get('/schools', [TuitionMasterController::class, 'schoolsIndex'])->name('schools.index');
+                Route::post('/schools', [TuitionMasterController::class, 'schoolsStore'])->name('schools.store');
+                Route::put('/schools/{counterpartyId}', [TuitionMasterController::class, 'schoolsUpdate'])->name('schools.update');
+                Route::get('/schools/{counterpartyId}/aliases', [TuitionMasterController::class, 'schoolAliasesIndex'])->name('schools.aliases.index');
+                Route::post('/schools/{counterpartyId}/aliases', [TuitionMasterController::class, 'schoolAliasesStore'])->name('schools.aliases.store');
+                Route::delete('/schools/{counterpartyId}/aliases/{aliasId}', [TuitionMasterController::class, 'schoolAliasesDestroy'])->name('schools.aliases.destroy');
+
+                Route::get('/academic-years', [TuitionMasterController::class, 'academicYearsIndex'])->name('academic-years.index');
+                Route::post('/academic-years', [TuitionMasterController::class, 'academicYearsStore'])->name('academic-years.store');
+                Route::post('/academic-years/{id}/activate', [TuitionMasterController::class, 'academicYearsActivate'])->name('academic-years.activate');
+                Route::post('/academic-years/{id}/close', [TuitionMasterController::class, 'academicYearsClose'])->name('academic-years.close');
+            });
+
             // Master Data: Transaction Categories
             Route::apiResource('transaction-categories', TransactionCategoryController::class);
 
@@ -274,15 +290,21 @@ Route::prefix('v1')->group(function () {
 
             // Phase 17: Student Tuition & BRI Smart Billing (BRIVA) Module
             Route::prefix('tuition')->name('tuition.')->group(function () {
-                // Master Madrasah & Academic Years
+                // Master Madrasah & Academic Years (backward-compatible aliases to P22.1 canonical master)
+                Route::get('/schools/check-duplicates', [TuitionMasterController::class, 'schoolsCheckDuplicates'])->name('schools.check-duplicates');
                 Route::get('/schools', [TuitionMasterController::class, 'schoolsIndex'])->name('schools.index');
                 Route::post('/schools', [TuitionMasterController::class, 'schoolsStore'])->name('schools.store');
                 Route::get('/schools/export-briva', [TuitionBillingController::class, 'exportBrivaCustomers'])
                     ->middleware('throttle:report-export')
                     ->name('schools.export-briva');
                 Route::put('/schools/{counterpartyId}', [TuitionMasterController::class, 'schoolsUpdate'])->name('schools.update');
+                Route::get('/schools/{counterpartyId}/aliases', [TuitionMasterController::class, 'schoolAliasesIndex'])->name('schools.aliases.index');
+                Route::post('/schools/{counterpartyId}/aliases', [TuitionMasterController::class, 'schoolAliasesStore'])->name('schools.aliases.store');
+                Route::delete('/schools/{counterpartyId}/aliases/{aliasId}', [TuitionMasterController::class, 'schoolAliasesDestroy'])->name('schools.aliases.destroy');
                 Route::get('/academic-years', [TuitionMasterController::class, 'academicYearsIndex'])->name('academic-years.index');
                 Route::post('/academic-years', [TuitionMasterController::class, 'academicYearsStore'])->name('academic-years.store');
+                Route::post('/academic-years/{id}/activate', [TuitionMasterController::class, 'academicYearsActivate'])->name('academic-years.activate');
+                Route::post('/academic-years/{id}/close', [TuitionMasterController::class, 'academicYearsClose'])->name('academic-years.close');
 
                 // Student Enrollments per Semester (Maker-Checker)
                 Route::get('/enrollments', [TuitionEnrollmentController::class, 'index'])->name('enrollments.index');

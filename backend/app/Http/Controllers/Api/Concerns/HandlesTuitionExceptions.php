@@ -4,8 +4,10 @@ namespace App\Http\Controllers\Api\Concerns;
 
 use App\Domain\Accounting\Exceptions\ClosedFiscalPeriodException;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
+use App\Domain\Receivable\Exceptions\AcademicYearClosedException;
 use App\Domain\Receivable\Exceptions\ClosedPeriodPaymentAllocationException;
 use App\Domain\Receivable\Exceptions\CrossTenantPaymentAllocationException;
+use App\Domain\Receivable\Exceptions\DuplicateSchoolIdentityException;
 use App\Domain\Receivable\Exceptions\DuplicateTuitionBillingException;
 use App\Domain\Receivable\Exceptions\EnrollmentSelfApprovalException;
 use App\Domain\Receivable\Exceptions\ImmutableEnrollmentException;
@@ -19,6 +21,7 @@ use App\Domain\Receivable\Exceptions\PaymentAlreadyAllocatedException;
 use App\Domain\Receivable\Exceptions\PaymentAmountMismatchException;
 use App\Domain\Receivable\Exceptions\PaymentReceiptNotFoundException;
 use App\Domain\Receivable\Exceptions\PaymentReceiptSelfApprovalException;
+use App\Domain\Receivable\Exceptions\SimilarSchoolExistsException;
 use App\Domain\Receivable\Exceptions\TuitionBatchSelfApprovalException;
 use App\Domain\Report\Exceptions\UnsupportedExportFormatException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -40,6 +43,23 @@ trait HandlesTuitionExceptions
 
         if ($e instanceof DuplicateTuitionBillingException) {
             return response()->json(['message' => $e->getMessage(), 'error' => 'DUPLICATE_TUITION_BILLING'], 409);
+        }
+
+        if ($e instanceof SimilarSchoolExistsException) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'SIMILAR_SCHOOL_EXISTS',
+                'requires_duplicate_confirmation' => true,
+                'similar_schools' => $e->similarSchools,
+            ], 422);
+        }
+
+        if ($e instanceof DuplicateSchoolIdentityException) {
+            return response()->json(['message' => $e->getMessage(), 'error' => 'DUPLICATE_SCHOOL_IDENTITY'], 422);
+        }
+
+        if ($e instanceof AcademicYearClosedException) {
+            return response()->json(['message' => $e->getMessage(), 'error' => 'ACADEMIC_YEAR_CLOSED'], 422);
         }
 
         if ($e instanceof EnrollmentSelfApprovalException

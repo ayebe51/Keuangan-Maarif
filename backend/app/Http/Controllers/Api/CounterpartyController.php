@@ -10,6 +10,7 @@ use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
 
 class CounterpartyController extends Controller
 {
@@ -137,7 +138,11 @@ class CounterpartyController extends Controller
         $tenantId = TenantContext::getTenantId();
         $counterparty = Counterparty::where('organization_id', $tenantId)->findOrFail($id);
 
-        $this->counterpartyService->delete($counterparty, $request->user());
+        try {
+            $this->counterpartyService->delete($counterparty, $request->user());
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage(), 'error' => 'VALIDATION_OR_DOMAIN_ERROR'], 422);
+        }
 
         return response()->json([
             'message' => 'Counterparty berhasil dihapus.',
