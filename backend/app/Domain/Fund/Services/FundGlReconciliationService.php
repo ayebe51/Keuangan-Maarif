@@ -32,8 +32,12 @@ class FundGlReconciliationService
      *
      * @return array<string, mixed>
      */
-    public function reconcile(int $organizationId, ?string $asOfDate = null, ?User $actor = null): array
-    {
+    public function reconcile(
+        int $organizationId,
+        ?string $asOfDate = null,
+        ?User $actor = null,
+        bool $writeAudit = true
+    ): array {
         if (TenantContext::hasTenant() && (int) TenantContext::getTenantId() !== $organizationId) {
             throw new CrossTenantViolationException(
                 "Akses lintas tenant ditolak untuk rekonsiliasi Fund Subledger organisasi #{$organizationId}."
@@ -297,7 +301,7 @@ class FundGlReconciliationService
             'verified_at' => now()->toIso8601String(),
         ];
 
-        if ($actor !== null) {
+        if ($writeAudit && $actor !== null) {
             AuditService::log(
                 action: 'FUND_GL_RECONCILIATION_EXECUTED',
                 modelType: Fund::class,

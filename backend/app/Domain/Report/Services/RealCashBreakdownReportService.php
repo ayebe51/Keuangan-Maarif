@@ -163,7 +163,35 @@ class RealCashBreakdownReportService
             ]);
         }
 
-        $fundGlCheck = $this->fundGlReconciliationService->reconcile($orgId, $asOfDate, $actor);
+        $fundGlCheck = $this->fundGlReconciliationService->reconcile($orgId, $asOfDate, $actor, writeAudit: false);
+
+        // 7. Pink Block Managerial Bridge ($I$1:$O$88 — Foundation Cut-Off & ISAK 35 transparency)
+        $receivables1210 = $this->sumAssetBalancesByPrefix($cumulative, $orgId, '121');
+        $employeeAdvances1220 = $this->sumAssetBalancesByPrefix($cumulative, $orgId, '122');
+        $cashPoolCoveredByArOrEquityGap = bcsub($totalCashGl, $totalEarmarked, 2);
+
+        $pinkBlockBreakdown = [
+            'guideline_reference' => 'RINCIAN KAS RIIL ($I$1:$O$88 Blok Merah Muda)',
+            'compartment_1_restricted_funds_21xx' => [
+                'total_accrual_liability_21xx' => $totalRestrictedFunds,
+                'total_committed' => $totalFundCommitted,
+                'total_available_obligation' => $totalFundAvailable,
+                'note' => 'Liabilitas akrual dana program 21xx (termasuk porsi yang masih berbentuk Piutang Madrasah 1210 dan kewajiban historis).',
+            ],
+            'compartment_2_program_pools' => $fundPosition['by_program'] ?? [],
+            'compartment_3_cash_and_non_cash_bridge' => [
+                'gl_cash_and_bank_11xx' => $totalCashGl,
+                'receivables_1210_backing_21xx' => $receivables1210,
+                'employee_advances_1220_kasbon' => $employeeAdvances1220,
+                'unapplied_cash_2200' => $unappliedCash2200,
+                'net_unrestricted_cash_after_full_21xx' => $cashPoolCoveredByArOrEquityGap,
+                'economic_cash_plus_receivables_less_21xx_2200' => bcsub(
+                    bcadd($totalCashGl, $receivables1210, 2),
+                    $totalEarmarked,
+                    2
+                ),
+            ],
+        ];
 
         return [
             'report_type' => 'real-cash-breakdown',
@@ -181,10 +209,29 @@ class RealCashBreakdownReportService
                 'is_tied_to_gl' => bccomp($glTieOutVariance, '0.00', 2) === 0,
                 'fund_subledger_gl_status' => $fundGlCheck['reconciliation_status'] ?? 'UNKNOWN',
             ],
+            'pink_block_breakdown' => $pinkBlockBreakdown,
             'by_cash_account' => $byCashAccount,
             'by_fund' => $fundPosition['by_fund'] ?? [],
             'fund_x_bank_matrix' => $fundPosition['fund_x_bank_matrix'] ?? [],
             'by_program' => $fundPosition['by_program'] ?? [],
         ];
+    }
+
+    /**
+     * @param  array<int, array{debit: string, credit: string, line_count: int}>  $accountsById
+     */
+    private function sumAssetBalancesByPrefix(array $accountsById, int $orgId, string $prefix): string
+    {
+        $total = '0.00';
+        $accounts = $this->queryHelper->getAccounts($orgId, postableOnly: true, accountType: Account::TYPE_ASSET)
+            ->filter(fn (Account $acc) => str_starts_with((string) $acc->code, $prefix));
+
+        foreach ($accounts as $acc) {
+            $raw = $accountsById[(int) $acc->id] ?? ['debit' => '0.00', 'credit' => '0.00'];
+            $bal = $this->queryHelper->computeNormalSignedBalance($acc->normal_balance, $raw['debit'], $raw['credit']);
+            $total = bcadd($total, $bal, 2);
+        }
+
+        return $total;
     }
 }
