@@ -322,6 +322,7 @@ export async function fetchMasterSchools(params?: {
   affiliation_status?: string;
   district_name?: string;
   has_briva?: string;
+  is_active?: boolean;
   search?: string;
 }): Promise<SchoolProfileRecord[]> {
   const { data } = await apiClient.get<{ data: SchoolProfileRecord[] }>(API_ENDPOINTS.masterData.schools.index, {

@@ -156,6 +156,13 @@ export const API_ENDPOINTS = {
     toggleActive: (id: number) => `/billing-types/${id}/toggle-active`,
     tariffsHistory: (billingTypeId: number) => `/billing-types/${billingTypeId}/tariffs`,
   },
+  catalogProducts: {
+    index: '/catalog-products',
+    store: '/catalog-products',
+    show: (id: number) => `/catalog-products/${id}`,
+    update: (id: number) => `/catalog-products/${id}`,
+    toggleActive: (id: number) => `/catalog-products/${id}/toggle-active`,
+  },
   tariffs: {
     index: '/tariffs',
     store: '/tariffs',

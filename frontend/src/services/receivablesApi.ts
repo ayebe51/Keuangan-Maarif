@@ -5,6 +5,7 @@ import type {
   AllocateMultiPaymentPayload,
   AllocateMultiPaymentResult,
   BillingTypeRecord,
+  CatalogProductRecord,
   CounterpartyCreditSummary,
   CreditBalancePage,
   CreditBalanceRecord,
@@ -16,9 +17,72 @@ import type {
   ReceivableReconciliationReport,
   ReceivableRecord,
   ReceivableWaiverRecord,
+  TariffComponentRecord,
   TariffVersionRecord,
 } from '@/types/receivables';
 import type { BankTransactionRecord, PaginatedResponse } from '@/types/transactions';
+
+export async function fetchCatalogProducts(params?: {
+  billing_type_id?: number;
+  unit_measure?: string;
+  product_group?: string;
+  is_active?: boolean;
+  search?: string;
+}): Promise<CatalogProductRecord[]> {
+  const { data } = await apiClient.get<{ data: CatalogProductRecord[] }>(API_ENDPOINTS.catalogProducts.index, {
+    params,
+  });
+  return data.data ?? [];
+}
+
+export async function createCatalogProduct(payload: {
+  code: string;
+  name: string;
+  billing_type_id: number;
+  default_program_id?: number | null;
+  unit_measure: string;
+  school_level_scope?: string;
+  product_group?: string;
+  description?: string | null;
+  is_active?: boolean;
+}): Promise<{ message: string; data: CatalogProductRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: CatalogProductRecord }>(
+    API_ENDPOINTS.catalogProducts.store,
+    payload
+  );
+  return data;
+}
+
+export async function updateCatalogProduct(
+  id: number,
+  payload: Partial<{
+    code: string;
+    name: string;
+    billing_type_id: number;
+    default_program_id: number | null;
+    unit_measure: string;
+    school_level_scope: string;
+    product_group: string;
+    description: string | null;
+    is_active: boolean;
+  }>
+): Promise<{ message: string; data: CatalogProductRecord }> {
+  const { data } = await apiClient.put<{ message: string; data: CatalogProductRecord }>(
+    API_ENDPOINTS.catalogProducts.update(id),
+    payload
+  );
+  return data;
+}
+
+export async function toggleCatalogProductActive(
+  id: number
+): Promise<{ message: string; data: CatalogProductRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: CatalogProductRecord }>(
+    API_ENDPOINTS.catalogProducts.toggleActive(id),
+    {}
+  );
+  return data;
+}
 
 export async function fetchBillingTypes(params?: { is_active?: boolean }): Promise<BillingTypeRecord[]> {
   const { data } = await apiClient.get<{ data: BillingTypeRecord[] }>(API_ENDPOINTS.billingTypes.index, {
@@ -34,6 +98,7 @@ export async function createBillingType(payload: {
   billing_cycle: string;
   target_account_id: number;
   receivable_account_id: number;
+  default_program_id?: number | null;
   description?: string | null;
 }): Promise<{ message: string; data: BillingTypeRecord }> {
   const { data } = await apiClient.post<{ message: string; data: BillingTypeRecord }>(
@@ -53,6 +118,9 @@ export async function toggleBillingTypeActive(id: number): Promise<{ message: st
 
 export async function fetchTariffs(params?: {
   billing_type_id?: number;
+  catalog_product_id?: number;
+  grade_band?: string;
+  counterparty_id?: number;
   status?: string;
 }): Promise<TariffVersionRecord[]> {
   const { data } = await apiClient.get<{ data: TariffVersionRecord[] | { data: TariffVersionRecord[] } }>(
@@ -64,12 +132,19 @@ export async function fetchTariffs(params?: {
 
 export async function createTariff(payload: {
   billing_type_id: number;
+  catalog_product_id?: number | null;
+  unit_measure?: string | null;
   school_level?: string | null;
+  affiliation_status?: string | null;
+  grade_band?: string | null;
+  counterparty_id?: number | null;
+  program_id?: number | null;
   amount: string;
   effective_from: string;
   effective_to?: string | null;
   sk_reference?: string | null;
   description?: string | null;
+  components?: TariffComponentRecord[];
 }): Promise<{ message: string; data: TariffVersionRecord }> {
   const { data } = await apiClient.post<{ message: string; data: TariffVersionRecord }>(
     API_ENDPOINTS.tariffs.store,
@@ -82,6 +157,11 @@ export async function resolveApplicableTariff(params: {
   billing_type_id: number;
   school_level: string;
   date: string;
+  affiliation_status?: string;
+  catalog_product_id?: number;
+  grade_band?: string;
+  counterparty_id?: number;
+  unit_measure?: string;
 }): Promise<TariffVersionRecord> {
   const { data } = await apiClient.get<{ data: TariffVersionRecord }>(API_ENDPOINTS.tariffs.resolve, { params });
   return data.data;

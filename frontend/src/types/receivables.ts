@@ -1,9 +1,11 @@
-import type { AccountRecord, BankAccountRecord, CounterpartyRecord } from '@/types/accounting';
+import type { AccountRecord, BankAccountRecord, CounterpartyRecord, ProgramRecord } from '@/types/accounting';
 import type { PaginatedResponse } from '@/types/transactions';
 
 export type BillingCategory = 'routine' | 'tuition' | 'mandatory_contribution' | 'incidental';
 export type BillingCycle = 'monthly' | 'semester' | 'annual' | 'one_time';
-export type SchoolLevel = 'RA' | 'MI' | 'MTs' | 'MA' | 'SMK' | 'SMA' | 'SD' | 'SMP' | 'ALL';
+export type SchoolLevel = 'RA' | 'MI' | 'SD' | 'MTS' | 'SMP' | 'MA' | 'SMA' | 'SMK' | 'MTs' | 'ALL';
+export type UnitMeasureCode = 'per_siswa' | 'per_eksemplar' | 'per_dokumen' | 'flat_per_madrasah';
+export type GradeBandCode = 'ALL' | 'I_III' | 'IV_VI' | 'IV_V' | 'VI' | 'IV' | 'V' | 'VII' | 'VIII' | 'IX' | 'X' | 'XI' | 'XII';
 export type TariffStatus = 'draft' | 'pending_approval' | 'approved' | 'active' | 'expired' | 'cancelled';
 export type InvoiceStatus =
   | 'draft'
@@ -15,6 +17,34 @@ export type InvoiceStatus =
   | 'cancelled'
   | string;
 
+export interface CatalogProductRecord {
+  id: number;
+  organization_id: number;
+  billing_type_id: number;
+  default_program_id: number | null;
+  code: string;
+  name: string;
+  unit_measure: UnitMeasureCode | string;
+  school_level_scope: string;
+  product_group: 'group_1' | 'group_2' | string;
+  description: string | null;
+  is_active: boolean;
+  billing_type?: BillingTypeRecord | null;
+  default_program?: ProgramRecord | null;
+}
+
+export interface TariffComponentRecord {
+  id?: number;
+  organization_id?: number;
+  tariff_version_id?: number;
+  component_code: string;
+  component_name: string;
+  recipient_label?: string | null;
+  layer_visibility: 'public_layer1' | 'internal_layer2' | string;
+  amount: string;
+  sort_order?: number;
+}
+
 export interface BillingTypeRecord {
   id: number;
   organization_id: number;
@@ -24,18 +54,26 @@ export interface BillingTypeRecord {
   billing_cycle: BillingCycle | string;
   target_account_id: number;
   receivable_account_id: number;
+  default_program_id?: number | null;
   revenue_recognition_mode?: string;
   description: string | null;
   is_active: boolean;
   target_account?: AccountRecord | null;
   receivable_account?: AccountRecord | null;
+  default_program?: ProgramRecord | null;
 }
 
 export interface TariffVersionRecord {
   id: number;
   organization_id: number;
   billing_type_id: number;
+  catalog_product_id?: number | null;
+  unit_measure?: UnitMeasureCode | string;
   school_level: string | null;
+  affiliation_status?: string | null;
+  grade_band?: GradeBandCode | string;
+  counterparty_id?: number | null;
+  program_id?: number | null;
   amount: string;
   effective_from: string;
   effective_to: string | null;
@@ -47,24 +85,33 @@ export interface TariffVersionRecord {
   approved_by: number | null;
   activated_by: number | null;
   billing_type?: BillingTypeRecord | null;
+  catalog_product?: CatalogProductRecord | null;
+  counterparty?: CounterpartyRecord | null;
+  program?: ProgramRecord | null;
+  components?: TariffComponentRecord[];
 }
 
 export interface ReceivableItemRecord {
   id?: number;
   billing_type_id: number;
   tariff_version_id?: number | null;
+  catalog_product_id?: number | null;
+  program_id?: number | null;
   item_name: string;
   quantity: number;
   unit_price: string;
   amount?: string;
   notes?: string | null;
   billing_type?: BillingTypeRecord | null;
+  catalog_product?: CatalogProductRecord | null;
+  program?: ProgramRecord | null;
 }
 
 export interface ReceivableRecord {
   id: number;
   organization_id: number;
   counterparty_id: number;
+  program_id?: number | null;
   receivable_number: string;
   receivable_type: string;
   billing_period: string | null;
@@ -82,6 +129,7 @@ export interface ReceivableRecord {
   approved_by: number | null;
   posted_journal_entry_id?: number | null;
   counterparty?: CounterpartyRecord | null;
+  program?: ProgramRecord | null;
   items?: ReceivableItemRecord[];
 }
 
