@@ -22,6 +22,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Hash;
 use Laravel\Sanctum\Sanctum;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 class P175TuitionMatrixReportAndApiTest extends TestCase
@@ -243,9 +244,11 @@ class P175TuitionMatrixReportAndApiTest extends TestCase
         $this->assertStringStartsWith('PK', $custRes->getContent());
 
         // 5. Pay MI Ma'arif 01 Kroya 2 months (100,000.00) via API allocate-multi
+        $btP175 = VerifiedBankReceiptHelper::createVerifiedBankTx($f['org']->id, $f['bankAccount']->id, '100000.00', '2026-08-18', (int) $miKroyaMurni['counterparty_id']);
         $receipt = PaymentReceipt::create([
             'organization_id' => $f['org']->id,
             'receipt_number' => 'REC-P175-001',
+            'bank_transaction_id' => $btP175->id,
             'bank_account_id' => $f['bankAccount']->id,
             'counterparty_id' => $miKroyaMurni['counterparty_id'],
             'receipt_date' => '2026-08-18',

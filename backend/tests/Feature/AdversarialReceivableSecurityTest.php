@@ -21,7 +21,6 @@ use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\DTOs\ApplyCreditBalanceDTO;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
-use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\DTOs\TariffVersionDTO;
 use App\Domain\Receivable\Enums\BillingCategory;
 use App\Domain\Receivable\Enums\BillingCycle;
@@ -61,6 +60,7 @@ use Database\Seeders\RbacSeeder;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use InvalidArgumentException;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 /**
@@ -269,13 +269,15 @@ class AdversarialReceivableSecurityTest extends TestCase
 
     private function createReceiptA(Counterparty $school, string $amount, string $date = '2026-03-10'): PaymentReceipt
     {
-        return $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankA->id,
-            'receipt_date' => $date,
-            'amount' => $amount,
-            'counterparty_id' => $school->id,
-        ]), $this->makerA);
+        return VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankA->id,
+            $amount,
+            $date,
+            $this->makerA,
+            $school->id
+        );
     }
 
     /**
@@ -460,13 +462,15 @@ class AdversarialReceivableSecurityTest extends TestCase
         $invA = $this->issueInvoiceA($this->schoolA1, '1000000.00');
 
         TenantContext::setTenantId($this->orgB->id);
-        $receiptB = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgB->id,
-            'bank_account_id' => $this->bankB->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '1000000.00',
-            'counterparty_id' => $this->schoolB1->id,
-        ]), $this->makerB);
+        $receiptB = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgB->id,
+            $this->bankB->id,
+            '1000000.00',
+            '2026-03-10',
+            $this->makerB,
+            $this->schoolB1->id
+        );
 
         // RSK-08: Org B receipt -> Org A invoice
         try {
@@ -728,9 +732,11 @@ class AdversarialReceivableSecurityTest extends TestCase
             'status' => 'posted',
             'posted_journal_entry_id' => $posted4100->id,
         ]);
+        $btFakeTx = VerifiedBankReceiptHelper::createVerifiedBankTx($this->orgA->id, $this->bankA->id, '500000.00', '2026-03-12', $this->schoolA1->id);
         $fakeReceipt = PaymentReceipt::create([
             'organization_id' => $this->orgA->id,
             'receipt_number' => 'RCP-RSK17-FAKE',
+            'bank_transaction_id' => $btFakeTx->id,
             'business_transaction_id' => $btFake->id,
             'bank_account_id' => $this->bankA->id,
             'counterparty_id' => $this->schoolA1->id,

@@ -16,7 +16,6 @@ use App\Domain\Organization\Models\Role;
 use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
-use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\Enums\BillingCategory;
 use App\Domain\Receivable\Enums\BillingCycle;
 use App\Domain\Receivable\Enums\CreditBalanceStatus;
@@ -34,6 +33,7 @@ use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 class P85PartialOverpaymentCreditAgingApiTest extends TestCase
@@ -188,13 +188,15 @@ class P85PartialOverpaymentCreditAgingApiTest extends TestCase
 
     private function createReceipt(string $amount, string $date = '2026-03-10'): PaymentReceipt
     {
-        return $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => $date,
-            'amount' => $amount,
-            'counterparty_id' => $this->school->id,
-        ]), $this->maker);
+        return VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            $amount,
+            $date,
+            $this->maker,
+            $this->school->id
+        );
     }
 
     public function test_partial_payment_lifecycle_and_allocation_history_via_api(): void
@@ -392,9 +394,11 @@ class P85PartialOverpaymentCreditAgingApiTest extends TestCase
             'leg_role' => JournalEntrySource::ROLE_PRIMARY,
         ]);
 
+        $bt9001 = VerifiedBankReceiptHelper::createVerifiedBankTx($this->orgA->id, $this->bankAccount->id, '3500000.00', '2026-03-09');
         $receipt = PaymentReceipt::create([
             'organization_id' => $this->orgA->id,
             'receipt_number' => 'REC/LPM/1/2026/03/9001',
+            'bank_transaction_id' => $bt9001->id,
             'business_transaction_id' => $bt->id,
             'bank_account_id' => $this->bankAccount->id,
             'receipt_date' => '2026-03-09',

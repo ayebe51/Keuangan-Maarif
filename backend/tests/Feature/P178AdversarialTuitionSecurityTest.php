@@ -21,6 +21,7 @@ use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Hash;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 /**
@@ -341,9 +342,11 @@ class P178AdversarialTuitionSecurityTest extends TestCase
             ->where('organization_id', $t['a']['org']->id)
             ->firstOrFail();
 
+        $btSec1 = VerifiedBankReceiptHelper::createVerifiedBankTx($t['a']['org']->id, $t['a']['bank']->id, '60000.00', '2026-07-20', (int) $school['counterparty_id']);
         $receipt = PaymentReceipt::create([
             'organization_id' => $t['a']['org']->id,
             'receipt_number' => 'REC-SEC-001',
+            'bank_transaction_id' => $btSec1->id,
             'bank_account_id' => $t['a']['bank']->id,
             'counterparty_id' => $school['counterparty_id'],
             'receipt_date' => '2026-07-20',
@@ -382,9 +385,11 @@ class P178AdversarialTuitionSecurityTest extends TestCase
             'idempotency_key' => 'sec-unique-key',
         ], $hA)->assertStatus(201);
 
+        $btSec2 = VerifiedBankReceiptHelper::createVerifiedBankTx($t['a']['org']->id, $t['a']['bank']->id, '10000.00', '2026-07-21', (int) $school['counterparty_id']);
         $receipt2 = PaymentReceipt::create([
             'organization_id' => $t['a']['org']->id,
             'receipt_number' => 'REC-SEC-002',
+            'bank_transaction_id' => $btSec2->id,
             'bank_account_id' => $t['a']['bank']->id,
             'counterparty_id' => $school['counterparty_id'],
             'receipt_date' => '2026-07-21',

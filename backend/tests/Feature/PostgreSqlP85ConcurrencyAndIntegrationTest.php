@@ -17,7 +17,6 @@ use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\DTOs\ApplyCreditBalanceDTO;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
-use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\Enums\BillingCategory;
 use App\Domain\Receivable\Enums\BillingCycle;
 use App\Domain\Receivable\Enums\InvoiceStatus;
@@ -40,6 +39,8 @@ use App\Models\User;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
+use Tests\Support\PostgresTestCleanup;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 /**
@@ -259,13 +260,15 @@ class PostgreSqlP85ConcurrencyAndIntegrationTest extends TestCase
 
     private function createReceipt(array $f, string $amount, string $date = '2026-03-10'): PaymentReceipt
     {
-        return app(PaymentReceiptService::class)->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $f['org']->id,
-            'bank_account_id' => $f['bank_account']->id,
-            'receipt_date' => $date,
-            'amount' => $amount,
-            'counterparty_id' => $f['school']->id,
-        ]), $f['maker']);
+        return VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            app(PaymentReceiptService::class),
+            $f['org']->id,
+            $f['bank_account']->id,
+            $amount,
+            $date,
+            $f['maker'],
+            $f['school']->id
+        );
     }
 
     protected function tearDown(): void
@@ -276,7 +279,7 @@ class PostgreSqlP85ConcurrencyAndIntegrationTest extends TestCase
         // (never touches pre-existing rows or primary organization LP-MAARIF-CLP)
         if (! empty($this->createdOrgIds)) {
             $conn = DB::connection('pgsql');
-            \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers($conn, function () use ($conn) {
+            PostgresTestCleanup::withoutImmutabilityTriggers($conn, function () use ($conn) {
                 foreach ($this->createdOrgIds as $orgId) {
                     $conn->transaction(function () use ($conn, $orgId) {
                         $conn->table('credit_balance_ledger_entries')->where('organization_id', $orgId)->delete();
@@ -556,9 +559,12 @@ class PostgreSqlP85ConcurrencyAndIntegrationTest extends TestCase
             'status' => 'posted',
         ]);
 
+        $btUnapp = VerifiedBankReceiptHelper::createVerifiedBankTx($f['org']->id, $f['bank_account']->id, '6500000.00', '2026-03-08', $f['school']->id);
+
         $receipt = PaymentReceipt::create([
             'organization_id' => $f['org']->id,
             'receipt_number' => 'REC-PG-UNAPP-'.uniqid(),
+            'bank_transaction_id' => $btUnapp->id,
             'business_transaction_id' => $bt->id,
             'bank_account_id' => $f['bank_account']->id,
             'counterparty_id' => $f['school']->id,
@@ -902,9 +908,12 @@ class PostgreSqlP85ConcurrencyAndIntegrationTest extends TestCase
             'status' => 'posted',
         ]);
 
+        $btNon2200 = VerifiedBankReceiptHelper::createVerifiedBankTx($f['org']->id, $f['bank_account']->id, '1000000.00', '2026-03-08', $f['school']->id);
+
         $receipt = PaymentReceipt::create([
             'organization_id' => $f['org']->id,
             'receipt_number' => 'REC-PG-NON2200-'.uniqid(),
+            'bank_transaction_id' => $btNon2200->id,
             'business_transaction_id' => $bt->id,
             'bank_account_id' => $f['bank_account']->id,
             'counterparty_id' => $f['school']->id,

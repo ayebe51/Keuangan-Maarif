@@ -11,12 +11,12 @@ use App\Domain\Organization\Models\Role;
 use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
-use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\Enums\AllocationStatus;
 use App\Domain\Receivable\Enums\BillingCategory;
 use App\Domain\Receivable\Enums\BillingCycle;
 use App\Domain\Receivable\Enums\InvoiceStatus;
 use App\Domain\Receivable\Models\BillingType;
+use App\Domain\Receivable\Models\PaymentReceipt;
 use App\Domain\Receivable\Models\Receivable;
 use App\Domain\Receivable\Services\InvoiceService;
 use App\Domain\Receivable\Services\PaymentReceiptService;
@@ -26,6 +26,7 @@ use Database\Seeders\OrganizationSeeder;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Laravel\Sanctum\Sanctum;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 class PaymentAllocationApiTest extends TestCase
@@ -159,19 +160,25 @@ class PaymentAllocationApiTest extends TestCase
         return $this->invoiceService->issue($approved, $this->checker);
     }
 
+    private function createVerifiedReceipt(string $amount = '600000.00', ?string $description = null): PaymentReceipt
+    {
+        return VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            $amount,
+            '2026-03-10',
+            $this->maker,
+            $this->school->id,
+            $description
+        );
+    }
+
     public function test_can_allocate_payment_receipt_to_invoice_via_api(): void
     {
         $invoice = $this->createIssuedInvoice('600000.00');
 
-        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '600000.00',
-            'counterparty_id' => $this->school->id,
-            'description' => 'Transfer BRI MI Kroya',
-        ]);
-        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+        $receipt = $this->createVerifiedReceipt('600000.00', 'Transfer BRI MI Kroya');
 
         Sanctum::actingAs($this->checker);
 
@@ -197,14 +204,7 @@ class PaymentAllocationApiTest extends TestCase
     {
         $invoice = $this->createIssuedInvoice('600000.00');
 
-        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '400000.00', // Mismatch!
-            'counterparty_id' => $this->school->id,
-        ]);
-        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+        $receipt = $this->createVerifiedReceipt('400000.00'); // Mismatch!
 
         Sanctum::actingAs($this->checker);
 
@@ -226,15 +226,8 @@ class PaymentAllocationApiTest extends TestCase
     {
         $invoice = $this->createIssuedInvoice('600000.00');
 
-        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '600000.00',
-            'counterparty_id' => $this->school->id,
-        ]);
         // Maker registers receipt
-        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+        $receipt = $this->createVerifiedReceipt('600000.00');
 
         // Maker attempts self-allocation via API
         Sanctum::actingAs($this->maker);
@@ -257,14 +250,7 @@ class PaymentAllocationApiTest extends TestCase
     {
         $invoice = $this->createIssuedInvoice('600000.00');
 
-        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '600000.00',
-            'counterparty_id' => $this->school->id,
-        ]);
-        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+        $receipt = $this->createVerifiedReceipt('600000.00');
 
         Sanctum::actingAs($this->checker);
 
@@ -284,14 +270,7 @@ class PaymentAllocationApiTest extends TestCase
     {
         $invoice = $this->createIssuedInvoice('600000.00');
 
-        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '600000.00',
-            'counterparty_id' => $this->school->id,
-        ]);
-        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+        $receipt = $this->createVerifiedReceipt('600000.00');
 
         Sanctum::actingAs($this->checker);
 
@@ -312,14 +291,7 @@ class PaymentAllocationApiTest extends TestCase
     {
         $invoice = $this->createIssuedInvoice('600000.00');
 
-        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '600000.00',
-            'counterparty_id' => $this->school->id,
-        ]);
-        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+        $receipt = $this->createVerifiedReceipt('600000.00');
 
         Sanctum::actingAs($this->checker);
 

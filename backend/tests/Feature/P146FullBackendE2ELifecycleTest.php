@@ -24,6 +24,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Testing\TestResponse;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 class P146FullBackendE2ELifecycleTest extends TestCase
@@ -396,13 +397,20 @@ class P146FullBackendE2ELifecycleTest extends TestCase
         $this->httpPost($approverToken, "/api/v1/receivables/{$invoiceId}/approve")->assertStatus(200);
         $this->httpPost($approverToken, "/api/v1/receivables/{$invoiceId}/issue")->assertStatus(200);
 
+        $verifiedBankTx146 = VerifiedBankReceiptHelper::createVerifiedBankTx(
+            $this->org->id,
+            $this->giro304->id,
+            '1250000.00',
+            '2026-07-12',
+            $this->school->id,
+            'Transfer Pelunasan + Overpayment E2E P146',
+            $this->school->name,
+            'PAY-E2E-146'
+        );
+
         $receiptRes = $this->httpPost($operatorToken, '/api/v1/payment-receipts', [
-            'bank_account_id' => $this->giro304->id,
-            'receipt_date' => '2026-07-12',
-            'amount' => 1250000,
+            'bank_transaction_id' => $verifiedBankTx146->id,
             'counterparty_id' => $this->school->id,
-            'payment_method' => 'bank_transfer',
-            'reference_number' => 'PAY-E2E-146',
             'payer_name' => $this->school->name,
         ]);
         $receiptRes->assertStatus(201);

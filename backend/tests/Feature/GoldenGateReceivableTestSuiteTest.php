@@ -24,7 +24,6 @@ use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\DTOs\ApplyCreditBalanceDTO;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
-use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\DTOs\ResolveUnappliedPaymentDTO;
 use App\Domain\Receivable\Enums\BillingCategory;
 use App\Domain\Receivable\Enums\BillingCycle;
@@ -52,6 +51,7 @@ use Database\Seeders\OrganizationSeeder;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 /**
@@ -281,14 +281,16 @@ class GoldenGateReceivableTestSuiteTest extends TestCase
         $invManual = $this->issueInvoice($this->schoolDarwata, '852000.00', '2026-03-01', '2026-03-15');
         $revBefore = $this->getAccountBalance($this->accRev4100->id, 'credit');
 
-        $receipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->org->id,
-            'bank_account_id' => $this->bankBri308->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '852000.00',
-            'counterparty_id' => $this->schoolDarwata->id,
-            'description' => "Pelunasan {$invManual->receivable_number}",
-        ]), $this->maker);
+        $receipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->org->id,
+            $this->bankBri308->id,
+            '852000.00',
+            '2026-03-10',
+            $this->maker,
+            $this->schoolDarwata->id,
+            "Pelunasan {$invManual->receivable_number}"
+        );
 
         $this->allocationEngine->allocate(new AllocatePaymentDTO($receipt->id, $invManual->id, '2026-03-10'), $this->checker);
 
@@ -404,13 +406,15 @@ class GoldenGateReceivableTestSuiteTest extends TestCase
     {
         $invoice = $this->issueInvoice($this->schoolMts, '2000000.00', '2026-03-01', '2026-03-20');
 
-        $receipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->org->id,
-            'bank_account_id' => $this->bankBri308->id,
-            'receipt_date' => '2026-03-15',
-            'amount' => '750000.00',
-            'counterparty_id' => $this->schoolMts->id,
-        ]), $this->maker);
+        $receipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->org->id,
+            $this->bankBri308->id,
+            '750000.00',
+            '2026-03-15',
+            $this->maker,
+            $this->schoolMts->id
+        );
 
         $this->allocationEngine->allocatePartial(new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-15'), $this->checker);
 
@@ -434,13 +438,15 @@ class GoldenGateReceivableTestSuiteTest extends TestCase
     {
         // Skenario 4: Tagihan Maret Rp 1.000.000 dibayar Rp 1.300.000
         $invMar = $this->issueInvoice($this->schoolSmk, '1000000.00', '2026-03-01', '2026-03-20');
-        $receipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->org->id,
-            'bank_account_id' => $this->bankBri308->id,
-            'receipt_date' => '2026-03-20',
-            'amount' => '1300000.00',
-            'counterparty_id' => $this->schoolSmk->id,
-        ]), $this->maker);
+        $receipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->org->id,
+            $this->bankBri308->id,
+            '1300000.00',
+            '2026-03-20',
+            $this->maker,
+            $this->schoolSmk->id
+        );
 
         $alloc = $this->allocationEngine->allocateWithOverpayment(
             new AllocatePaymentDTO($receipt->id, $invMar->id, '2026-03-20', null, null, false, true),
@@ -514,9 +520,11 @@ class GoldenGateReceivableTestSuiteTest extends TestCase
             'posted_journal_entry_id' => $unappliedJournal->id,
         ]);
 
+        $btGg8S6 = VerifiedBankReceiptHelper::createVerifiedBankTx($this->org->id, $this->bankBri308->id, '1500000.00', '2026-03-09');
         $receipt = PaymentReceipt::create([
             'organization_id' => $this->org->id,
             'receipt_number' => 'RCP-GG8-S6-001',
+            'bank_transaction_id' => $btGg8S6->id,
             'business_transaction_id' => $bt->id,
             'gl_journal_entry_id' => $unappliedJournal->id,
             'bank_account_id' => $this->bankBri308->id,
@@ -567,13 +575,15 @@ class GoldenGateReceivableTestSuiteTest extends TestCase
         $inv2 = $this->issueInvoice($this->schoolDarwata, '1000000.00', '2026-03-02', '2026-03-15');
         $inv3 = $this->issueInvoice($this->schoolDarwata, '1000000.00', '2026-03-03', '2026-03-20');
 
-        $receipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->org->id,
-            'bank_account_id' => $this->bankBri308->id,
-            'receipt_date' => '2026-03-18',
-            'amount' => '3000000.00',
-            'counterparty_id' => $this->schoolDarwata->id,
-        ]), $this->maker);
+        $receipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->org->id,
+            $this->bankBri308->id,
+            '3000000.00',
+            '2026-03-18',
+            $this->maker,
+            $this->schoolDarwata->id
+        );
 
         $this->allocationEngine->allocatePartial(new AllocatePaymentDTO($receipt->id, $inv1->id, '2026-03-18', null, '1000000.00'), $this->checker);
         $this->allocationEngine->allocatePartial(new AllocatePaymentDTO($receipt->id, $inv2->id, '2026-03-18', null, '1000000.00'), $this->checker);
@@ -603,13 +613,15 @@ class GoldenGateReceivableTestSuiteTest extends TestCase
         $invoice = $this->issueInvoice($this->schoolMts, '6000000.00', '2026-03-01', '2026-03-30');
 
         foreach (['2026-03-10', '2026-03-18', '2026-03-25'] as $payDate) {
-            $r = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-                'organization_id' => $this->org->id,
-                'bank_account_id' => $this->bankBri308->id,
-                'receipt_date' => $payDate,
-                'amount' => '2000000.00',
-                'counterparty_id' => $this->schoolMts->id,
-            ]), $this->maker);
+            $r = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+                $this->receiptService,
+                $this->org->id,
+                $this->bankBri308->id,
+                '2000000.00',
+                $payDate,
+                $this->maker,
+                $this->schoolMts->id
+            );
 
             $this->allocationEngine->allocatePartial(new AllocatePaymentDTO($r->id, $invoice->id, $payDate), $this->checker);
         }

@@ -15,7 +15,6 @@ use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
-use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\Enums\AllocationStatus;
 use App\Domain\Receivable\Enums\BillingCategory;
 use App\Domain\Receivable\Enums\BillingCycle;
@@ -39,6 +38,7 @@ use Database\Seeders\CoaSeeder;
 use Database\Seeders\OrganizationSeeder;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 class PaymentAllocationEngineTest extends TestCase
@@ -180,19 +180,25 @@ class PaymentAllocationEngineTest extends TestCase
         return $this->invoiceService->issue($approved, $this->checker);
     }
 
+    private function registerVerifiedReceipt(string $amount = '850000.00', string $date = '2026-03-10', ?string $description = null): PaymentReceipt
+    {
+        return VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            $amount,
+            $date,
+            $this->maker,
+            $this->school->id,
+            $description
+        );
+    }
+
     public function test_can_allocate_direct_bank_payment_to_issued_invoice(): void
     {
         $invoice = $this->createIssuedInvoice('850000.00');
 
-        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '850000.00',
-            'counterparty_id' => $this->school->id,
-            'description' => 'Pelunasan transfer Bank BRI',
-        ]);
-        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+        $receipt = $this->registerVerifiedReceipt('850000.00', '2026-03-10', 'Pelunasan transfer Bank BRI');
 
         $allocDto = new AllocatePaymentDTO(
             paymentReceiptId: $receipt->id,
@@ -293,9 +299,12 @@ class PaymentAllocationEngineTest extends TestCase
             'leg_role' => JournalEntrySource::ROLE_PRIMARY,
         ]);
 
+        $bankTx0099 = VerifiedBankReceiptHelper::createVerifiedBankTx($this->orgA->id, $this->bankAccount->id, '1000000.00', '2026-03-08', $this->school->id);
+
         $receipt = PaymentReceipt::create([
             'organization_id' => $this->orgA->id,
             'receipt_number' => 'REC/LPM/1/2026/03/0099',
+            'bank_transaction_id' => $bankTx0099->id,
             'business_transaction_id' => $businessTx->id,
             'bank_account_id' => $this->bankAccount->id,
             'counterparty_id' => $this->school->id,
@@ -358,14 +367,7 @@ class PaymentAllocationEngineTest extends TestCase
         // Draft invoice
         $draftInvoice = $this->invoiceService->createDraft($dto, $this->maker);
 
-        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '500000.00',
-            'counterparty_id' => $this->school->id,
-        ]);
-        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+        $receipt = $this->registerVerifiedReceipt('500000.00', '2026-03-10');
 
         $allocDto = new AllocatePaymentDTO(
             paymentReceiptId: $receipt->id,
@@ -381,14 +383,7 @@ class PaymentAllocationEngineTest extends TestCase
     {
         $invoice = $this->createIssuedInvoice('850000.00');
 
-        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '500000.00', // Mismatch!
-            'counterparty_id' => $this->school->id,
-        ]);
-        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+        $receipt = $this->registerVerifiedReceipt('500000.00', '2026-03-10'); // Mismatch!
 
         $allocDto = new AllocatePaymentDTO(
             paymentReceiptId: $receipt->id,
@@ -410,9 +405,12 @@ class PaymentAllocationEngineTest extends TestCase
     {
         $invoice = $this->createIssuedInvoice('850000.00');
 
+        $bankTx0010 = VerifiedBankReceiptHelper::createVerifiedBankTx($this->orgA->id, $this->bankAccount->id, '850000.00', '2026-03-10', $this->school->id);
+
         $receipt = PaymentReceipt::create([
             'organization_id' => $this->orgA->id,
             'receipt_number' => 'REC/LPM/1/2026/03/0010',
+            'bank_transaction_id' => $bankTx0010->id,
             'bank_account_id' => $this->bankAccount->id,
             'counterparty_id' => $this->school->id,
             'receipt_date' => '2026-03-10',
@@ -436,15 +434,8 @@ class PaymentAllocationEngineTest extends TestCase
     {
         $invoice = $this->createIssuedInvoice('850000.00');
 
-        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '850000.00',
-            'counterparty_id' => $this->school->id,
-        ]);
         // Maker creates receipt
-        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+        $receipt = $this->registerVerifiedReceipt('850000.00', '2026-03-10');
 
         $allocDto = new AllocatePaymentDTO(
             paymentReceiptId: $receipt->id,
@@ -474,14 +465,7 @@ class PaymentAllocationEngineTest extends TestCase
         ]);
 
         TenantContext::setTenantId($this->orgA->id);
-        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '850000.00',
-            'counterparty_id' => $this->school->id,
-        ]);
-        $receiptA = $this->receiptService->registerManual($receiptDto, $this->maker);
+        $receiptA = $this->registerVerifiedReceipt('850000.00', '2026-03-10');
 
         $allocDto = new AllocatePaymentDTO(
             paymentReceiptId: $receiptA->id,
@@ -497,14 +481,7 @@ class PaymentAllocationEngineTest extends TestCase
     {
         $invoice = $this->createIssuedInvoice('850000.00');
 
-        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '850000.00',
-            'counterparty_id' => $this->school->id,
-        ]);
-        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+        $receipt = $this->registerVerifiedReceipt('850000.00', '2026-03-10');
 
         $allocDto = new AllocatePaymentDTO(
             paymentReceiptId: $receipt->id,

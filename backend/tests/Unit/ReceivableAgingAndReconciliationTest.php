@@ -15,7 +15,6 @@ use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\DTOs\ApplyCreditBalanceDTO;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
-use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\Enums\AgingBucket;
 use App\Domain\Receivable\Enums\BillingCategory;
 use App\Domain\Receivable\Enums\BillingCycle;
@@ -34,6 +33,7 @@ use Database\Seeders\CoaSeeder;
 use Database\Seeders\OrganizationSeeder;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 class ReceivableAgingAndReconciliationTest extends TestCase
@@ -228,13 +228,15 @@ class ReceivableAgingAndReconciliationTest extends TestCase
         $this->issueInvoice($this->schoolA, $this->btIuran, '1000000.00', '2026-03-25', '2026-04-15');
 
         $invPartial = $this->issueInvoice($this->schoolA, $this->btIuran, '2000000.00', '2026-03-01', '2026-03-15');
-        $rPartial = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-20',
-            'amount' => '500000.00',
-            'counterparty_id' => $this->schoolA->id,
-        ]), $this->maker);
+        $rPartial = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            '500000.00',
+            '2026-03-20',
+            $this->maker,
+            $this->schoolA->id
+        );
         $this->allocationEngine->allocatePartial(new AllocatePaymentDTO($rPartial->id, $invPartial->id, '2026-03-20'), $this->checker);
 
         $this->issueInvoice($this->schoolB, $this->btSwl, '3000000.00', '2026-02-01', '2026-02-15');
@@ -242,13 +244,15 @@ class ReceivableAgingAndReconciliationTest extends TestCase
         $this->issueInvoice($this->schoolB, $this->btSwl, '5000000.00', '2025-11-20', '2025-12-15');
 
         $invPaid = $this->issueInvoice($this->schoolA, $this->btIuran, '1000000.00', '2026-03-01', '2026-03-10');
-        $rOver = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '1250000.00',
-            'counterparty_id' => $this->schoolA->id,
-        ]), $this->maker);
+        $rOver = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            '1250000.00',
+            '2026-03-10',
+            $this->maker,
+            $this->schoolA->id
+        );
         $this->allocationEngine->allocateWithOverpayment(new AllocatePaymentDTO($rOver->id, $invPaid->id, '2026-03-10', null, null, false, true), $this->checker);
 
         $invCancel = $this->issueInvoice($this->schoolB, $this->btIuran, '800000.00', '2026-03-01', '2026-03-15');
@@ -285,22 +289,26 @@ class ReceivableAgingAndReconciliationTest extends TestCase
     {
         $invoice = $this->issueInvoice($this->schoolA, $this->btIuran, '10000000.00', '2026-03-01', '2026-03-10');
 
-        $r1 = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-15',
-            'amount' => '4000000.00',
-            'counterparty_id' => $this->schoolA->id,
-        ]), $this->maker);
+        $r1 = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            '4000000.00',
+            '2026-03-15',
+            $this->maker,
+            $this->schoolA->id
+        );
         $a1 = $this->allocationEngine->allocatePartial(new AllocatePaymentDTO($r1->id, $invoice->id, '2026-03-15'), $this->checker);
 
-        $r2 = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-25',
-            'amount' => '6000000.00',
-            'counterparty_id' => $this->schoolA->id,
-        ]), $this->maker);
+        $r2 = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            '6000000.00',
+            '2026-03-25',
+            $this->maker,
+            $this->schoolA->id
+        );
         $this->allocationEngine->allocatePartial(new AllocatePaymentDTO($r2->id, $invoice->id, '2026-03-25'), $this->checker);
 
         $asOfMar05 = $this->agingService->getAgingSummary($this->orgA->id, '2026-03-05');
@@ -327,13 +335,15 @@ class ReceivableAgingAndReconciliationTest extends TestCase
     public function test_subledger_to_gl_reconciliation_balances_1210_and_2200_attribution(): void
     {
         $inv1 = $this->issueInvoice($this->schoolA, $this->btIuran, '5000000.00', '2026-03-01', '2026-03-20');
-        $r1 = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '6500000.00',
-            'counterparty_id' => $this->schoolA->id,
-        ]), $this->maker);
+        $r1 = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            '6500000.00',
+            '2026-03-10',
+            $this->maker,
+            $this->schoolA->id
+        );
         $alloc1 = $this->allocationEngine->allocateWithOverpayment(
             new AllocatePaymentDTO($r1->id, $inv1->id, '2026-03-10', null, null, false, true),
             $this->checker
@@ -513,9 +523,12 @@ class ReceivableAgingAndReconciliationTest extends TestCase
             'posted_journal_entry_id' => $unappliedJournal->id,
         ]);
 
+        $btHist = VerifiedBankReceiptHelper::createVerifiedBankTx($this->orgA->id, $this->bankAccount->id, '3500000.00', '2026-03-09', $this->schoolA->id);
+
         $receipt = PaymentReceipt::create([
             'organization_id' => $this->orgA->id,
             'receipt_number' => 'RCP-HIST-2200-001',
+            'bank_transaction_id' => $btHist->id,
             'business_transaction_id' => $bt->id,
             'gl_journal_entry_id' => $unappliedJournal->id,
             'bank_account_id' => $this->bankAccount->id,

@@ -16,7 +16,6 @@ use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\DTOs\ApplyCreditBalanceDTO;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
-use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\DTOs\ResolveUnappliedPaymentDTO;
 use App\Domain\Receivable\Enums\AllocationStatus;
 use App\Domain\Receivable\Enums\BillingCategory;
@@ -45,6 +44,7 @@ use Database\Seeders\CoaSeeder;
 use Database\Seeders\OrganizationSeeder;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 class CreditBalanceServiceTest extends TestCase
@@ -200,13 +200,15 @@ class CreditBalanceServiceTest extends TestCase
     private function createOverpaymentCredit(string $invoiceAmt = '1000000.00', string $receiptAmt = '1300000.00', bool $approve = true): CounterpartyCreditBalance
     {
         $inv = $this->createIssuedInvoice($this->schoolA, $invoiceAmt);
-        $receipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => $receiptAmt,
-            'counterparty_id' => $this->schoolA->id,
-        ]), $this->maker);
+        $receipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            $receiptAmt,
+            '2026-03-10',
+            $this->maker,
+            $this->schoolA->id
+        );
 
         $alloc = $this->allocationEngine->allocateWithOverpayment(
             new AllocatePaymentDTO($receipt->id, $inv->id, '2026-03-10', null, null, false, true),
@@ -394,13 +396,15 @@ class CreditBalanceServiceTest extends TestCase
         $this->createOverpaymentCredit('1000000.00', '1300000.00');
 
         // 2. Unallocated receipt still in review: Rp 450.000
-        $unappliedReceipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-14',
-            'amount' => '450000.00',
-            'counterparty_id' => $this->schoolA->id,
-        ]), $this->maker);
+        $unappliedReceipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            '450000.00',
+            '2026-03-14',
+            $this->maker,
+            $this->schoolA->id
+        );
         $this->receiptService->markRequiresReview($unappliedReceipt, 'AMBIGUOUS_INVOICE', $this->checker);
 
         $summary = $this->creditService->getCounterpartyCreditSummary($this->orgA->id, $this->schoolA->id);
@@ -417,13 +421,17 @@ class CreditBalanceServiceTest extends TestCase
         $invoice = $this->createIssuedInvoice($this->schoolA, '750000.00');
 
         // Unidentified receipt in review queue
-        $receipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-11',
-            'amount' => '750000.00',
-            'payer_name' => 'NN / Transfer Tanpa Berita',
-        ]), $this->maker);
+        $receipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            '750000.00',
+            '2026-03-11',
+            $this->maker,
+            null,
+            null,
+            'NN / Transfer Tanpa Berita'
+        );
         $this->receiptService->markRequiresReview($receipt, 'UNKNOWN_PAYER', $this->checker);
 
         $result = $this->unappliedService->resolve(
@@ -523,13 +531,15 @@ class CreditBalanceServiceTest extends TestCase
 
     public function test_unapplied_credit_can_be_reversed_cleanly_restoring_payment_receipt(): void
     {
-        $receipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-11',
-            'amount' => '600000.00',
-            'counterparty_id' => $this->schoolA->id,
-        ]), $this->maker);
+        $receipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            '600000.00',
+            '2026-03-11',
+            $this->maker,
+            $this->schoolA->id
+        );
 
         $credit = $this->creditService->recordFromUnappliedReceipt(
             paymentReceiptId: $receipt->id,
@@ -562,9 +572,11 @@ class CreditBalanceServiceTest extends TestCase
         $invoice = $this->createIssuedInvoice($this->schoolA, '500000.00');
 
         // 1. Receipt with NULL created_by must fail closed on allocation (no cross-tenant fallback)
+        $btNull = VerifiedBankReceiptHelper::createVerifiedBankTx($this->orgA->id, $this->bankAccount->id, '500000.00', '2026-03-11', $this->schoolA->id);
         $nullReceipt = PaymentReceipt::create([
             'organization_id' => $this->orgA->id,
             'receipt_number' => 'REC-NULL-MAKER-1',
+            'bank_transaction_id' => $btNull->id,
             'bank_account_id' => $this->bankAccount->id,
             'counterparty_id' => $this->schoolA->id,
             'receipt_date' => '2026-03-11',
@@ -585,9 +597,11 @@ class CreditBalanceServiceTest extends TestCase
         $this->assertTrue($nullBlocked, 'Receipt with null created_by must fail closed.');
 
         // 2. Receipt referencing a user from Org B must fail closed (no cross-tenant maker fabrication)
+        $btCross = VerifiedBankReceiptHelper::createVerifiedBankTx($this->orgA->id, $this->bankAccount->id, '500000.00', '2026-03-11', $this->schoolA->id);
         $crossTenantReceipt = PaymentReceipt::create([
             'organization_id' => $this->orgA->id,
             'receipt_number' => 'REC-XTENANT-MAKER-1',
+            'bank_transaction_id' => $btCross->id,
             'bank_account_id' => $this->bankAccount->id,
             'counterparty_id' => $this->schoolA->id,
             'receipt_date' => '2026-03-11',
@@ -662,9 +676,11 @@ class CreditBalanceServiceTest extends TestCase
             'status' => 'posted',
         ]);
 
+        $btPartial = VerifiedBankReceiptHelper::createVerifiedBankTx($this->orgA->id, $this->bankAccount->id, '1000000.00', '2026-03-10', $this->schoolA->id);
         $receipt = PaymentReceipt::create([
             'organization_id' => $this->orgA->id,
             'receipt_number' => 'REC-PARTIAL-2200-1',
+            'bank_transaction_id' => $btPartial->id,
             'business_transaction_id' => $bt->id,
             'bank_account_id' => $this->bankAccount->id,
             'counterparty_id' => $this->schoolA->id,
@@ -684,13 +700,15 @@ class CreditBalanceServiceTest extends TestCase
     public function test_m03_idempotency_replay_rejects_mismatched_amount_on_allocate_and_unapplied_park(): void
     {
         $invoice = $this->createIssuedInvoice($this->schoolA, '1000000.00');
-        $receipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '600000.00',
-            'counterparty_id' => $this->schoolA->id,
-        ]), $this->maker);
+        $receipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            '600000.00',
+            '2026-03-10',
+            $this->maker,
+            $this->schoolA->id
+        );
 
         // 1. Allocate 300k with idempotency key
         $this->allocationEngine->allocatePartial(

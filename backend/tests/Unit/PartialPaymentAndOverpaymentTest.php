@@ -15,7 +15,6 @@ use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
-use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\Enums\AllocationStatus;
 use App\Domain\Receivable\Enums\BillingCategory;
 use App\Domain\Receivable\Enums\BillingCycle;
@@ -40,6 +39,7 @@ use Database\Seeders\CoaSeeder;
 use Database\Seeders\OrganizationSeeder;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 class PartialPaymentAndOverpaymentTest extends TestCase
@@ -173,16 +173,16 @@ class PartialPaymentAndOverpaymentTest extends TestCase
 
     private function createReceipt(string $amount, string $date = '2026-03-10'): PaymentReceipt
     {
-        $dto = RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => $date,
-            'amount' => $amount,
-            'counterparty_id' => $this->school->id,
-            'description' => "Transfer Rp {$amount}",
-        ]);
-
-        return $this->receiptService->registerManual($dto, $this->maker);
+        return VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            $amount,
+            $date,
+            $this->maker,
+            $this->school->id,
+            "Transfer Rp {$amount}"
+        );
     }
 
     public function test_partial_payment_transitions_invoice_from_issued_to_partially_paid_to_paid(): void
@@ -452,9 +452,12 @@ class PartialPaymentAndOverpaymentTest extends TestCase
             'leg_role' => JournalEntrySource::ROLE_PRIMARY,
         ]);
 
+        $bankTx0888 = VerifiedBankReceiptHelper::createVerifiedBankTx($this->orgA->id, $this->bankAccount->id, '6500000.00', '2026-03-08', $this->school->id);
+
         $receipt = PaymentReceipt::create([
             'organization_id' => $this->orgA->id,
             'receipt_number' => 'REC/LPM/1/2026/03/0888',
+            'bank_transaction_id' => $bankTx0888->id,
             'business_transaction_id' => $businessTx->id,
             'bank_account_id' => $this->bankAccount->id,
             'counterparty_id' => $this->school->id,
@@ -579,9 +582,12 @@ class PartialPaymentAndOverpaymentTest extends TestCase
             'status' => 'posted',
         ]);
 
+        $bankTx0991 = VerifiedBankReceiptHelper::createVerifiedBankTx($this->orgA->id, $this->bankAccount->id, '1000000.00', '2026-03-08', $this->school->id);
+
         $receipt = PaymentReceipt::create([
             'organization_id' => $this->orgA->id,
             'receipt_number' => 'REC/LPM/1/2026/03/0991',
+            'bank_transaction_id' => $bankTx0991->id,
             'business_transaction_id' => $businessTx->id,
             'bank_account_id' => $this->bankAccount->id,
             'counterparty_id' => $this->school->id,
@@ -621,9 +627,12 @@ class PartialPaymentAndOverpaymentTest extends TestCase
             'status' => 'posted',
         ]);
 
+        $bankTx0992 = VerifiedBankReceiptHelper::createVerifiedBankTx($this->orgA->id, $this->bankAccount->id, '1000000.00', '2026-03-08', $this->school->id);
+
         $receipt = PaymentReceipt::create([
             'organization_id' => $this->orgA->id,
             'receipt_number' => 'REC/LPM/1/2026/03/0992',
+            'bank_transaction_id' => $bankTx0992->id,
             'business_transaction_id' => $businessTx->id,
             'bank_account_id' => $this->bankAccount->id,
             'counterparty_id' => $this->school->id,

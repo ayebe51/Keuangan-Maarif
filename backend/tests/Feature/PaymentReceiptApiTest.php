@@ -95,22 +95,47 @@ class PaymentReceiptApiTest extends TestCase
     {
         Sanctum::actingAs($this->userA);
 
-        $payload = [
+        // DEC-P214-02: Unverified manual bank_transfer without bank_transaction_id parks in REQUIRES_REVIEW
+        $unverifiedPayload = [
             'bank_account_id' => $this->bankAccount->id,
             'receipt_date' => '2026-03-10',
             'amount' => 500000.00,
             'counterparty_id' => $this->school->id,
             'payment_method' => 'bank_transfer',
             'payer_name' => 'Bendahara MI Kroya',
-            'description' => 'Pembayaran iuran lewat teller',
+            'description' => 'Klaim transfer menunggu verifikasi mutasi',
         ];
 
-        $response = $this->postJson('/api/v1/payment-receipts', $payload);
+        $unverifiedRes = $this->postJson('/api/v1/payment-receipts', $unverifiedPayload);
+        $unverifiedRes->assertStatus(201);
+        $unverifiedRes->assertJsonPath('data.amount', '500000.00');
+        $unverifiedRes->assertJsonPath('data.unallocated_amount', '500000.00');
+        $unverifiedRes->assertJsonPath('data.status', PaymentReceiptStatus::REQUIRES_REVIEW->value);
 
-        $response->assertStatus(201);
-        $response->assertJsonPath('data.amount', '500000.00');
-        $response->assertJsonPath('data.unallocated_amount', '500000.00');
-        $response->assertJsonPath('data.status', PaymentReceiptStatus::IDENTIFIED->value);
+        // Manual cash payment on TYPE_CASH account is immediately IDENTIFIED
+        $cashAccount = BankAccount::create([
+            'organization_id' => $this->orgA->id,
+            'account_number' => 'KAS-1110-API',
+            'bank_name' => 'Kas Tunai',
+            'account_name' => 'Kas Tunai LP Ma\'arif',
+            'type' => BankAccount::TYPE_CASH,
+            'is_active' => true,
+        ]);
+
+        $cashRes = $this->postJson('/api/v1/payment-receipts', [
+            'bank_account_id' => $cashAccount->id,
+            'receipt_date' => '2026-03-10',
+            'amount' => 500000.00,
+            'counterparty_id' => $this->school->id,
+            'payment_method' => 'cash',
+            'payer_name' => 'Bendahara MI Kroya',
+            'description' => 'Pembayaran iuran tunai di kantor',
+        ]);
+
+        $cashRes->assertStatus(201);
+        $cashRes->assertJsonPath('data.amount', '500000.00');
+        $cashRes->assertJsonPath('data.unallocated_amount', '500000.00');
+        $cashRes->assertJsonPath('data.status', PaymentReceiptStatus::IDENTIFIED->value);
     }
 
     public function test_can_create_payment_receipt_from_bank_transaction_via_api(): void

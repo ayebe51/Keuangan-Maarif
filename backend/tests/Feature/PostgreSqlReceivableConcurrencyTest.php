@@ -13,7 +13,6 @@ use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
-use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\Enums\BillingCategory;
 use App\Domain\Receivable\Enums\BillingCycle;
 use App\Domain\Receivable\Enums\InvoiceStatus;
@@ -29,6 +28,8 @@ use App\Domain\Receivable\Services\SubledgerGlReconciliationService;
 use App\Models\User;
 use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\DB;
+use Tests\Support\PostgresTestCleanup;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 /**
@@ -96,7 +97,7 @@ class PostgreSqlReceivableConcurrencyTest extends TestCase
                 DB::purge('pgsql');
                 $conn = DB::connection('pgsql');
 
-                \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers($conn, function () use ($conn) {
+                PostgresTestCleanup::withoutImmutabilityTriggers($conn, function () use ($conn) {
                     foreach ($this->createdOrgIds as $orgId) {
                         $conn->table('audit_logs')->where('organization_id', $orgId)->delete();
                         $conn->table('receivable_waivers')->where('organization_id', $orgId)->delete();
@@ -267,13 +268,15 @@ class PostgreSqlReceivableConcurrencyTest extends TestCase
 
         $inv1 = $this->issueInvoice($f, '1000000.00');
         $inv2 = $this->issueInvoice($f, '1000000.00');
-        $receipt = app(PaymentReceiptService::class)->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $f['org']->id,
-            'bank_account_id' => $f['bankAccount']->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '1000000.00',
-            'counterparty_id' => $f['school']->id,
-        ]), $f['maker']);
+        $receipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            app(PaymentReceiptService::class),
+            $f['org']->id,
+            $f['bankAccount']->id,
+            '1000000.00',
+            '2026-03-10',
+            $f['maker'],
+            $f['school']->id
+        );
 
         // Worker 1 acquires real row-level FOR UPDATE lock on payment_receipts via independent PDO connection
         $pdo = $this->openSeparatePdoConnection();
@@ -381,13 +384,15 @@ class PostgreSqlReceivableConcurrencyTest extends TestCase
         $receiptIds = [];
         $receiptSvc = app(PaymentReceiptService::class);
         for ($i = 0; $i < 5; $i++) {
-            $r = $receiptSvc->registerManual(RegisterPaymentReceiptDTO::fromArray([
-                'organization_id' => $f['org']->id,
-                'bank_account_id' => $f['bankAccount']->id,
-                'receipt_date' => '2026-03-15',
-                'amount' => '1000000.00',
-                'counterparty_id' => $f['school']->id,
-            ]), $f['maker']);
+            $r = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+                $receiptSvc,
+                $f['org']->id,
+                $f['bankAccount']->id,
+                '1000000.00',
+                '2026-03-15',
+                $f['maker'],
+                $f['school']->id
+            );
             $receiptIds[] = $r->id;
         }
 

@@ -23,6 +23,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Testing\TestResponse;
 use Tests\Support\PostgresTestCleanup;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 class PostgreSqlP146FullE2ELifecycleTest extends TestCase
@@ -350,12 +351,20 @@ class PostgreSqlP146FullE2ELifecycleTest extends TestCase
         $this->pgPost($approverToken, $orgId, "/api/v1/receivables/{$invId}/approve")->assertStatus(200);
         $this->pgPost($approverToken, $orgId, "/api/v1/receivables/{$invId}/issue")->assertStatus(200);
 
+        $verifiedBt = VerifiedBankReceiptHelper::createVerifiedBankTx(
+            $orgId,
+            $giro304->id,
+            '1200000.00',
+            '2026-07-12',
+            $school->id,
+            'Transfer PG P146 E2E',
+            $school->name
+        );
+
         $rcpId = (int) $this->pgPost($operatorToken, $orgId, '/api/v1/payment-receipts', [
-            'bank_account_id' => $giro304->id,
-            'receipt_date' => '2026-07-12',
-            'amount' => 1200000,
+            'bank_transaction_id' => $verifiedBt->id,
             'counterparty_id' => $school->id,
-            'payment_method' => 'bank_transfer',
+            'payer_name' => $school->name,
         ])->assertStatus(201)->json('data.id');
 
         $this->pgPost($adminToken, $orgId, '/api/v1/receivable-allocations/overpayment', [

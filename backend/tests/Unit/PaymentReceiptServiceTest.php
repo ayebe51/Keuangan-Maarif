@@ -24,6 +24,7 @@ use Database\Seeders\OrganizationSeeder;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use InvalidArgumentException;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 class PaymentReceiptServiceTest extends TestCase
@@ -148,9 +149,18 @@ class PaymentReceiptServiceTest extends TestCase
 
     public function test_can_register_manual_payment_receipt(): void
     {
+        $cashAccount = BankAccount::create([
+            'organization_id' => $this->orgA->id,
+            'account_number' => 'KAS-TUNAI-01',
+            'bank_name' => 'Kas Tunai',
+            'account_name' => 'Kas Tunai Kantor LP Ma\'arif',
+            'type' => BankAccount::TYPE_CASH,
+            'is_active' => true,
+        ]);
+
         $dto = RegisterPaymentReceiptDTO::fromArray([
             'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
+            'bank_account_id' => $cashAccount->id,
             'receipt_date' => '2026-03-15',
             'amount' => '1200000.00',
             'counterparty_id' => $this->school->id,
@@ -191,14 +201,14 @@ class PaymentReceiptServiceTest extends TestCase
 
     public function test_can_mark_payment_receipt_as_requiring_review(): void
     {
-        $dto = RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-15',
-            'amount' => '300000.00',
-        ]);
-
-        $receipt = $this->service->registerManual($dto, $this->user);
+        $receipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->service,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            '300000.00',
+            '2026-03-15',
+            $this->user
+        );
         $this->assertEquals(PaymentReceiptStatus::RECEIVED, $receipt->status);
 
         $reviewed = $this->service->markRequiresReview($receipt, 'Transfer anonim tanpa berita', $this->user);
