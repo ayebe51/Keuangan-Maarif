@@ -645,4 +645,286 @@ class PostgreSqlP85ConcurrencyAndIntegrationTest extends TestCase
             'created_at' => now(),
         ]);
     }
+
+    /**
+     * 7. Allocation reversal consistency on PostgreSQL.
+     */
+    public function test_07_allocation_reversal_consistency_on_postgresql(): void
+    {
+        $this->skipIfNotPostgreSql();
+        $f = $this->createIsolatedOrgFixtures('rev-cons');
+        TenantContext::setTenantId($f['org']->id);
+
+        $inv = $this->issueInvoice($f, '2000000.00');
+        $r1 = $this->createReceipt($f, '800000.00', '2026-03-10');
+        $r2 = $this->createReceipt($f, '1200000.00', '2026-03-12');
+
+        $a1 = app(PaymentAllocationEngine::class)->allocatePartial(new AllocatePaymentDTO($r1->id, $inv->id, '2026-03-10'), $f['checker']);
+        $a2 = app(PaymentAllocationEngine::class)->allocatePartial(new AllocatePaymentDTO($r2->id, $inv->id, '2026-03-12'), $f['checker']);
+
+        app(PaymentAllocationEngine::class)->reverse($a2->id, 'Reversal PG check', $f['checker'], '2026-03-14');
+
+        $inv->refresh();
+        $this->assertEquals(InvoiceStatus::PARTIALLY_PAID, $inv->status);
+        $this->assertEquals('1200000.00', (string) $inv->outstanding_amount);
+
+        $this->assertEquals('1200000.00', $this->getPgGlAccountBalance($f['org']->id, $f['acc1210']->id, 'debit'));
+    }
+
+    /**
+     * 8. Historical as-of subledger and Account 2200 credit balance reconstruction on PostgreSQL.
+     */
+    public function test_08_historical_as_of_subledger_and_credit_balance_reconstruction_on_postgresql(): void
+    {
+        $this->skipIfNotPostgreSql();
+        $f = $this->createIsolatedOrgFixtures('hist-asof');
+        TenantContext::setTenantId($f['org']->id);
+
+        $inv1 = $this->issueInvoice($f, '3000000.00', '2026-03-01', '2026-03-10');
+        $inv2 = $this->issueInvoice($f, '1000000.00', '2026-03-16', '2026-03-25');
+
+        // Mar 15: Overpayment 3.5M on inv1 -> inv1 settled, 500k credit created on Mar 15
+        $r1 = $this->createReceipt($f, '3500000.00', '2026-03-15');
+        $alloc1 = app(PaymentAllocationEngine::class)->allocateWithOverpayment(
+            new AllocatePaymentDTO($r1->id, $inv1->id, '2026-03-15', null, null, false, true),
+            $f['checker']
+        );
+        $credit = $alloc1->generatedOverpaymentCredit;
+
+        // Mar 18: Explicitly approve credit then apply 300k credit to inv2 (inv2 outstanding -> 700k, credit -> 200k)
+        app(CreditBalanceService::class)->approve($credit->id, $f['approver2']);
+        $alloc2 = app(CreditBalanceService::class)->applyToInvoice(
+            new ApplyCreditBalanceDTO($credit->id, $inv2->id, '300000.00', '2026-03-18'),
+            $f['approver2']
+        );
+
+        // Mar 22: Reverse credit application (inv2 outstanding -> 1M, credit -> 500k)
+        app(PaymentAllocationEngine::class)->reverse($alloc2->id, 'Historical as-of PG test', $f['approver2'], '2026-03-22');
+
+        $subledger = app(ReceivableSubledgerService::class);
+        $creditSvc = app(CreditBalanceService::class);
+
+        // Check Receivable Subledger point-in-time reconstruction
+        $this->assertEquals('3000000.00', $subledger->reconstructOutstandingBalance($inv1, '2026-03-12'));
+        $this->assertEquals('0.00', $subledger->reconstructOutstandingBalance($inv1, '2026-03-16'));
+        $this->assertEquals('700000.00', $subledger->reconstructOutstandingBalance($inv2, '2026-03-20'));
+        $this->assertEquals('1000000.00', $subledger->reconstructOutstandingBalance($inv2, '2026-03-23'));
+
+        // Check Credit Balance (Account 2200) point-in-time reconstruction
+        $this->assertEquals('0.00', $creditSvc->reconstructCounterpartyCreditBalanceAsOf($f['org']->id, $f['school']->id, '2026-03-14')['total_available_credit_as_of']);
+        $this->assertEquals('500000.00', $creditSvc->reconstructCounterpartyCreditBalanceAsOf($f['org']->id, $f['school']->id, '2026-03-16')['total_available_credit_as_of']);
+        $this->assertEquals('200000.00', $creditSvc->reconstructCounterpartyCreditBalanceAsOf($f['org']->id, $f['school']->id, '2026-03-20')['total_available_credit_as_of']);
+        $this->assertEquals('500000.00', $creditSvc->reconstructCounterpartyCreditBalanceAsOf($f['org']->id, $f['school']->id, '2026-03-23')['total_available_credit_as_of']);
+    }
+
+    /**
+     * 9. Fiscal period lock versus partial allocation on PostgreSQL.
+     */
+    public function test_09_period_lock_blocks_partial_allocation_on_postgresql(): void
+    {
+        $this->skipIfNotPostgreSql();
+        $f = $this->createIsolatedOrgFixtures('per-lock');
+        TenantContext::setTenantId($f['org']->id);
+
+        $inv = $this->issueInvoice($f, '1000000.00', '2026-03-01', '2026-03-20');
+        $r = $this->createReceipt($f, '500000.00', '2026-03-10');
+
+        app(FiscalPeriodService::class)->closePeriod($f['period_mar'], $f['maker']);
+
+        $this->expectException(ClosedFiscalPeriodException::class);
+        app(PaymentAllocationEngine::class)->allocatePartial(new AllocatePaymentDTO($r->id, $inv->id, '2026-03-12'), $f['checker']);
+    }
+
+    /**
+     * 10. Tenant isolation on PostgreSQL.
+     */
+    public function test_10_tenant_isolation_blocks_cross_tenant_allocation_on_postgresql(): void
+    {
+        $this->skipIfNotPostgreSql();
+        $fA = $this->createIsolatedOrgFixtures('ten-a');
+        $fB = $this->createIsolatedOrgFixtures('ten-b');
+
+        TenantContext::setTenantId($fB['org']->id);
+        $invB = $this->issueInvoice($fB, '1000000.00');
+
+        TenantContext::setTenantId($fA['org']->id);
+        $rA = $this->createReceipt($fA, '500000.00');
+
+        $this->expectException(CrossTenantPaymentAllocationException::class);
+        app(PaymentAllocationEngine::class)->allocatePartial(
+            new AllocatePaymentDTO($rA->id, $invB->id, '2026-03-10'),
+            $fA['checker']
+        );
+    }
+
+    /**
+     * 11. Atomic rollback after GL journal posting failure on PostgreSQL.
+     */
+    public function test_11_atomic_rollback_on_gl_posting_failure_leaves_zero_partial_state(): void
+    {
+        $this->skipIfNotPostgreSql();
+        $f = $this->createIsolatedOrgFixtures('rollback');
+        TenantContext::setTenantId($f['org']->id);
+
+        $inv = $this->issueInvoice($f, '1000000.00');
+        $r = $this->createReceipt($f, '1500000.00');
+
+        // Deactivate Account 2200 to force GL posting failure mid-overpayment allocation
+        $f['acc2200']->is_active = false;
+        $f['acc2200']->save();
+
+        try {
+            app(PaymentAllocationEngine::class)->allocateWithOverpayment(
+                new AllocatePaymentDTO($r->id, $inv->id, '2026-03-10', null, null, false, true),
+                $f['checker']
+            );
+            $this->fail('Allocation MUST fail when Account 2200 is inactive.');
+        } catch (\Throwable $e) {
+            // Expected failure -> verify complete atomic rollback!
+            $inv->refresh();
+            $r->refresh();
+
+            $this->assertEquals(InvoiceStatus::ISSUED, $inv->status);
+            $this->assertEquals('1000000.00', (string) $inv->outstanding_amount);
+            $this->assertEquals('0.00', (string) $inv->paid_amount);
+
+            $this->assertEquals('1500000.00', (string) $r->unallocated_amount);
+            $this->assertEquals('0.00', (string) $r->allocated_amount);
+            $this->assertEquals(0, ReceivableAllocation::where('payment_receipt_id', $r->id)->count());
+            $this->assertEquals(0, CounterpartyCreditBalance::where('source_payment_receipt_id', $r->id)->count());
+        }
+    }
+
+    /**
+     * 12. Duplicate allocation & duplicate credit prevention via PostgreSQL partial unique indexes.
+     */
+    public function test_12_postgresql_unique_indexes_prevent_duplicate_idempotency_and_credit(): void
+    {
+        $this->skipIfNotPostgreSql();
+        $f = $this->createIsolatedOrgFixtures('dup-uniq');
+        TenantContext::setTenantId($f['org']->id);
+
+        $inv = $this->issueInvoice($f, '1000000.00');
+        $r = $this->createReceipt($f, '1300000.00');
+        $idemKey = 'pg-idem-'.uniqid();
+
+        $alloc = app(PaymentAllocationEngine::class)->allocateWithOverpayment(
+            new AllocatePaymentDTO($r->id, $inv->id, '2026-03-10', null, null, false, true, $idemKey),
+            $f['checker']
+        );
+
+        // Attempt direct duplicate insert with same idempotency_key -> MUST be blocked by uk_alloc_org_idempotency
+        $allocDupBlocked = false;
+        try {
+            DB::connection('pgsql')->table('receivable_allocations')->insert([
+                'organization_id' => $f['org']->id,
+                'receivable_id' => $inv->id,
+                'payment_receipt_id' => $r->id,
+                'journal_entry_id' => $alloc->journal_entry_id,
+                'idempotency_key' => $idemKey,
+                'allocation_date' => '2026-03-10',
+                'amount' => 1000000.00,
+                'overpayment_amount' => 300000.00,
+                'allocation_type' => 'payment',
+                'status' => 'allocated',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        } catch (QueryException $e) {
+            $allocDupBlocked = str_contains(strtolower($e->getMessage()), 'uk_alloc_org_idempotency');
+        }
+        $this->assertTrue($allocDupBlocked, 'PostgreSQL partial unique index uk_alloc_org_idempotency must block duplicate keys.');
+
+        // Attempt direct duplicate credit balance for same source_allocation_id -> MUST be blocked by uk_ccb_org_source_alloc
+        $creditDupBlocked = false;
+        try {
+            DB::connection('pgsql')->table('counterparty_credit_balances')->insert([
+                'organization_id' => $f['org']->id,
+                'counterparty_id' => $f['school']->id,
+                'credit_number' => 'CRD-DUP-'.uniqid(),
+                'credit_type' => 'overpayment_credit',
+                'source_allocation_id' => $alloc->id,
+                'currency' => 'IDR',
+                'original_amount' => 300000.00,
+                'applied_amount' => 0.00,
+                'reversed_amount' => 0.00,
+                'available_amount' => 300000.00,
+                'refundable_amount' => 0.00,
+                'status' => 'available',
+                'credit_date' => '2026-03-10',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        } catch (QueryException $e) {
+            $creditDupBlocked = str_contains(strtolower($e->getMessage()), 'uk_ccb_org_source_alloc');
+        }
+        $this->assertTrue($creditDupBlocked, 'PostgreSQL partial unique index uk_ccb_org_source_alloc must block duplicate overpayment credits.');
+    }
+
+    /**
+     * 13. Non-2200 posted BusinessTransaction is rejected on PostgreSQL (no wrong 2200 debit & no duplicate Bank debit).
+     */
+    public function test_13_non_2200_posted_transaction_rejected_on_postgresql_without_double_bank_debit(): void
+    {
+        $this->skipIfNotPostgreSql();
+        $f = $this->createIsolatedOrgFixtures('non2200');
+        TenantContext::setTenantId($f['org']->id);
+
+        $inv = $this->issueInvoice($f, '1000000.00');
+
+        // Post BusinessTransaction to Revenue 4100 (NOT Account 2200!)
+        $posting = app(JournalPostingService::class);
+        $revDraft = $posting->createDraft([
+            'organization_id' => $f['org']->id,
+            'entry_date' => '2026-03-08',
+            'entry_type' => JournalEntry::TYPE_RECEIPT,
+            'description' => 'Posted to Revenue 4100 on PG',
+            'lines' => [
+                ['account_id' => $f['acc1120']->id, 'debit' => '1000000.00', 'credit' => '0.00'],
+                ['account_id' => $f['acc4100']->id, 'debit' => '0.00', 'credit' => '1000000.00'],
+            ],
+        ], $f['maker']);
+        $revPosted = $posting->post($revDraft, $f['checker']);
+
+        $bt = BusinessTransaction::create([
+            'organization_id' => $f['org']->id,
+            'fiscal_period_id' => $f['period_mar']->id,
+            'transaction_number' => 'BT-PG-NON2200-'.uniqid(),
+            'transaction_date' => '2026-03-08',
+            'transaction_type' => 'INCOME',
+            'direction' => 'IN',
+            'amount' => '1000000.00',
+            'description' => 'Posted to 4100',
+            'target_account_id' => $f['acc4100']->id,
+            'posted_journal_entry_id' => $revPosted->id,
+            'status' => 'posted',
+        ]);
+
+        $receipt = PaymentReceipt::create([
+            'organization_id' => $f['org']->id,
+            'receipt_number' => 'REC-PG-NON2200-'.uniqid(),
+            'business_transaction_id' => $bt->id,
+            'bank_account_id' => $f['bank_account']->id,
+            'counterparty_id' => $f['school']->id,
+            'receipt_date' => '2026-03-08',
+            'amount' => '1000000.00',
+            'allocated_amount' => '0.00',
+            'overpayment_amount' => '0.00',
+            'unallocated_amount' => '1000000.00',
+            'status' => PaymentReceiptStatus::IDENTIFIED,
+            'created_by' => $f['maker']->id,
+        ]);
+
+        try {
+            app(PaymentAllocationEngine::class)->allocate(
+                new AllocatePaymentDTO($receipt->id, $inv->id, '2026-03-10'),
+                $f['checker']
+            );
+            $this->fail('Transaction posted to Account 4100 MUST NOT be allocated as Account 2200 or re-debit Bank.');
+        } catch (InvalidCreditBalanceUsageException) {
+            // Confirm ZERO debit on Account 2200 and NO second Bank debit
+            $this->assertEquals('0.00', $this->getPgGlAccountBalance($f['org']->id, $f['acc2200']->id, 'credit'));
+            $this->assertEquals('1000000.00', $this->getPgGlAccountBalance($f['org']->id, $f['acc1120']->id, 'debit'));
+        }
+    }
 }
