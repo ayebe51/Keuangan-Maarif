@@ -347,4 +347,311 @@ class PartialPaymentAndOverpaymentTest extends TestCase
         $this->assertEquals('0.00', (string) $invoice->paid_amount);
         $this->assertEquals('10000000.00', (string) $invoice->outstanding_amount);
     }
+
+    public function test_overpayment_condition_a_creates_balanced_compound_journal_and_credit_balance(): void
+    {
+        // Outstanding: Rp 5.000.000, Payment Receipt: Rp 6.500.000 => Excess: Rp 1.500.000
+        $invoice = $this->createIssuedInvoice('5000000.00');
+        $receipt = $this->createReceipt('6500000.00', '2026-03-12');
+
+        $allocation = $this->allocationEngine->allocateWithOverpayment(
+            new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-12', 'Pembayaran lebih', null, false, true, 'idem-overpay-a'),
+            $this->checker
+        );
+
+        // Allocation & Invoice invariants (NEVER negative receivable!)
+        $this->assertEquals('5000000.00', (string) $allocation->amount);
+        $this->assertEquals('1500000.00', (string) $allocation->overpayment_amount);
+
+        $invoice->refresh();
+        $this->assertEquals(InvoiceStatus::PAID, $invoice->status);
+        $this->assertEquals('5000000.00', (string) $invoice->paid_amount);
+        $this->assertEquals('0.00', (string) $invoice->outstanding_amount);
+
+        $receipt->refresh();
+        $this->assertEquals(PaymentReceiptStatus::ALLOCATED, $receipt->status);
+        $this->assertEquals('5000000.00', (string) $receipt->allocated_amount);
+        $this->assertEquals('1500000.00', (string) $receipt->overpayment_amount);
+        $this->assertEquals('0.00', (string) $receipt->unallocated_amount);
+
+        // Compound Journal Entry verification: Dr 1120 6.5M / Cr 1210 5M / Cr 2200 1.5M
+        $journal = $allocation->journalEntry;
+        $this->assertNotNull($journal);
+        $this->assertEquals(JournalEntry::STATUS_POSTED, $journal->status);
+        $this->assertCount(3, $journal->lines);
+
+        $bankLine = $journal->lines->first(fn ($l) => $l->account->code === '1120');
+        $arLine = $journal->lines->first(fn ($l) => $l->account->code === '1210');
+        $unappliedLine = $journal->lines->first(fn ($l) => $l->account->code === '2200');
+
+        $this->assertEquals('6500000.00', (string) $bankLine->debit);
+        $this->assertEquals('5000000.00', (string) $arLine->credit);
+        $this->assertEquals('1500000.00', (string) $unappliedLine->credit);
+
+        // Credit Balance created atomically with full traceability
+        $credit = $allocation->generatedOverpaymentCredit;
+        $this->assertNotNull($credit);
+        $this->assertEquals(CreditBalanceType::OVERPAYMENT_CREDIT, $credit->credit_type);
+        $this->assertEquals(CreditBalanceStatus::AVAILABLE, $credit->status);
+        $this->assertEquals('1500000.00', (string) $credit->original_amount);
+        $this->assertEquals('1500000.00', (string) $credit->available_amount);
+        $this->assertEquals($receipt->id, $credit->source_payment_receipt_id);
+        $this->assertEquals($invoice->id, $credit->source_receivable_id);
+        $this->assertEquals($this->school->id, $credit->counterparty_id);
+        $this->assertEquals($journal->id, $credit->source_journal_entry_id);
+
+        // Duplicate replay via same idempotency key produces no duplicate credit balance
+        $replayed = $this->allocationEngine->allocateWithOverpayment(
+            new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-12', 'Pembayaran lebih', null, false, true, 'idem-overpay-a'),
+            $this->checker
+        );
+        $this->assertEquals($allocation->id, $replayed->id);
+        $this->assertEquals(1, CounterpartyCreditBalance::where('source_payment_receipt_id', $receipt->id)->count());
+    }
+
+    public function test_overpayment_condition_b_unapplied_cash_posts_zero_second_bank_debit(): void
+    {
+        // Payment 6.5M actually posted as Unapplied Cash (Dr 1120 6.5M / Cr 2200 6.5M) in Phase 7
+        $invoice = $this->createIssuedInvoice('5000000.00');
+        $accBank = Account::where('organization_id', $this->orgA->id)->where('code', '1120')->firstOrFail();
+        $accUnapplied = Account::where('organization_id', $this->orgA->id)->where('code', '2200')->firstOrFail();
+
+        $postingService = app(JournalPostingService::class);
+        $uDraft = $postingService->createDraft([
+            'organization_id' => $this->orgA->id,
+            'entry_date' => '2026-03-08',
+            'entry_type' => JournalEntry::TYPE_RECEIPT,
+            'description' => 'Phase 7 Unapplied Cash 6.5M',
+            'lines' => [
+                ['account_id' => $accBank->id, 'debit' => '6500000.00', 'credit' => '0.00'],
+                ['account_id' => $accUnapplied->id, 'debit' => '0.00', 'credit' => '6500000.00'],
+            ],
+        ], $this->maker);
+        $uPosted = $postingService->post($uDraft, $this->checker);
+
+        $businessTx = BusinessTransaction::create([
+            'organization_id' => $this->orgA->id,
+            'fiscal_period_id' => $this->fiscalPeriod->id,
+            'transaction_number' => 'BT-2026-OVERPAY-B',
+            'transaction_date' => '2026-03-08',
+            'transaction_type' => 'UNAPPLIED_CASH',
+            'direction' => 'IN',
+            'amount' => '6500000.00',
+            'description' => 'Titipan kas sudah dibukukan ke 2200',
+            'target_account_id' => $accUnapplied->id,
+            'posted_journal_entry_id' => $uPosted->id,
+            'status' => 'posted',
+        ]);
+
+        JournalEntrySource::create([
+            'organization_id' => $this->orgA->id,
+            'journal_entry_id' => $uPosted->id,
+            'source_type' => JournalEntrySource::TYPE_BUSINESS_TRANSACTION,
+            'source_id' => $businessTx->id,
+            'business_transaction_id' => $businessTx->id,
+            'leg_role' => JournalEntrySource::ROLE_PRIMARY,
+        ]);
+
+        $receipt = PaymentReceipt::create([
+            'organization_id' => $this->orgA->id,
+            'receipt_number' => 'REC/LPM/1/2026/03/0888',
+            'business_transaction_id' => $businessTx->id,
+            'bank_account_id' => $this->bankAccount->id,
+            'counterparty_id' => $this->school->id,
+            'receipt_date' => '2026-03-08',
+            'amount' => '6500000.00',
+            'allocated_amount' => '0.00',
+            'overpayment_amount' => '0.00',
+            'unallocated_amount' => '6500000.00',
+            'status' => PaymentReceiptStatus::IDENTIFIED,
+            'created_by' => $this->maker->id,
+        ]);
+
+        $allocation = $this->allocationEngine->allocateWithOverpayment(
+            new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-10', 'Alokasi dari unapplied cash', null, false, true),
+            $this->checker
+        );
+
+        // Journal MUST be Dr 2200 Rp 5.000.000 / Cr 1210 Rp 5.000.000 — ZERO Bank debit!
+        $journal = $allocation->journalEntry;
+        $this->assertCount(2, $journal->lines);
+        $debitLine = $journal->lines->first(fn ($l) => bccomp((string) $l->debit, '0.00', 2) > 0);
+        $creditLine = $journal->lines->first(fn ($l) => bccomp((string) $l->credit, '0.00', 2) > 0);
+
+        $this->assertEquals('2200', $debitLine->account->code);
+        $this->assertEquals('5000000.00', (string) $debitLine->debit);
+        $this->assertEquals('1210', $creditLine->account->code);
+        $this->assertEquals('5000000.00', (string) $creditLine->credit);
+
+        // Strict invariant: zero debit to Bank 1120
+        $bankDebit = $journal->lines->first(fn ($l) => $l->account->code === '1120' && bccomp((string) $l->debit, '0.00', 2) > 0);
+        $this->assertNull($bankDebit, 'Condition B MUST NOT debit Bank a second time!');
+
+        // Excess 1.5M stays tracked in CounterpartyCreditBalance
+        $credit = $allocation->generatedOverpaymentCredit;
+        $this->assertNotNull($credit);
+        $this->assertEquals('1500000.00', (string) $credit->available_amount);
+        $this->assertTrue($credit->metadata['source_already_in_gl']);
+    }
+
+    public function test_reversing_overpayment_allocation_reverses_unused_credit_balance(): void
+    {
+        $invoice = $this->createIssuedInvoice('5000000.00');
+        $receipt = $this->createReceipt('6500000.00', '2026-03-12');
+
+        $allocation = $this->allocationEngine->allocateWithOverpayment(
+            new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-12', null, null, false, true),
+            $this->checker
+        );
+
+        $credit = $allocation->generatedOverpaymentCredit;
+        $this->assertEquals('1500000.00', (string) $credit->available_amount);
+
+        // Reverse allocation -> credit balance must become REVERSED with 0 available, receipt restored to 6.5M
+        $this->allocationEngine->reverse($allocation->id, 'Batal alokasi overpayment', $this->checker, '2026-03-13');
+
+        $credit->refresh();
+        $receipt->refresh();
+        $invoice->refresh();
+
+        $this->assertEquals(CreditBalanceStatus::REVERSED, $credit->status);
+        $this->assertEquals('0.00', (string) $credit->available_amount);
+        $this->assertEquals('1500000.00', (string) $credit->reversed_amount);
+        $this->assertEquals('0.00', $this->creditBalanceService->reconstructAvailableBalance($credit));
+
+        $this->assertEquals('6500000.00', (string) $receipt->unallocated_amount);
+        $this->assertEquals('0.00', (string) $receipt->allocated_amount);
+        $this->assertEquals('0.00', (string) $receipt->overpayment_amount);
+
+        $this->assertEquals(InvoiceStatus::ISSUED, $invoice->status);
+        $this->assertEquals('5000000.00', (string) $invoice->outstanding_amount);
+    }
+
+    public function test_inactive_actor_is_rejected(): void
+    {
+        $invoice = $this->createIssuedInvoice('1000000.00');
+        $receipt = $this->createReceipt('500000.00');
+
+        $inactiveUser = User::factory()->create([
+            'organization_id' => $this->orgA->id,
+            'is_active' => false,
+        ]);
+
+        $this->expectException(InactiveActorException::class);
+
+        $this->allocationEngine->allocatePartial(
+            new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-10'),
+            $inactiveUser
+        );
+    }
+
+    public function test_posted_business_transaction_to_non_2200_account_is_rejected_and_never_debits_2200(): void
+    {
+        $invoice = $this->createIssuedInvoice('1000000.00');
+        $accBank = Account::where('organization_id', $this->orgA->id)->where('code', '1120')->firstOrFail();
+        $accRev = Account::where('organization_id', $this->orgA->id)->where('code', '4100')->firstOrFail();
+
+        // BusinessTransaction already posted to Revenue 4100 (NOT Account 2200!)
+        $postingService = app(JournalPostingService::class);
+        $revDraft = $postingService->createDraft([
+            'organization_id' => $this->orgA->id,
+            'entry_date' => '2026-03-08',
+            'entry_type' => JournalEntry::TYPE_RECEIPT,
+            'description' => 'Posted to Revenue 4100, NOT 2200',
+            'lines' => [
+                ['account_id' => $accBank->id, 'debit' => '1000000.00', 'credit' => '0.00'],
+                ['account_id' => $accRev->id, 'debit' => '0.00', 'credit' => '1000000.00'],
+            ],
+        ], $this->maker);
+        $revPosted = $postingService->post($revDraft, $this->checker);
+
+        $businessTx = BusinessTransaction::create([
+            'organization_id' => $this->orgA->id,
+            'fiscal_period_id' => $this->fiscalPeriod->id,
+            'transaction_number' => 'BT-2026-NON2200',
+            'transaction_date' => '2026-03-08',
+            'transaction_type' => 'INCOME',
+            'direction' => 'IN',
+            'amount' => '1000000.00',
+            'description' => 'Posted to 4100',
+            'target_account_id' => $accRev->id,
+            'posted_journal_entry_id' => $revPosted->id,
+            'status' => 'posted',
+        ]);
+
+        $receipt = PaymentReceipt::create([
+            'organization_id' => $this->orgA->id,
+            'receipt_number' => 'REC/LPM/1/2026/03/0991',
+            'business_transaction_id' => $businessTx->id,
+            'bank_account_id' => $this->bankAccount->id,
+            'counterparty_id' => $this->school->id,
+            'receipt_date' => '2026-03-08',
+            'amount' => '1000000.00',
+            'allocated_amount' => '0.00',
+            'overpayment_amount' => '0.00',
+            'unallocated_amount' => '1000000.00',
+            'status' => PaymentReceiptStatus::IDENTIFIED,
+            'created_by' => $this->maker->id,
+        ]);
+
+        $this->expectException(InvalidCreditBalanceUsageException::class);
+        $this->allocationEngine->allocate(
+            new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-10'),
+            $this->checker
+        );
+    }
+
+    public function test_business_transaction_posted_flag_without_verified_posted_journal_is_rejected(): void
+    {
+        $invoice = $this->createIssuedInvoice('1000000.00');
+        $accUnapplied = Account::where('organization_id', $this->orgA->id)->where('code', '2200')->firstOrFail();
+
+        // Status flag says 'posted' but NO posted JournalEntry exists in GL!
+        $businessTx = BusinessTransaction::create([
+            'organization_id' => $this->orgA->id,
+            'fiscal_period_id' => $this->fiscalPeriod->id,
+            'transaction_number' => 'BT-2026-FAKEPOST',
+            'transaction_date' => '2026-03-08',
+            'transaction_type' => 'UNAPPLIED_CASH',
+            'direction' => 'IN',
+            'amount' => '1000000.00',
+            'description' => 'Unverified posted flag without GL journal',
+            'target_account_id' => $accUnapplied->id,
+            'posted_journal_entry_id' => null,
+            'status' => 'posted',
+        ]);
+
+        $receipt = PaymentReceipt::create([
+            'organization_id' => $this->orgA->id,
+            'receipt_number' => 'REC/LPM/1/2026/03/0992',
+            'business_transaction_id' => $businessTx->id,
+            'bank_account_id' => $this->bankAccount->id,
+            'counterparty_id' => $this->school->id,
+            'receipt_date' => '2026-03-08',
+            'amount' => '1000000.00',
+            'allocated_amount' => '0.00',
+            'overpayment_amount' => '0.00',
+            'unallocated_amount' => '1000000.00',
+            'status' => PaymentReceiptStatus::IDENTIFIED,
+            'created_by' => $this->maker->id,
+        ]);
+
+        $this->expectException(InvalidCreditBalanceUsageException::class);
+        $this->allocationEngine->allocate(
+            new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-10'),
+            $this->checker
+        );
+    }
+
+    public function test_allocate_payment_dto_uses_exact_decimal_money_without_float_drift(): void
+    {
+        $dto = AllocatePaymentDTO::fromArray([
+            'payment_receipt_id' => 1,
+            'invoice_id' => 2,
+            'amount' => '99999999999999.95',
+            'allow_partial' => true,
+        ]);
+
+        $this->assertSame('99999999999999.95', $dto->allocationAmount);
+    }
 }
