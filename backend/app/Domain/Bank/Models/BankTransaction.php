@@ -107,6 +107,11 @@ class BankTransaction extends Model
         return $this->hasMany(ReconciliationItem::class, 'bank_transaction_id');
     }
 
+    public function splits(): HasMany
+    {
+        return $this->hasMany(BankTransactionSplit::class, 'bank_transaction_id')->orderBy('split_sequence');
+    }
+
     public function isCashIn(): bool
     {
         return $this->direction === BankTransactionDirection::IN;

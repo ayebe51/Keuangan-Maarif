@@ -39,6 +39,8 @@ class JournalEntrySource extends Model
 
     public const TYPE_PAYROLL_DISBURSEMENT = 'payroll_disbursement';
 
+    public const TYPE_BANK_TRANSACTION_SPLIT = 'bank_transaction_split';
+
     protected $table = 'journal_entry_sources';
 
     protected $fillable = [
