@@ -20,6 +20,7 @@ use App\Domain\Receivable\Enums\ReceivableMatchStatus;
 use App\Domain\Receivable\Exceptions\InvalidReceivableSubjectException;
 use App\Domain\Receivable\Models\PaymentReceipt;
 use App\Domain\Receivable\Models\Receivable;
+use App\Domain\Receivable\Models\SchoolProfile;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -38,7 +39,8 @@ class ReceivableBankMatchingService
     public function __construct(
         protected ReceivableSubjectValidator $subjectValidator,
         protected AccountMappingResolver $accountResolver,
-        protected AutoPostExecutionCoordinator $autoPostCoordinator
+        protected AutoPostExecutionCoordinator $autoPostCoordinator,
+        protected ?SchoolProfileService $schoolProfileService = null
     ) {}
 
     /**
@@ -67,6 +69,44 @@ class ReceivableBankMatchingService
         }
 
         return array_values(array_unique($tokens));
+    }
+
+    /**
+     * Extracts candidate BRI Smart Billing (BRIVA) virtual account or customer ID tokens
+     * from bank transfer narrative/reference strings.
+     *
+     * @return list<string>
+     */
+    public function extractBrivaTokens(string $text): array
+    {
+        if (trim($text) === '') {
+            return [];
+        }
+
+        $tokens = [];
+
+        // Explicit BRIVA / VA / Customer ID prefix: e.g. "BRIVA 168100469101001", "VA: 168100469101001", "BRIVA-10100"
+        if (preg_match_all('/\b(?:BRIVA|SMART[\s_-]*BILLING|CUST[\s_-]*ID|VA)\s*[:#=-]?\s*([0-9]{5,18})\b/i', $text, $prefixed)) {
+            foreach ($prefixed[1] as $tok) {
+                $tokens[] = trim($tok);
+            }
+        }
+
+        // Canonical BRI LP Ma'arif institutional BRIVA prefix (1681004691xxxx+)
+        if (preg_match_all('/\b(1681004691\d{4,8})\b/', $text, $briInstitutional)) {
+            foreach ($briInstitutional[1] as $tok) {
+                $tokens[] = trim($tok);
+            }
+        }
+
+        // Standalone long VA digit strings (10-18 digits), validated later against active SchoolProfile BRIVA bindings
+        if (preg_match_all('/\b(\d{10,18})\b/', $text, $longNumbers)) {
+            foreach ($longNumbers[1] as $tok) {
+                $tokens[] = trim($tok);
+            }
+        }
+
+        return array_values(array_unique(array_filter($tokens, static fn (string $t): bool => $t !== '')));
     }
 
     /**
@@ -343,6 +383,12 @@ class ReceivableBankMatchingService
                 );
             }
 
+            // TIER 2A: BRI Smart Billing (BRIVA) Deterministic School Profile & FIFO Tuition Matching (Phase 17)
+            $brivaOutcome = $this->evaluateBrivaTier($tx, $bankTx, $narrative, $txAmount, $orgId, $eligibleStatuses, $actor);
+            if ($brivaOutcome !== null) {
+                return $brivaOutcome;
+            }
+
             // TIER 2 / TIER 3: No Invoice Reference Present — Anti-Guessing Guarantee (TD-02)
             // Never auto-allocates without an explicit invoice reference; surfaces candidates for human review.
             $resolvedCounterpartyId = $this->resolvePayerCounterpartyId($tx, $bankTx, $orgId);
@@ -600,6 +646,316 @@ class ReceivableBankMatchingService
             evidence: $evidence,
             autoPostCandidate: false,
             paymentReceiptId: $receipt?->id
+        );
+    }
+
+    /**
+     * Evaluates deterministic BRI Smart Billing (BRIVA) VA matching for student tuition invoices.
+     * Returns null when no active SchoolProfile matches the extracted BRIVA tokens so normal
+     * Phase 8 Tier 2/3 matching continues uninterrupted.
+     *
+     * @param  list<string>  $eligibleStatuses
+     */
+    private function evaluateBrivaTier(
+        BusinessTransaction $tx,
+        ?BankTransaction $bankTx,
+        string $narrative,
+        Money $txAmount,
+        int $orgId,
+        array $eligibleStatuses,
+        ?User $actor
+    ): ?BankMatchEvaluationResult {
+        $brivaTokens = $this->extractBrivaTokens($narrative);
+        if (empty($brivaTokens)) {
+            return null;
+        }
+
+        $profileService = $this->schoolProfileService ?? app(SchoolProfileService::class);
+        $matchedProfiles = [];
+        $matchedTokens = [];
+
+        foreach ($brivaTokens as $tok) {
+            $profile = $profileService->resolveByBriva($orgId, $tok);
+            if ($profile) {
+                $matchedProfiles[$profile->id] = $profile;
+                $matchedTokens[] = $tok;
+            }
+        }
+
+        if (empty($matchedProfiles)) {
+            return null;
+        }
+
+        if (count($matchedProfiles) > 1) {
+            return $this->persistNonMatchOutcome(
+                tx: $tx,
+                status: ReceivableMatchStatus::AMBIGUOUS,
+                reasonCode: 'MULTIPLE_BRIVA_REFERENCES',
+                message: 'Berita transfer mencantumkan lebih dari satu nomor BRIVA aktif. Dialihkan ke antrean review manusia.',
+                evidence: [
+                    'match_tier' => 'TIER_2_BRIVA_MULTIPLE_PROFILES',
+                    'extracted_briva_tokens' => array_values(array_unique($matchedTokens)),
+                    'school_profile_ids' => array_keys($matchedProfiles),
+                ],
+                actor: $actor
+            );
+        }
+
+        /** @var SchoolProfile $schoolProfile */
+        $schoolProfile = array_values($matchedProfiles)[0];
+        $brivaToken = $matchedTokens[0];
+        $schoolCounterpartyId = (int) $schoolProfile->counterparty_id;
+
+        // RSK-06 Anti-Lapping guard if tx/bankTx explicitly pins a different counterparty
+        $explicitPayerId = $tx->counterparty_id
+            ? (int) $tx->counterparty_id
+            : ($bankTx && $bankTx->counterparty_id ? (int) $bankTx->counterparty_id : null);
+
+        if ($explicitPayerId !== null && $explicitPayerId !== $schoolCounterpartyId) {
+            return $this->persistNonMatchOutcome(
+                tx: $tx,
+                status: ReceivableMatchStatus::AMBIGUOUS,
+                reasonCode: 'COUNTERPARTY_MISMATCH_WITH_BRIVA',
+                message: "Pembayar pada transaksi (#{$explicitPayerId}) berbeda dengan pemilik BRIVA '{$brivaToken}' (#{$schoolCounterpartyId}). Dialihkan ke review manusia (RSK-06).",
+                evidence: [
+                    'match_tier' => 'TIER_2_BRIVA_COUNTERPARTY_MISMATCH',
+                    'briva_token' => $brivaToken,
+                    'school_profile_id' => $schoolProfile->id,
+                    'briva_counterparty_id' => $schoolCounterpartyId,
+                    'detected_payer_counterparty_id' => $explicitPayerId,
+                ],
+                actor: $actor
+            );
+        }
+
+        try {
+            if (! $schoolProfile->counterparty) {
+                throw new InvalidReceivableSubjectException("Profil madrasah #{$schoolProfile->id} tidak memiliki counterparty aktif.");
+            }
+            $this->subjectValidator->validate($schoolProfile->counterparty, $orgId);
+        } catch (InvalidReceivableSubjectException $e) {
+            return $this->persistNonMatchOutcome(
+                tx: $tx,
+                status: ReceivableMatchStatus::AMBIGUOUS,
+                reasonCode: 'INVALID_RECEIVABLE_SUBJECT',
+                message: $e->getMessage(),
+                evidence: [
+                    'match_tier' => 'TIER_2_BRIVA_INVALID_SUBJECT',
+                    'briva_token' => $brivaToken,
+                    'school_profile_id' => $schoolProfile->id,
+                ],
+                actor: $actor
+            );
+        }
+
+        // Enrich BusinessTransaction & linked PaymentReceipt counterparty when deterministically identified via BRIVA
+        if (! $tx->counterparty_id) {
+            $tx->counterparty_id = $schoolCounterpartyId;
+        }
+        $linkedReceipt = $this->findLinkedReceipt($tx);
+        if ($linkedReceipt && ! $linkedReceipt->counterparty_id) {
+            $linkedReceipt->counterparty_id = $schoolCounterpartyId;
+            $linkedReceipt->save();
+        }
+
+        $openTuitionInvoices = Receivable::withoutGlobalScopes()
+            ->with(['counterparty', 'items.billingType'])
+            ->where('organization_id', $orgId)
+            ->where('counterparty_id', $schoolCounterpartyId)
+            ->whereIn('status', $eligibleStatuses)
+            ->where('outstanding_amount', '>', '0.00')
+            ->whereHas('items.billingType', fn ($q) => $q->where('code', 'IURAN_SISWA'))
+            ->orderBy('billing_period', 'asc')
+            ->orderBy('issue_date', 'asc')
+            ->orderBy('id', 'asc')
+            ->get();
+
+        $baseEvidence = [
+            'briva_token' => $brivaToken,
+            'briva_number' => $schoolProfile->briva_number,
+            'briva_customer_id' => $schoolProfile->briva_customer_id,
+            'school_profile_id' => $schoolProfile->id,
+            'counterparty_id' => $schoolCounterpartyId,
+            'counterparty_name' => $schoolProfile->counterparty->name,
+            'transaction_amount' => $txAmount->getAmount(),
+        ];
+
+        if ($openTuitionInvoices->isEmpty()) {
+            return $this->persistNonMatchOutcome(
+                tx: $tx,
+                status: ReceivableMatchStatus::AMBIGUOUS,
+                reasonCode: 'NO_OPEN_TUITION_INVOICE_FOR_BRIVA',
+                message: "BRIVA '{$brivaToken}' ({$schoolProfile->counterparty->name}) teridentifikasi, namun tidak ada tagihan Iuran Siswa terbuka.",
+                evidence: array_merge($baseEvidence, [
+                    'match_tier' => 'TIER_2_BRIVA_NO_OPEN_INVOICE',
+                ]),
+                counterpartyId: $schoolCounterpartyId,
+                actor: $actor
+            );
+        }
+
+        /** @var Receivable $oldest */
+        $oldest = $openTuitionInvoices->first();
+        $oldestOutstanding = Money::of($oldest->outstanding_amount);
+
+        // Single oldest tuition invoice exact match -> EXACT_MATCH
+        if ($txAmount->equals($oldestOutstanding)) {
+            $receivableAccount = $this->resolveReceivableAccountForInvoice($oldest, $orgId);
+
+            $evidence = array_merge($baseEvidence, [
+                'match_tier' => 'TIER_2_BRIVA_EXACT_SINGLE',
+                'receivable_id' => $oldest->id,
+                'receivable_number' => $oldest->receivable_number,
+                'billing_period' => $oldest->billing_period,
+                'receivable_account_id' => $receivableAccount->id,
+                'invoice_outstanding' => $oldestOutstanding->getAmount(),
+                'matched_at' => now()->toIso8601String(),
+            ]);
+
+            $tx->matched_receivable_id = $oldest->id;
+            $tx->receivable_match_status = ReceivableMatchStatus::EXACT_MATCH->value;
+            $tx->receivable_match_evidence = $evidence;
+            $tx->counterparty_id = $schoolCounterpartyId;
+            $tx->target_account_id = $receivableAccount->id;
+            $tx->save();
+
+            if ($linkedReceipt) {
+                $linkedReceipt->counterparty_id = $schoolCounterpartyId;
+                if (in_array($linkedReceipt->status, [PaymentReceiptStatus::RECEIVED, PaymentReceiptStatus::REQUIRES_REVIEW], true)) {
+                    $linkedReceipt->status = PaymentReceiptStatus::IDENTIFIED;
+                    $linkedReceipt->review_reason = null;
+                }
+                $linkedReceipt->save();
+            }
+
+            $this->logMatchAudit($tx, ReceivableMatchStatus::EXACT_MATCH, 'EXACT_BRIVA_SINGLE_INVOICE_MATCH', $evidence, $actor);
+
+            return new BankMatchEvaluationResult(
+                businessTransactionId: $tx->id,
+                status: ReceivableMatchStatus::EXACT_MATCH,
+                reasonCode: 'EXACT_BRIVA_SINGLE_INVOICE_MATCH',
+                message: "Pencocokan BRIVA '{$brivaToken}' tepat dengan tagihan {$oldest->receivable_number} (Rp {$txAmount->getAmount()}).",
+                matchedReceivableId: $oldest->id,
+                candidateReceivableIds: [$oldest->id],
+                counterpartyId: $schoolCounterpartyId,
+                evidence: $evidence,
+                autoPostCandidate: true,
+                paymentReceiptId: $linkedReceipt?->id
+            );
+        }
+
+        // Partial payment on oldest invoice
+        if ($txAmount->isLessThan($oldestOutstanding)) {
+            $shortfall = $oldestOutstanding->subtract($txAmount)->getAmount();
+
+            return $this->persistNonMatchOutcome(
+                tx: $tx,
+                status: ReceivableMatchStatus::PARTIAL_REQUIRES_REVIEW,
+                reasonCode: 'BRIVA_PARTIAL_PAYMENT_REQUIRES_REVIEW',
+                message: "Pembayaran BRIVA '{$brivaToken}' Rp {$txAmount->getAmount()} kurang dari tagihan tertua {$oldest->receivable_number} (Rp {$oldestOutstanding->getAmount()}, kurang Rp {$shortfall}).",
+                evidence: array_merge($baseEvidence, [
+                    'match_tier' => 'TIER_2_BRIVA_PARTIAL',
+                    'receivable_id' => $oldest->id,
+                    'receivable_number' => $oldest->receivable_number,
+                    'invoice_outstanding' => $oldestOutstanding->getAmount(),
+                    'shortfall_amount' => $shortfall,
+                ]),
+                candidateIds: [$oldest->id],
+                counterpartyId: $schoolCounterpartyId,
+                actor: $actor
+            );
+        }
+
+        // Deterministic FIFO prefix-sum evaluation across open tuition invoices
+        $running = Money::zero();
+        $plan = [];
+        $candidateIds = [];
+        $exactMultiMatched = false;
+
+        foreach ($openTuitionInvoices as $inv) {
+            $invOut = Money::of($inv->outstanding_amount);
+            $remainingBefore = $txAmount->subtract($running);
+            if (! $remainingBefore->isPositive()) {
+                break;
+            }
+
+            $planned = $remainingBefore->compare($invOut) >= 0 ? $invOut : $remainingBefore;
+            $plan[] = [
+                'receivable_id' => (int) $inv->id,
+                'receivable_number' => $inv->receivable_number,
+                'billing_period' => $inv->billing_period,
+                'outstanding_amount' => $invOut->getAmount(),
+                'planned_amount' => $planned->getAmount(),
+                'is_full' => $planned->equals($invOut),
+            ];
+            $candidateIds[] = (int) $inv->id;
+            $running = $running->add($invOut);
+
+            if ($running->equals($txAmount)) {
+                $exactMultiMatched = true;
+                break;
+            }
+
+            if ($running->isGreaterThan($txAmount)) {
+                break;
+            }
+        }
+
+        if ($exactMultiMatched && count($candidateIds) >= 2) {
+            return $this->persistNonMatchOutcome(
+                tx: $tx,
+                status: ReceivableMatchStatus::AMBIGUOUS,
+                reasonCode: 'BRIVA_MULTI_INVOICE_FIFO_MATCH',
+                message: "Pembayaran BRIVA '{$brivaToken}' Rp {$txAmount->getAmount()} cocok tepat FIFO dengan ".count($candidateIds).' tagihan Iuran Siswa. Siap dialokasikan multi-bulan.',
+                evidence: array_merge($baseEvidence, [
+                    'match_tier' => 'TIER_2_BRIVA_MULTI_INVOICE_FIFO_MATCH',
+                    'fifo_exact_match' => true,
+                    'matched_invoice_count' => count($candidateIds),
+                    'total_matched_amount' => $txAmount->getAmount(),
+                    'recommended_allocation_plan' => $plan,
+                ]),
+                candidateIds: $candidateIds,
+                counterpartyId: $schoolCounterpartyId,
+                actor: $actor
+            );
+        }
+
+        if ($txAmount->isGreaterThan($running)) {
+            $excess = $txAmount->subtract($running)->getAmount();
+
+            return $this->persistNonMatchOutcome(
+                tx: $tx,
+                status: ReceivableMatchStatus::OVERPAYMENT_REQUIRES_REVIEW,
+                reasonCode: 'BRIVA_OVERPAYMENT_REQUIRES_REVIEW',
+                message: "Pembayaran BRIVA '{$brivaToken}' Rp {$txAmount->getAmount()} melebihi total ".count($candidateIds)." tagihan Iuran Siswa terbuka (Rp {$running->getAmount()}); kelebihan Rp {$excess} perlu dialokasikan & dicatat ke Titipan Kas 2200.",
+                evidence: array_merge($baseEvidence, [
+                    'match_tier' => 'TIER_2_BRIVA_OVERPAYMENT',
+                    'total_open_outstanding' => $running->getAmount(),
+                    'excess_amount' => $excess,
+                    'recommended_allocation_plan' => $plan,
+                ]),
+                candidateIds: $candidateIds,
+                counterpartyId: $schoolCounterpartyId,
+                actor: $actor
+            );
+        }
+
+        $shortfall = $running->subtract($txAmount)->getAmount();
+
+        return $this->persistNonMatchOutcome(
+            tx: $tx,
+            status: ReceivableMatchStatus::PARTIAL_REQUIRES_REVIEW,
+            reasonCode: 'BRIVA_MULTI_INVOICE_PARTIAL_REQUIRES_REVIEW',
+            message: "Pembayaran BRIVA '{$brivaToken}' Rp {$txAmount->getAmount()} menutup sebagian tagihan multi-bulan (kekurangan Rp {$shortfall} pada tagihan terakhir). Memerlukan review alokasi.",
+            evidence: array_merge($baseEvidence, [
+                'match_tier' => 'TIER_2_BRIVA_MULTI_INVOICE_PARTIAL',
+                'total_covered_outstanding' => $running->getAmount(),
+                'shortfall_amount' => $shortfall,
+                'recommended_allocation_plan' => $plan,
+            ]),
+            candidateIds: $candidateIds,
+            counterpartyId: $schoolCounterpartyId,
+            actor: $actor
         );
     }
 
