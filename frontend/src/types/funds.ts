@@ -71,12 +71,120 @@ export interface FundCommitmentRecord {
   counterparty?: CounterpartyRecord | null;
 }
 
+export type AllocationModelCode =
+  | 'per_unit_tariff'
+  | 'gross_revenue_percent'
+  | 'sub_allocation_internal'
+  | 'supplier_discount_cashback'
+  | 'commercial_margin';
+
+export type SettlementGateStatus =
+  | 'WAITING_SETTLEMENT'
+  | 'ELIGIBLE'
+  | 'ADVANCE_PAID'
+  | 'DISBURSED';
+
+export interface AllocationPolicyRuleRecord {
+  id: number;
+  organization_id: number;
+  allocation_policy_id: number;
+  layer_level: number;
+  grade_band: string;
+  recipient_code: string;
+  recipient_name: string;
+  is_supplier_advance_eligible: boolean;
+  rate_mode: 'FIXED_PER_UNIT' | 'PERCENTAGE' | string;
+  rate_value: string;
+  target_fund_id: number | null;
+  target_account_id: number;
+  sort_order: number;
+  target_fund?: Pick<FundRecord, 'id' | 'code' | 'name'> | null;
+  target_account?: Pick<AccountRecord, 'id' | 'code' | 'name'> | null;
+}
+
+export interface AllocationPolicyRecord {
+  id: number;
+  organization_id: number;
+  policy_code: string;
+  name: string;
+  academic_year: string;
+  effective_from: string;
+  effective_to: string | null;
+  source_type: string;
+  allocation_model: AllocationModelCode | string;
+  calculation_basis: string;
+  requires_full_settlement: boolean;
+  allow_supplier_advance: boolean;
+  status: 'draft' | 'pending_approval' | 'approved' | 'rejected' | 'archived' | string;
+  notes: string | null;
+  created_by: number;
+  approved_by: number | null;
+  approved_at: string | null;
+  rules?: AllocationPolicyRuleRecord[];
+  creator?: { id: number; name: string } | null;
+  approver?: { id: number; name: string } | null;
+}
+
+export interface AllocationEntitlementRecord {
+  id: number;
+  organization_id: number;
+  allocation_policy_id: number;
+  allocation_policy_rule_id: number;
+  receivable_id: number | null;
+  fund_allocation_id: number | null;
+  counterparty_id: number | null;
+  recipient_code: string;
+  grade_band: string;
+  units_count: number;
+  base_amount: string;
+  entitled_amount: string;
+  disbursed_amount: string;
+  is_supplier_advance_eligible: boolean;
+  settlement_gate_status: SettlementGateStatus | string;
+  idempotency_key: string | null;
+  policy?: Pick<
+    AllocationPolicyRecord,
+    'id' | 'policy_code' | 'name' | 'academic_year' | 'allocation_model' | 'requires_full_settlement' | 'allow_supplier_advance'
+  > | null;
+  receivable?: { id: number; receivable_number: string; status: string; outstanding_amount: string } | null;
+  fund_allocation?: {
+    id: number;
+    allocation_number: string;
+    fund_id: number;
+    status: string;
+    fund?: Pick<FundRecord, 'id' | 'code' | 'name'> | null;
+  } | null;
+  counterparty?: CounterpartyRecord | null;
+}
+
+export interface AllocationCalculationPreview {
+  policy_code: string;
+  academic_year: string;
+  allocation_model: string;
+  calculation_basis_amount: string;
+  total_allocated: string;
+  lines: Array<{
+    rule_id: number;
+    layer_level: number;
+    grade_band: string;
+    recipient_code: string;
+    recipient_name: string;
+    is_supplier_advance_eligible: boolean;
+    rate_mode: string;
+    rate_value: string;
+    target_fund_id: number | null;
+    target_account_id: number;
+    computed_amount: string;
+  }>;
+}
+
 export interface FundRealizationRecord {
   id: number;
   organization_id: number;
   fund_id: number;
   fund_allocation_id: number;
   fund_commitment_id: number | null;
+  allocation_entitlement_id?: number | null;
   realization_number: string;
   realization_date: string;
   amount: string;
@@ -87,6 +195,10 @@ export interface FundRealizationRecord {
   approved_by: number | null;
   fund?: Pick<FundRecord, 'id' | 'code' | 'name'> | null;
   allocation?: Pick<FundAllocationRecord, 'id' | 'allocation_number' | 'status'> | null;
+  entitlement?: Pick<
+    AllocationEntitlementRecord,
+    'id' | 'recipient_code' | 'settlement_gate_status' | 'entitled_amount' | 'disbursed_amount' | 'is_supplier_advance_eligible'
+  > | null;
   bank_account?: BankAccountRecord | null;
   counterparty?: CounterpartyRecord | null;
 }

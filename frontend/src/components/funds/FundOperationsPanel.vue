@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue';
+import { computed, onMounted, reactive, ref, watch } from 'vue';
 import { CheckCircle2, Plus, RefreshCw, RotateCcw, Send, ShieldAlert, Sparkles } from 'lucide-vue-next';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppCard from '@/components/ui/AppCard.vue';
@@ -8,13 +8,14 @@ import AppModal from '@/components/ui/AppModal.vue';
 import DataTable, { type TableColumn } from '@/components/ui/DataTable.vue';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import StatusPill from '@/components/ui/StatusPill.vue';
-import { useMoney } from '@/composables/useMoney';
+import { centsToDecimalString, parseMoneyToCents, useMoney } from '@/composables/useMoney';
 import { usePermission } from '@/composables/usePermission';
 import { extractApiError } from '@/services/api';
 import {
   createFundCommitment,
   createFundRealization,
   createFundReturn,
+  fetchAllocationEntitlements,
   fetchFundAllocations,
   fetchFundCommitments,
   fetchFundRealizations,
@@ -28,6 +29,7 @@ import { fetchBankAccounts } from '@/services/masterDataApi';
 import { useNotificationStore } from '@/stores/notificationStore';
 import type { BankAccountRecord } from '@/types/accounting';
 import type {
+  AllocationEntitlementRecord,
   FundAllocationRecord,
   FundCommitmentRecord,
   FundRealizationRecord,
@@ -35,8 +37,13 @@ import type {
 } from '@/types/funds';
 import { formatDateId } from '@/utils/date';
 
+const props = defineProps<{
+  preselectedEntitlementId?: number | null;
+}>();
+
 const emit = defineEmits<{
   changed: [];
+  'clear-preselected-entitlement': [];
 }>();
 
 const { formatRupiah } = useMoney();
@@ -53,6 +60,7 @@ const realizations = ref<FundRealizationRecord[]>([]);
 const returns = ref<FundReturnRecord[]>([]);
 const allocations = ref<FundAllocationRecord[]>([]);
 const bankAccounts = ref<BankAccountRecord[]>([]);
+const entitlements = ref<AllocationEntitlementRecord[]>([]);
 
 const modalOpen = ref(false);
 const submitting = ref(false);
@@ -67,6 +75,7 @@ const commForm = reactive({
 
 const realForm = reactive({
   fund_allocation_id: null as number | null,
+  allocation_entitlement_id: null as number | null,
   realization_date: new Date().toISOString().slice(0, 10),
   bank_account_id: null as number | null,
   amount: '0.00',
@@ -137,18 +146,20 @@ function statusTone(status: string): 'good' | 'warn' | 'bad' | 'neutral' {
 async function loadAll() {
   loading.value = true;
   try {
-    const [cList, rList, retList, allocList, bankList] = await Promise.all([
+    const [cList, rList, retList, allocList, bankList, entList] = await Promise.all([
       fetchFundCommitments(),
       fetchFundRealizations(),
       fetchFundReturns(),
       fetchFundAllocations(),
       bankAccounts.value.length > 0 ? Promise.resolve(bankAccounts.value) : fetchBankAccounts(),
+      fetchAllocationEntitlements().catch(() => [] as AllocationEntitlementRecord[]),
     ]);
     commitments.value = cList;
     realizations.value = rList;
     returns.value = retList;
     allocations.value = allocList;
     bankAccounts.value = bankList;
+    entitlements.value = entList;
     if (!commForm.fund_allocation_id && approvedAllocations.value.length > 0) {
       commForm.fund_allocation_id = approvedAllocations.value[0].id;
       realForm.fund_allocation_id = approvedAllocations.value[0].id;
@@ -157,12 +168,49 @@ async function loadAll() {
       realForm.bank_account_id = bankList[0].id;
       retForm.bank_account_id = bankList[0].id;
     }
+    if (props.preselectedEntitlementId) {
+      applyPreselectedEntitlement(props.preselectedEntitlementId);
+    }
   } catch (err) {
     notify.push(extractApiError(err).message, 'bad');
   } finally {
     loading.value = false;
   }
 }
+
+function applyPreselectedEntitlement(entId: number | null | undefined) {
+  if (!entId) return;
+  const ent = entitlements.value.find((e) => e.id === entId);
+  if (!ent) return;
+  mode.value = 'realizations';
+  realForm.allocation_entitlement_id = ent.id;
+  onSelectEntitlement(ent.id);
+  modalOpen.value = true;
+  emit('clear-preselected-entitlement');
+}
+
+function onSelectEntitlement(entId: number | null) {
+  if (!entId) return;
+  const ent = entitlements.value.find((e) => e.id === entId);
+  if (!ent) return;
+  if (ent.fund_allocation_id) {
+    realForm.fund_allocation_id = ent.fund_allocation_id;
+  }
+  const rem = parseMoneyToCents(ent.entitled_amount) - parseMoneyToCents(ent.disbursed_amount);
+  realForm.amount = centsToDecimalString(rem > 0n ? rem : 0n);
+  if (!realForm.description.trim()) {
+    realForm.description = `Pencairan hak ${ent.recipient_code} (${ent.policy?.policy_code ?? 'Alokasi'})`;
+  }
+}
+
+watch(
+  () => props.preselectedEntitlementId,
+  (entId) => {
+    if (entId && entitlements.value.length > 0) {
+      applyPreselectedEntitlement(entId);
+    }
+  }
+);
 
 async function handleMatchBank() {
   matching.value = true;
@@ -203,6 +251,7 @@ async function submitCreate() {
       }
       const res = await createFundRealization({
         fund_allocation_id: realForm.fund_allocation_id,
+        allocation_entitlement_id: realForm.allocation_entitlement_id,
         realization_date: realForm.realization_date,
         bank_account_id: realForm.bank_account_id,
         amount: realForm.amount,
@@ -482,6 +531,19 @@ onMounted(() => {
         </div>
 
         <template v-if="mode === 'realizations'">
+          <AppField v-slot="{ id }" label="Tautkan ke Hak Alokasi / Entitlement (Opsional)">
+            <select
+              :id="id"
+              v-model="realForm.allocation_entitlement_id"
+              class="maarif-input"
+              @change="onSelectEntitlement(realForm.allocation_entitlement_id)"
+            >
+              <option :value="null">Pencairan Umum (Tanpa Entitlement Policy)</option>
+              <option v-for="ent in entitlements" :key="ent.id" :value="ent.id">
+                {{ ent.recipient_code }} · {{ formatRupiah(ent.entitled_amount) }} [{{ ent.settlement_gate_status }}]
+              </option>
+            </select>
+          </AppField>
           <AppField v-slot="{ id }" label="Alokasi Sumber" required>
             <select :id="id" v-model="realForm.fund_allocation_id" class="maarif-input">
               <option v-for="al in approvedAllocations" :key="al.id" :value="al.id">

@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import FundAllocationsPanel from '@/components/funds/FundAllocationsPanel.vue';
 import FundMasterPanel from '@/components/funds/FundMasterPanel.vue';
 import FundOperationsPanel from '@/components/funds/FundOperationsPanel.vue';
+import AllocationPoliciesPanel from '@/components/funds/AllocationPoliciesPanel.vue';
 import SegmentedControl, { type SegmentOption } from '@/components/ui/SegmentedControl.vue';
 import { usePageMotion, useSplitHeading } from '@/composables/useMotionEffects';
 import { usePermission } from '@/composables/usePermission';
@@ -23,12 +24,19 @@ const availableTabs = computed<SegmentOption[]>(() => {
     tabs.push({ value: 'master', label: 'Master & Posisi Dana' });
     tabs.push({ value: 'allocations', label: 'Alokasi Dana' });
     tabs.push({ value: 'operations', label: 'Komitmen, Pencairan & LPJ' });
+    tabs.push({ value: 'policies', label: 'Kebijakan & Hak Alokasi' });
   }
   return tabs;
 });
 
 const activeTab = ref(availableTabs.value[0]?.value ?? 'master');
 const masterKey = ref(0);
+const selectedEntitlementId = ref<number | null>(null);
+
+function handleRealizeFromEntitlement(entitlementId: number) {
+  selectedEntitlementId.value = entitlementId;
+  activeTab.value = 'operations';
+}
 
 usePageMotion(sectionRef, [activeTab], {
   directionalTargetRef: tabPanelRef,
@@ -74,7 +82,17 @@ function handleChanged() {
     <div ref="tabPanelRef">
       <FundMasterPanel v-if="activeTab === 'master'" :key="masterKey" />
       <FundAllocationsPanel v-else-if="activeTab === 'allocations'" @changed="handleChanged" />
-      <FundOperationsPanel v-else-if="activeTab === 'operations'" @changed="handleChanged" />
+      <FundOperationsPanel
+        v-else-if="activeTab === 'operations'"
+        :preselected-entitlement-id="selectedEntitlementId"
+        @changed="handleChanged"
+        @clear-preselected-entitlement="selectedEntitlementId = null"
+      />
+      <AllocationPoliciesPanel
+        v-else-if="activeTab === 'policies'"
+        @changed="handleChanged"
+        @realize-entitlement="handleRealizeFromEntitlement"
+      />
     </div>
   </section>
 </template>

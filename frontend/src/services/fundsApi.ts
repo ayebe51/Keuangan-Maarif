@@ -1,6 +1,9 @@
 import { apiClient } from '@/services/api';
 import { API_ENDPOINTS } from '@/services/endpoints';
 import type {
+  AllocationCalculationPreview,
+  AllocationEntitlementRecord,
+  AllocationPolicyRecord,
   FundAllocationRecord,
   FundCommitmentRecord,
   FundGlReconciliationReport,
@@ -143,6 +146,8 @@ export async function fetchFundRealizations(params?: { status?: string }): Promi
 export async function createFundRealization(payload: {
   fund_allocation_id: number;
   fund_commitment_id?: number | null;
+  allocation_entitlement_id?: number | null;
+  gate_override_reason?: string | null;
   from_committed?: boolean;
   realization_date: string;
   bank_account_id: number;
@@ -208,4 +213,112 @@ export async function transitionFundReturn(
     body ?? {}
   );
   return data;
+}
+
+export async function fetchAllocationPolicies(params?: {
+  academic_year?: string;
+  source_type?: string;
+  status?: string;
+}): Promise<AllocationPolicyRecord[]> {
+  const { data } = await apiClient.get<{ data: AllocationPolicyRecord[] }>(API_ENDPOINTS.allocationPolicies.index, {
+    params,
+  });
+  return data.data ?? [];
+}
+
+export async function createAllocationPolicy(payload: {
+  policy_code: string;
+  name: string;
+  academic_year: string;
+  effective_from: string;
+  effective_to?: string | null;
+  source_type: string;
+  allocation_model: string;
+  calculation_basis?: string;
+  requires_full_settlement?: boolean;
+  allow_supplier_advance?: boolean;
+  notes?: string | null;
+  rules: Array<{
+    layer_level?: number;
+    grade_band?: string;
+    recipient_code: string;
+    recipient_name: string;
+    is_supplier_advance_eligible?: boolean;
+    rate_mode: string;
+    rate_value: string;
+    target_fund_id?: number | null;
+    target_account_id: number;
+  }>;
+}): Promise<{ message: string; data: AllocationPolicyRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: AllocationPolicyRecord }>(
+    API_ENDPOINTS.allocationPolicies.store,
+    payload
+  );
+  return data;
+}
+
+export async function transitionAllocationPolicy(
+  id: number,
+  action: 'submit' | 'approve' | 'reject',
+  body?: { reason?: string }
+): Promise<{ message: string; data: AllocationPolicyRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: AllocationPolicyRecord }>(
+    API_ENDPOINTS.allocationPolicies[action](id),
+    body ?? {}
+  );
+  return data;
+}
+
+export async function previewAllocationPolicyCalculation(
+  id: number,
+  input: {
+    units_count?: number;
+    grade_band?: string;
+    gross_revenue?: string;
+    cost_of_goods?: string;
+    direct_costs?: string;
+    pool_amount?: string;
+    layer_level?: number | null;
+  }
+): Promise<AllocationCalculationPreview> {
+  const { data } = await apiClient.post<{ data: AllocationCalculationPreview }>(
+    API_ENDPOINTS.allocationPolicies.preview(id),
+    input
+  );
+  return data.data;
+}
+
+export async function accrueAllocationEntitlements(
+  id: number,
+  payload: {
+    fund_allocation_id: number;
+    receivable_id?: number | null;
+    counterparty_id?: number | null;
+    batch_key: string;
+    units_count?: number;
+    grade_band?: string;
+    gross_revenue?: string;
+    cost_of_goods?: string;
+    direct_costs?: string;
+    pool_amount?: string;
+    layer_level?: number | null;
+  }
+): Promise<{ message: string; data: AllocationEntitlementRecord[] }> {
+  const { data } = await apiClient.post<{ message: string; data: AllocationEntitlementRecord[] }>(
+    API_ENDPOINTS.allocationPolicies.accrue(id),
+    payload
+  );
+  return data;
+}
+
+export async function fetchAllocationEntitlements(params?: {
+  settlement_gate_status?: string;
+  allocation_policy_id?: number;
+  fund_allocation_id?: number;
+}): Promise<AllocationEntitlementRecord[]> {
+  const { data } = await apiClient.get<{ data: AllocationEntitlementRecord[] }>(
+    API_ENDPOINTS.allocationEntitlements.index,
+    { params }
+  );
+  return data.data ?? [];
 }
