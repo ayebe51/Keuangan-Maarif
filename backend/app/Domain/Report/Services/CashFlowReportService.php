@@ -48,7 +48,7 @@ class CashFlowReportService
             $targetCashCoaIds = [$bankCoaId];
         }
 
-        // 1. Opening Cash Balance (strictly before dateFrom if specified)
+        // 1. Opening Cash Balance (entries strictly before dateFrom + opening_balance dated on dateFrom)
         $openingCash = '0.00';
         if ($dateFrom !== null && ! empty($targetCashCoaIds)) {
             $openQuery = DB::table('journal_lines')
@@ -56,8 +56,9 @@ class CashFlowReportService
                 ->where('journal_entries.organization_id', $orgId)
                 ->where('journal_lines.organization_id', $orgId)
                 ->whereIn('journal_entries.status', $this->queryHelper->postedStatuses())
-                ->where('journal_entries.entry_date', '<', $dateFrom)
                 ->whereIn('journal_lines.account_id', $targetCashCoaIds);
+
+            GlReportQueryHelper::scopeOpeningBoundary($openQuery, $dateFrom, strictlyBefore: true);
 
             if ($filter->bankAccountId !== null) {
                 $openQuery->where(function ($q) use ($filter) {
@@ -72,28 +73,32 @@ class CashFlowReportService
             }
         }
 
-        // 2. Load posted/reversed entries in [dateFrom, dateTo] touching target cash/bank accounts
-        $entryIds = empty($targetCashCoaIds)
-            ? []
-            : DB::table('journal_lines')
+        // 2. Load posted/reversed entries in [dateFrom, dateTo] excluding opening_balance on dateFrom
+        $entryIds = [];
+        if (! empty($targetCashCoaIds)) {
+            $activityQuery = DB::table('journal_lines')
                 ->join('journal_entries', 'journal_entries.id', '=', 'journal_lines.journal_entry_id')
                 ->where('journal_entries.organization_id', $orgId)
                 ->where('journal_lines.organization_id', $orgId)
                 ->whereIn('journal_entries.status', $this->queryHelper->postedStatuses())
-                ->where('journal_entries.entry_date', '<=', $dateTo)
-                ->when($dateFrom !== null, fn ($q) => $q->where('journal_entries.entry_date', '>=', $dateFrom))
-                ->whereIn('journal_lines.account_id', $targetCashCoaIds)
-                ->when($filter->bankAccountId !== null, function ($q) use ($filter) {
-                    $q->where(function ($sub) use ($filter) {
-                        $sub->whereNull('journal_lines.bank_account_id')
-                            ->orWhere('journal_lines.bank_account_id', $filter->bankAccountId);
-                    });
-                })
+                ->whereIn('journal_lines.account_id', $targetCashCoaIds);
+
+            GlReportQueryHelper::scopePeriodActivity($activityQuery, $dateFrom, $dateTo);
+
+            if ($filter->bankAccountId !== null) {
+                $activityQuery->where(function ($sub) use ($filter) {
+                    $sub->whereNull('journal_lines.bank_account_id')
+                        ->orWhere('journal_lines.bank_account_id', $filter->bankAccountId);
+                });
+            }
+
+            $entryIds = $activityQuery
                 ->distinct()
                 ->orderBy('journal_entries.id')
                 ->pluck('journal_entries.id')
                 ->map(fn ($id) => (int) $id)
                 ->all();
+        }
 
         $entries = empty($entryIds)
             ? collect()

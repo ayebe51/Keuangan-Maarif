@@ -58,12 +58,9 @@ class GeneralLedgerReportService
             ->join('journal_entries', 'journal_entries.id', '=', 'journal_lines.journal_entry_id')
             ->where('journal_entries.organization_id', $orgId)
             ->where('journal_lines.organization_id', $orgId)
-            ->whereIn('journal_entries.status', $this->queryHelper->postedStatuses())
-            ->where('journal_entries.entry_date', '<=', $dateTo);
+            ->whereIn('journal_entries.status', $this->queryHelper->postedStatuses());
 
-        if ($dateFrom !== null) {
-            $linesQuery->where('journal_entries.entry_date', '>=', $dateFrom);
-        }
+        GlReportQueryHelper::scopePeriodActivity($linesQuery, $dateFrom, $dateTo, $filter->entryType);
         if ($filter->accountId !== null) {
             $linesQuery->where('journal_lines.account_id', $filter->accountId);
         }

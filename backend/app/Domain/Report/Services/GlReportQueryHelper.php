@@ -128,12 +128,12 @@ class GlReportQueryHelper
             ->where('journal_lines.organization_id', $organizationId)
             ->whereIn('journal_entries.status', $this->postedStatuses());
 
-        if ($dateFrom !== null) {
-            $query->where('journal_entries.entry_date', '>=', $dateFrom);
-        }
-        if ($dateTo !== null) {
-            $query->where('journal_entries.entry_date', '<=', $dateTo);
-        }
+        self::scopePeriodActivity(
+            $query,
+            $dateFrom,
+            $dateTo,
+            isset($dimensionFilters['entry_type']) ? (string) $dimensionFilters['entry_type'] : null
+        );
         if ($accountId !== null) {
             $query->where('journal_lines.account_id', $accountId);
         }
@@ -175,8 +175,10 @@ class GlReportQueryHelper
             ->join('journal_entries', 'journal_entries.id', '=', 'journal_lines.journal_entry_id')
             ->where('journal_entries.organization_id', $organizationId)
             ->where('journal_lines.organization_id', $organizationId)
-            ->whereIn('journal_entries.status', $this->postedStatuses())
-            ->where('journal_entries.entry_date', $strictlyBefore ? '<' : '<=', $boundaryDate);
+            ->whereIn('journal_entries.status', $this->postedStatuses());
+
+        $explicitEntryType = isset($dimensionFilters['entry_type']) ? (string) $dimensionFilters['entry_type'] : null;
+        self::scopeOpeningBoundary($query, $boundaryDate, $strictlyBefore, $explicitEntryType);
 
         if ($accountId !== null) {
             $query->where('journal_lines.account_id', $accountId);
@@ -210,6 +212,64 @@ class GlReportQueryHelper
         return $normalBalance === Account::BALANCE_CREDIT
             ? bcsub($cr, $dr, 2)
             : bcsub($dr, $cr, 2);
+    }
+
+    /**
+     * Applies canonical opening balance boundary condition: when strictlyBefore a period start date,
+     * includes prior entries AND opening_balance journals dated exactly on $boundaryDate (unless
+     * an explicit non-opening entry_type filter is active).
+     */
+    public static function scopeOpeningBoundary(
+        Builder $query,
+        string $boundaryDate,
+        bool $strictlyBefore = false,
+        ?string $explicitEntryType = null
+    ): void {
+        if (! $strictlyBefore) {
+            $query->where('journal_entries.entry_date', '<=', $boundaryDate);
+
+            return;
+        }
+
+        if ($explicitEntryType !== null && $explicitEntryType !== '' && $explicitEntryType !== JournalEntry::TYPE_OPENING_BALANCE) {
+            $query->where('journal_entries.entry_date', '<', $boundaryDate);
+
+            return;
+        }
+
+        $query->where(function (Builder $q) use ($boundaryDate) {
+            $q->where('journal_entries.entry_date', '<', $boundaryDate)
+                ->orWhere(function (Builder $sub) use ($boundaryDate) {
+                    $sub->where('journal_entries.entry_date', '=', $boundaryDate)
+                        ->where('journal_entries.entry_type', JournalEntry::TYPE_OPENING_BALANCE);
+                });
+        });
+    }
+
+    /**
+     * Applies canonical period activity window [dateFrom, dateTo], excluding opening_balance journals
+     * dated on $dateFrom (already folded into opening balance) unless caller explicitly filters to opening_balance.
+     */
+    public static function scopePeriodActivity(
+        Builder $query,
+        ?string $dateFrom,
+        ?string $dateTo,
+        ?string $explicitEntryType = null
+    ): void {
+        if ($dateFrom !== null) {
+            $query->where('journal_entries.entry_date', '>=', $dateFrom);
+
+            if ($explicitEntryType !== JournalEntry::TYPE_OPENING_BALANCE) {
+                $query->where(function (Builder $q) use ($dateFrom) {
+                    $q->where('journal_entries.entry_date', '>', $dateFrom)
+                        ->orWhere('journal_entries.entry_type', '!=', JournalEntry::TYPE_OPENING_BALANCE);
+                });
+            }
+        }
+
+        if ($dateTo !== null) {
+            $query->where('journal_entries.entry_date', '<=', $dateTo);
+        }
     }
 
     /**

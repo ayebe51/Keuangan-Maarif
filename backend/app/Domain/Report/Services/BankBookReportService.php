@@ -57,22 +57,22 @@ class BankBookReportService
         foreach ($bankAccounts as $bank) {
             $coa = $this->accountResolver->resolveBankAccount($bank, $orgId);
 
-            // 1. GL Opening Balance strictly before dateFrom
+            // 1. GL Opening Balance (prior to dateFrom + opening_balance dated on dateFrom)
             $openingBalance = '0.00';
             if ($dateFrom !== null) {
-                $openLines = DB::table('journal_lines')
+                $openQuery = DB::table('journal_lines')
                     ->join('journal_entries', 'journal_entries.id', '=', 'journal_lines.journal_entry_id')
                     ->where('journal_entries.organization_id', $orgId)
                     ->where('journal_lines.organization_id', $orgId)
                     ->whereIn('journal_entries.status', $this->queryHelper->postedStatuses())
                     ->where('journal_lines.account_id', $coa->id)
-                    ->where('journal_entries.entry_date', '<', $dateFrom)
                     ->where(function ($q) use ($bank) {
                         $q->whereNull('journal_lines.bank_account_id')
                             ->orWhere('journal_lines.bank_account_id', $bank->id);
-                    })
-                    ->select('journal_lines.debit', 'journal_lines.credit')
-                    ->get();
+                    });
+
+                GlReportQueryHelper::scopeOpeningBoundary($openQuery, $dateFrom, strictlyBefore: true);
+                $openLines = $openQuery->select('journal_lines.debit', 'journal_lines.credit')->get();
 
                 foreach ($openLines as $ol) {
                     $delta = bcsub(Money::of($ol->debit)->getAmount(), Money::of($ol->credit)->getAmount(), 2);
@@ -81,18 +81,19 @@ class BankBookReportService
             }
 
             // 2. Chronological GL Movements within [dateFrom, dateTo]
-            $glLines = DB::table('journal_lines')
+            $glQuery = DB::table('journal_lines')
                 ->join('journal_entries', 'journal_entries.id', '=', 'journal_lines.journal_entry_id')
                 ->where('journal_entries.organization_id', $orgId)
                 ->where('journal_lines.organization_id', $orgId)
                 ->whereIn('journal_entries.status', $this->queryHelper->postedStatuses())
                 ->where('journal_lines.account_id', $coa->id)
-                ->where('journal_entries.entry_date', '<=', $dateTo)
-                ->when($dateFrom !== null, fn ($q) => $q->where('journal_entries.entry_date', '>=', $dateFrom))
                 ->where(function ($q) use ($bank) {
                     $q->whereNull('journal_lines.bank_account_id')
                         ->orWhere('journal_lines.bank_account_id', $bank->id);
-                })
+                });
+
+            GlReportQueryHelper::scopePeriodActivity($glQuery, $dateFrom, $dateTo);
+            $glLines = $glQuery
                 ->select(
                     'journal_lines.id',
                     'journal_lines.journal_entry_id',

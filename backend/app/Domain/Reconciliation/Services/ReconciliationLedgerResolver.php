@@ -14,6 +14,7 @@ use App\Domain\Reconciliation\Enums\MatchLevel;
 use App\Domain\Reconciliation\Enums\ReconciliationItemType;
 use App\Domain\Reconciliation\Enums\ReconciliationMatchStatus;
 use App\Domain\Reconciliation\Models\Reconciliation;
+use App\Domain\Report\Services\GlReportQueryHelper;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -125,14 +126,13 @@ class ReconciliationLedgerResolver
         }
 
         // 2. General Ledger Book Side (Asset Normal Balance = DEBIT)
-        $priorLines = DB::table('journal_lines')
+        $priorQuery = DB::table('journal_lines')
             ->join('journal_entries', 'journal_entries.id', '=', 'journal_lines.journal_entry_id')
             ->where('journal_entries.organization_id', $organizationId)
             ->where('journal_lines.account_id', $coa->id)
-            ->whereIn('journal_entries.status', [JournalEntry::STATUS_POSTED, JournalEntry::STATUS_REVERSED])
-            ->where('journal_entries.entry_date', '<', $periodStart)
-            ->select('journal_lines.debit', 'journal_lines.credit')
-            ->get();
+            ->whereIn('journal_entries.status', [JournalEntry::STATUS_POSTED, JournalEntry::STATUS_REVERSED]);
+        GlReportQueryHelper::scopeOpeningBoundary($priorQuery, $periodStart, strictlyBefore: true);
+        $priorLines = $priorQuery->select('journal_lines.debit', 'journal_lines.credit')->get();
 
         $ledgerOpening = '0.00';
         foreach ($priorLines as $line) {
@@ -140,14 +140,13 @@ class ReconciliationLedgerResolver
             $ledgerOpening = bcadd($ledgerOpening, $delta, 2);
         }
 
-        $periodLines = DB::table('journal_lines')
+        $periodQuery = DB::table('journal_lines')
             ->join('journal_entries', 'journal_entries.id', '=', 'journal_lines.journal_entry_id')
             ->where('journal_entries.organization_id', $organizationId)
             ->where('journal_lines.account_id', $coa->id)
-            ->whereIn('journal_entries.status', [JournalEntry::STATUS_POSTED, JournalEntry::STATUS_REVERSED])
-            ->whereBetween('journal_entries.entry_date', [$periodStart, $periodEnd])
-            ->select('journal_lines.debit', 'journal_lines.credit')
-            ->get();
+            ->whereIn('journal_entries.status', [JournalEntry::STATUS_POSTED, JournalEntry::STATUS_REVERSED]);
+        GlReportQueryHelper::scopePeriodActivity($periodQuery, $periodStart, $periodEnd);
+        $periodLines = $periodQuery->select('journal_lines.debit', 'journal_lines.credit')->get();
 
         $ledgerDebits = '0.00';
         $ledgerCredits = '0.00';
