@@ -4,6 +4,7 @@ namespace App\Domain\Accounting\Models;
 
 use App\Domain\Accounting\Exceptions\ImmutableJournalException;
 use App\Domain\Organization\Traits\BelongsToTenant;
+use App\Domain\Program\Models\Program;
 use Illuminate\Database\Eloquent\Casts\Attribute;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -26,6 +27,7 @@ class JournalLine extends Model
         'bank_account_id',
         'counterparty_id',
         'fund_id',
+        'program_id',
         'receivable_id',
     ];
 
@@ -77,5 +79,10 @@ class JournalLine extends Model
     public function account(): BelongsTo
     {
         return $this->belongsTo(Account::class, 'account_id');
+    }
+
+    public function program(): BelongsTo
+    {
+        return $this->belongsTo(Program::class, 'program_id');
     }
 }

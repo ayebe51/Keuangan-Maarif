@@ -10,7 +10,9 @@ use App\Domain\Accounting\Models\JournalEntrySource;
 use App\Domain\Bank\Models\BankTransaction;
 use App\Domain\Classification\Enums\ClassificationStatus;
 use App\Domain\Counterparty\Models\Counterparty;
+use App\Domain\Fund\Enums\FundMatchStatus;
 use App\Domain\Fund\Models\Fund;
+use App\Domain\Fund\Models\FundAllocation;
 use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Traits\BelongsToTenant;
 use App\Domain\Receivable\Enums\ReceivableMatchStatus;
@@ -42,6 +44,9 @@ class BusinessTransaction extends Model
         'target_account_id',
         'transaction_category_id',
         'fund_id',
+        'matched_fund_allocation_id',
+        'fund_match_status',
+        'fund_match_metadata',
         'paired_business_transaction_id',
         'matched_receivable_id',
         'receivable_match_status',
@@ -71,6 +76,7 @@ class BusinessTransaction extends Model
         'auto_post_eligible' => 'boolean',
         'rule_snapshot' => 'array',
         'receivable_match_evidence' => 'array',
+        'fund_match_metadata' => 'array',
         'posted_at' => 'datetime',
         'posting_error' => 'array',
     ];
@@ -133,6 +139,17 @@ class BusinessTransaction extends Model
     public function fund(): BelongsTo
     {
         return $this->belongsTo(Fund::class, 'fund_id');
+    }
+
+    public function matchedFundAllocation(): BelongsTo
+    {
+        return $this->belongsTo(FundAllocation::class, 'matched_fund_allocation_id');
+    }
+
+    public function isFundExactMatched(): bool
+    {
+        return $this->matched_fund_allocation_id !== null
+            && $this->fund_match_status === FundMatchStatus::EXACT_MATCH->value;
     }
 
     public function pairedTransaction(): BelongsTo
