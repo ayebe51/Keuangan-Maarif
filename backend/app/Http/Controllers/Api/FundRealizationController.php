@@ -26,7 +26,7 @@ class FundRealizationController extends Controller
 
         $tenantId = TenantContext::getTenantId();
         $query = FundRealization::where('organization_id', $tenantId)
-            ->with(['fund:id,code,name', 'allocation:id,allocation_number,status', 'commitment:id,commitment_number,status', 'bankAccount:id,bank_name,account_number,account_name', 'counterparty:id,code,name', 'postedJournalEntry:id,entry_number,entry_date,status']);
+            ->with(['fund:id,code,name', 'allocation:id,allocation_number,status', 'commitment:id,commitment_number,status', 'entitlement:id,recipient_code,settlement_gate_status,entitled_amount,disbursed_amount,is_supplier_advance_eligible', 'bankAccount:id,bank_name,account_number,account_name', 'counterparty:id,code,name', 'postedJournalEntry:id,entry_number,entry_date,status']);
 
         if ($request->filled('fund_id')) {
             $query->where('fund_id', (int) $request->query('fund_id'));
@@ -51,7 +51,7 @@ class FundRealizationController extends Controller
 
         $tenantId = TenantContext::getTenantId();
         $realization = FundRealization::where('organization_id', $tenantId)
-            ->with(['fund.account', 'allocation', 'commitment', 'bankAccount', 'counterparty', 'postedJournalEntry.lines', 'reversalJournalEntry.lines'])
+            ->with(['fund.account', 'allocation', 'commitment', 'entitlement', 'bankAccount', 'counterparty', 'postedJournalEntry.lines', 'reversalJournalEntry.lines'])
             ->findOrFail($id);
 
         return response()->json(['data' => $realization]);
@@ -68,6 +68,8 @@ class FundRealizationController extends Controller
         $validated = $request->validate([
             'fund_allocation_id' => ['required', 'integer'],
             'fund_commitment_id' => ['nullable', 'integer'],
+            'allocation_entitlement_id' => ['nullable', 'integer'],
+            'gate_override_reason' => ['nullable', 'string', 'min:15', 'max:300'],
             'from_committed' => ['nullable', 'boolean'],
             'realization_date' => ['required', 'date_format:Y-m-d'],
             'bank_account_id' => ['required', 'integer'],

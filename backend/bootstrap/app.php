@@ -15,6 +15,7 @@ use App\Domain\Accounting\Exceptions\UnpairedTransferException;
 use App\Domain\Bank\Exceptions\DuplicateImportException;
 use App\Domain\Bank\Exceptions\InvalidBankStatementFormatException;
 use App\Domain\Bank\Exceptions\UnsupportedBankFormatException;
+use App\Domain\Fund\Exceptions\AllocationFullSettlementRequiredException;
 use App\Domain\Fund\Exceptions\DirectFundControlAccountPostingException;
 use App\Domain\Fund\Exceptions\ExcessiveFundReturnException;
 use App\Domain\Fund\Exceptions\FundAccountImmutableException;
@@ -231,6 +232,16 @@ return Application::configure(basePath: dirname(__DIR__))
             return response()->json([
                 'message' => $e->getMessage(),
                 'error' => 'INVALID_FUND_WORKFLOW_STATE',
+            ], 422);
+        });
+
+        $exceptions->render(function (AllocationFullSettlementRequiredException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'ALLOCATION_FULL_SETTLEMENT_REQUIRED',
+                'recipient_code' => $e->recipientCode,
+                'invoice_number' => $e->invoiceNumber,
+                'outstanding_amount' => $e->outstandingAmount,
             ], 422);
         });
 

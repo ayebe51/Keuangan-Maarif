@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\AccountController;
+use App\Http\Controllers\Api\AllocationPolicyController;
 use App\Http\Controllers\Api\AuditLogController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BankAccountController;
@@ -173,6 +174,17 @@ Route::prefix('v1')->group(function () {
             Route::post('/fund-returns/{id}/cancel', [FundReturnController::class, 'cancel'])->name('fund-returns.cancel');
             Route::post('/fund-returns/{id}/reverse', [FundReturnController::class, 'reverse'])->name('fund-returns.reverse');
             Route::apiResource('fund-returns', FundReturnController::class)->only(['index', 'store', 'show']);
+
+            // Phase 20.6: Allocation Policy Engine & Entitlement Settlement Gate API
+            Route::get('/allocation-policies', [AllocationPolicyController::class, 'index'])->name('allocation-policies.index');
+            Route::post('/allocation-policies', [AllocationPolicyController::class, 'store'])->name('allocation-policies.store');
+            Route::get('/allocation-policies/{id}', [AllocationPolicyController::class, 'show'])->name('allocation-policies.show');
+            Route::post('/allocation-policies/{id}/submit', [AllocationPolicyController::class, 'submit'])->name('allocation-policies.submit');
+            Route::post('/allocation-policies/{id}/approve', [AllocationPolicyController::class, 'approve'])->name('allocation-policies.approve');
+            Route::post('/allocation-policies/{id}/reject', [AllocationPolicyController::class, 'reject'])->name('allocation-policies.reject');
+            Route::post('/allocation-policies/{id}/preview-calculation', [AllocationPolicyController::class, 'previewCalculation'])->name('allocation-policies.preview-calculation');
+            Route::post('/allocation-policies/{id}/accrue-entitlements', [AllocationPolicyController::class, 'accrueEntitlements'])->name('allocation-policies.accrue-entitlements');
+            Route::get('/allocation-entitlements', [AllocationPolicyController::class, 'entitlementsIndex'])->name('allocation-entitlements.index');
 
             // Phase 9: Fund Subledger-to-GL Reconciliation & Dimensional Fund Position (P9.7)
             Route::get('/reports/fund-gl-reconciliation', [FundReportController::class, 'glReconciliation'])->name('reports.fund-gl-reconciliation');
@@ -436,6 +448,7 @@ Route::prefix('v1')->group(function () {
             Route::get('/bank-transactions/{id}/splits', [BankTransactionController::class, 'splits'])->name('bank-transactions.splits.index');
             Route::post('/bank-transactions/{id}/splits', [BankTransactionController::class, 'createSplits'])->name('bank-transactions.splits.store');
             Route::post('/bank-transactions/{id}/splits/approve-post', [BankTransactionController::class, 'approveSplits'])->name('bank-transactions.splits.approve-post');
+            Route::delete('/bank-transactions/{id}/splits', [BankTransactionController::class, 'cancelSplits'])->name('bank-transactions.splits.cancel');
 
             // Phase 10: Bank Reconciliation & Statement-to-Ledger Control (P10.6)
             Route::get('/reconciliations', [ReconciliationController::class, 'index'])->name('reconciliations.index');
