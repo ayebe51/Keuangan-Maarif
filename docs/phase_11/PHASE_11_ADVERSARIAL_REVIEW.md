@@ -1,0 +1,35 @@
+# DOKUMEN TINJAUAN ADVERSARIAL & RISIKO ARSITEKTUR
+## PHASE 11 — OFFICIAL FINANCIAL REPORTING, DRILL-DOWN & EXPORT ENGINE
+### Sistem Keuangan Lembaga Pendidikan Ma’arif NU PCNU Cilacap
+
+**Version:** 1.0.0-PROPOSED  
+**Date:** 4 Desember 2026  
+**Document Code:** ADV-PHASE-11-REVIEW  
+**Methodology:** STRIDE + Financial Reporting Integrity & Export Security Audit  
+
+---
+
+## 1. MATRIKS 20 ANCAMAN & VEKTOR RISIKO (`RSK-P01` – `RSK-P20`)
+
+| ID Risiko | Ancaman Utama | Skenario Serangan / Bug | Mitigasi Berlapis |
+| :---: | :--- | :--- | :--- |
+| **`RSK-P01`** | **Kebocoran Cross-Tenant via Filter ID** | User Tenant A mengirim `?account_id=<milik Tenant B>` atau `?bank_account_id=<B>` pada query laporan/drill-down. | Validasi kepemilikan `organization_id` untuk setiap parameter ID (`account_id`, `bank_account_id`, `fund_id`, `counterparty_id`, `program_id`, `fiscal_period_id`) $\rightarrow$ `CrossTenantViolationException` HTTP 403. |
+| **`RSK-P02`** | **Bypass RBAC `report.export` oleh Role Operasional** | `ACCOUNTING_OPERATOR`, `RECONCILER`, atau `APPROVER` mencoba mengunduh PDF/Excel laporan keuangan penuh. | Guard eksplisit `report.export` pada endpoint ekspor; hanya `SUPER_ADMIN`, `ACCOUNTING_ADMIN`, `REPORT_VIEWER`, `AUDITOR` diizinkan (lainnya HTTP 403). |
+| **`RSK-P03`** | **Floating-Point Drift pada Total Neraca / Trial Balance** | Pembulatan `(float)` pada `JournalLine` atau penjumlahan PHP `+=` menyebabkan selisih Rp 0,01 pada nominal besar (`> Rp 90 T`). | Remediasi `JournalLine` & `BusinessTransaction` (`GAP-RPT01`), seluruh kalkulator memakai pure `BCMath`/`Money` + audit statis **0 `(float)`/`(double)`/`floatval`**. |
+| **`RSK-P04`** | **Kontaminasi Jurnal `DRAFT` pada Laporan Resmi** | Jurnal `draft` ikut dijumlahkan di Trial Balance / Neraca / Buku Besar sehingga angka laporan belum sah tampil ke eksekutif. | Filter keras `journal_entries.status IN ('posted', 'reversed')` di `GlReportQueryHelper` (terverifikasi otomatis oleh unit/feature test). |
+| **`RSK-P05`** | **Salah Hitung Reversal (Double-Count atau Hilang)** | Mengabaikan `reversed` tanpa mengecualikan jurnal pembalik atau sebaliknya sehingga saldo terdistorsi. | Menyertakan keduanya (`posted` + `reversed`) karena entri pembalik `posted` bernilai berlawanan sehingga efek bersihnya selalu 100% eksak. |
+| **`RSK-P06`** | **Ketimpangan Neraca (`Aset != Liabilitas + Ekuitas`)** | Laba/rugi periode berjalan (`4xxx - 5xxx`) lupa dimasukkan ke bagian Ekuitas Neraca sebelum closing tahunan. | `BalanceSheetReportService` menghitung `current_period_surplus_deficit` eksak dan memverifikasi `is_balanced === true` (`variance === '0.00'`). |
+| **`RSK-P07`** | **Double-Counting Transfer Antar Rekening di Arus Kas** | Transfer `1120 -> 1130` dihitung sebagai pendapatan masuk atau beban keluar operasional di Laporan Arus Kas. | `CashFlowReportService` mengidentifikasi entri internal kas-ke-kas dan mengisolasinya ke bagian `transfer_net = 0.00` agar `Opening + Net === Ending` tetap utuh. |
+| **`RSK-P08`** | **Ketidaksinkronan *Rincian Kas Riil* dengan GL `11xx`/`21xx`/`2200`** | Laporan Rincian Kas Riil memakai angka hardcode/cache sehingga `Kas Terikat + Titipan + Kas Bebas != Total Kas GL`. | Mengambil langsung total GL `11xx`, `FundPositionService` (`21xx`), dan GL `2200` dalam satu snapshot konsisten dengan asersi `is_tied_to_gl === true`. |
+| **`RSK-P09`** | **Kontaminasi `RINCIAN MAKMUR` (`R14/L3`)** | Muncul kolom/filter/referensi `RINCIAN MAKMUR` di salah satu dari 12 laporan atau template PDF/Excel. | Audit statis nol kemunculan string `RINCIAN MAKMUR` di seluruh `app/Domain/Report/`, Blade views, & pengujian. |
+| **`RSK-P10`** | **Excel Formula Injection (CSV/XLSX Injection)** | Deskripsi mutasi bank atau counterparty berisi `=CMD|' /C calc'!A0`, `+SUM(...)`, `-2+3`, `@SUM(...)` diekspor ke `.xlsx`. | `ExcelCellSanitizer` mendeteksi awalan `=`, `+`, `-`, `@`, `\t`, `\r` pada sel string dan memaksa tipe string aman / prefix pelindung `'` tanpa mengubah nilai numerik kolom uang. |
+| **`RSK-P11`** | **Drill-Down Lintas Tenant / Broken Traceability** | Pemanggilan `/reports/drill-down?target_type=journal_entry&target_id=99` mengembalikan entri milik tenant lain. | `ReportDrillDownService` memvalidasi `organization_id` pada setiap node (`JournalEntry`, `JournalLine`, `BusinessTransaction`, `BankTransaction`, `BankRawSource`). |
+| **`RSK-P12`** | **Inversi Tanda Saldo Normal Akun (`liability`/`equity`/`revenue`)** | Akun pasiva/pendapatan ditampilkan negatif saat bersaldo normal kredit pada Neraca/Buku Besar. | Konversi saldo normal deterministik berbasis `account.normal_balance` di seluruh `TrialBalance`, `GeneralLedger`, dan `BalanceSheet`. |
+| **`RSK-P13`** | **Ketidakkonsistenan Antar Laporan (`TB` vs `GL` vs `BS` vs `Subledger`)** | Saldo akun `1210` di Neraca berbeda dengan Piutang, atau `2110` berbeda dengan Alokasi Dana, atau `1120` berbeda dengan Buku Bank. | Cross-report tie-out suite di `GoldenGateReportTestSuiteTest` memverifikasi kesamaan eksak hingga 2 desimal antar ke-12 laporan. |
+| **`RSK-P14`** | **Missing Audit Trail saat Ekspor Dokumen Sensitif** | Ekspor PDF/Excel laporan keuangan dilakukan diam-diam tanpa jejak siapa mengunduh apa dan kapan. | `AuditService::log('REPORT_EXPORTED', ...)` wajib tercatat di `audit_logs` pada setiap unduhan PDF/XLSX sukses. |
+| **`RSK-P15`** | **Unauthenticated & Inactive User Access** | Token tidak valid atau user `is_active = false` mencoba memanggil endpoint laporan atau ekspor. | Middleware `auth:sanctum` + `tenant.require` + cek `$user->is_active` di seluruh controller laporan. |
+| **`RSK-P16`** | **Parameter Filter Injeksi / Invalid Date Range (`date_from > date_to`)** | Input filter tanggal terbalik atau format acak menyebabkan SQL error 500. | Validasi request + `ReportFilterDTO` menolak dengan HTTP 422 `INVALID_REPORT_FILTER`. |
+| **`RSK-P17`** | **Multi-Currency / Non-IDR Leakage atau Presisi Truncation** | Penulisan string angka ke Excel merusak desimal atau mengubah string menjadi integer/float salah. | Format sel uang `.xlsx` menggunakan `NumberFormat::FORMAT_NUMBER_COMMA_SEPARATED1` / string presisi aman tanpa kehilangan 2 desimal sen. |
+| **`RSK-P18`** | **SQL Injection pada Query Sorting / Grouping Laporan** | Parameter query seperti `account_type`, `entry_type`, `report_type` diteruskan mentah ke raw SQL. | Whitelist enum ketat (`ReportType`, `ExportFormat`, `in:...` validation) dan Eloquent/Query Builder parameterized bindings 100%. |
+| **`RSK-P19`** | **XSS / HTML Injection pada Rendering PDF (`Dompdf`)** | Deskripsi jurnal/counterparty mengandung `<script>` atau HTML berbahaya saat dirender menjadi PDF. | Blade escaping `{{ ... }}` wajib di seluruh view PDF + menonaktifkan `isRemoteEnabled` / eksekusi skrip eksternal di konfigurasi Dompdf. |
+| **`RSK-P20`** | **Memory Exhaustion / N+1 Query pada Laporan Besar** | Laporan Jurnal Umum / Buku Besar / Drill-Down melakukan query per baris (*N+1*) pada ribuan baris transaksi. | Eager loading / batched `whereIn` lookup di `GlReportQueryHelper` & `ReportDrillDownService`, pagination pada daftar mentah, dan indeks PG komposit `P11.1`. |
