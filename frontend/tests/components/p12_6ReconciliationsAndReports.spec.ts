@@ -278,4 +278,151 @@ describe('P12.6 Rekonsiliasi Bank & Portal 12 Laporan Keuangan', () => {
     const exportAfterRevoke = wrapper.findAll('button').find((b) => b.text().includes('Ekspor PDF'));
     expect(exportAfterRevoke).toBeUndefined();
   });
+
+  it('UAT Regression: ReconciliationsView renders bank_balance/book_balance and ForensicDrillDownDrawer formats Level 1-4 payload', async () => {
+    const auth = useAuthStore();
+    auth.user = {
+      id: 90,
+      name: 'Auditor UAT',
+      email: 'auditor@test.org',
+      organization: null,
+      roles: ['AUDITOR'],
+      permissions: ['reconciliation.view', 'report.view', 'report.export'],
+    };
+
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url) => {
+      if (url === API_ENDPOINTS.reconciliations.index) {
+        return {
+          data: {
+            data: [
+              {
+                id: 12,
+                bank_account_id: 3,
+                fiscal_period_id: 1,
+                reconciliation_date: '2026-07-31',
+                period_start: '2026-07-01',
+                period_end: '2026-07-31',
+                statement_opening_balance: '0.00',
+                bank_balance: '672378216.00',
+                book_balance: '672378216.00',
+                difference: '0.00',
+                status: 'completed',
+                created_by: 91,
+                bank_account: { account_name: 'Bank BRI Giro 304', account_number: '0106-01-000304-30-0' },
+              },
+            ],
+            current_page: 1,
+            last_page: 1,
+            total: 1,
+            per_page: 25,
+          },
+        };
+      }
+      if (url === API_ENDPOINTS.reconciliations.show(12)) {
+        return {
+          data: {
+            data: {
+              id: 12,
+              bank_account_id: 3,
+              fiscal_period_id: 1,
+              reconciliation_date: '2026-07-31',
+              period_start: '2026-07-01',
+              period_end: '2026-07-31',
+              statement_opening_balance: '0.00',
+              bank_balance: '672378216.00',
+              book_balance: '672378216.00',
+              difference: '0.00',
+              status: 'completed',
+              created_by: 91,
+              bank_account: { account_name: 'Bank BRI Giro 304', account_number: '0106-01-000304-30-0' },
+              items: [],
+            },
+          },
+        };
+      }
+      if (url === API_ENDPOINTS.reconciliations.unmatched(12)) {
+        return {
+          data: { data: { unmatched_bank_transactions: [], unmatched_journal_lines: [] } },
+        };
+      }
+      if (url === API_ENDPOINTS.reports.balanceSheet || url === API_ENDPOINTS.reports.trialBalance) {
+        return {
+          data: {
+            summary: { total_assets: '1882974383.00' },
+            rows: [
+              { account_id: 1130, account_code: '1130', account_name: 'Bank BRI Giro 304', ending_balance: '672378216.00' },
+            ],
+          },
+        };
+      }
+      if (url === API_ENDPOINTS.reports.drillDown) {
+        return {
+          data: {
+            target_type: 'account',
+            target_id: 1130,
+            account: {
+              id: 1130,
+              code: '1130',
+              name: 'Bank BRI Giro 304',
+              ending_balance: '672378216.00',
+              period_debit: '800000000.00',
+              period_credit: '127621784.00',
+            },
+            movements: [
+              {
+                journal_line_id: 1,
+                debit: '1500000.00',
+                credit: '0.00',
+                journal_entry: { id: 700, entry_number: 'JE-2026-00700', entry_date: '2026-07-15', description: 'Setoran Madrasah' },
+                evidence_chain: [
+                  {
+                    source_type: 'business_transaction',
+                    source_id: 55,
+                    bank_transaction: { id: 88, amount: '1500000.00' },
+                    raw_source: { source_file: '7._JULI_2026.xlsx', source_row: 19 },
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      return { data: { data: [] } };
+    });
+
+    const router = makeRouter();
+    await router.push('/reconciliations');
+    await router.isReady();
+    const [plugin, opts] = makeQueryPlugin();
+
+    const reconWrapper = mount(ReconciliationsView, {
+      global: { plugins: [router, [plugin, opts]] },
+    });
+    await flushPromises();
+    expect(reconWrapper.text()).toContain('Rp 672.378.216,00');
+
+    const openBtn = reconWrapper.findAll('button').find((b) => b.text().includes('Buka Workbench'));
+    await openBtn!.trigger('click');
+    await flushPromises();
+    expect(reconWrapper.text()).toContain('Saldo Rekening Koran Akhir');
+    expect(reconWrapper.text()).toContain('Rp 672.378.216,00');
+
+    const reportWrapper = mount(ReportsView, {
+      global: { plugins: [router, [plugin, opts]] },
+    });
+    await flushPromises();
+
+    const tbBtn = reportWrapper.findAll('button').find((b) => b.text().includes('Neraca Saldo (Trial Balance)'));
+    await tbBtn!.trigger('click');
+    await flushPromises();
+
+    const drillBtn = reportWrapper.findAll('button').find((b) => b.text().includes('Drill-Down'));
+    await drillBtn!.trigger('click');
+    await flushPromises();
+
+    expect(reportWrapper.text()).toContain('1130 — Bank BRI Giro 304');
+    expect(reportWrapper.text()).toContain('JE-2026-00700');
+    expect(reportWrapper.text()).toContain('7._JULI_2026.xlsx');
+    expect(reportWrapper.text()).not.toContain('Level 1: Target Laporan\n{}');
+  });
 });

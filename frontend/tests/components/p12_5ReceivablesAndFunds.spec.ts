@@ -413,4 +413,102 @@ describe('P12.5 Piutang Madrasah & Dana Alokasi', () => {
     await flushPromises();
     expect(postSpy).toHaveBeenCalledWith(API_ENDPOINTS.fundRealizations.matchBank, {});
   });
+
+  it('UAT Regression: FundMasterPanel & CreditAndAgingPanel read canonical backend keys (allocated/disbursed/reconciliation_status)', async () => {
+    const auth = useAuthStore();
+    auth.user = {
+      id: 41,
+      name: 'Fund Operator',
+      email: 'fop@test.org',
+      organization: null,
+      roles: ['ACCOUNTING_OPERATOR'],
+      permissions: ['fund.view', 'receivable.view', 'report.view'],
+    };
+
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url) => {
+      if (url === '/reports/fund-position') {
+        return {
+          data: {
+            by_fund: [
+              {
+                fund_id: 2,
+                fund_code: 'DANA-MODUL-26',
+                fund_name: 'Dana Modul Juli 2026',
+                allocated: '2160741932.00',
+                committed: '0.00',
+                disbursed: '221858450.00',
+                returned: '0.00',
+                available_balance: '1938883482.00',
+                gl_carrying_balance: '1938883482.00',
+              },
+            ],
+          },
+        };
+      }
+      if (url === '/reports/fund-gl-reconciliation') {
+        return {
+          data: {
+            reconciliation_status: 'BALANCED',
+            summary: { is_balanced: true, total_discrepancy: '0.00' },
+          },
+        };
+      }
+      if (url === '/reports/subledger-reconciliation') {
+        return {
+          data: {
+            data: {
+              reconciliation_status: 'BALANCED',
+              receivable_reconciliation: {
+                general_ledger_1210_balance: '516738078.00',
+                variance: '0.00',
+              },
+            },
+          },
+        };
+      }
+      if (url === API_ENDPOINTS.reports.receivableAging) {
+        return {
+          data: {
+            data: {
+              as_of_date: '2026-07-31',
+              summary: {
+                current: '0.00',
+                days_1_30: '0.00',
+                days_31_60: '0.00',
+                days_61_90: '0.00',
+                days_over_90: '516738078.00',
+                total_outstanding: '516738078.00',
+                invoice_count: 51,
+              },
+              by_counterparty: [],
+            },
+          },
+        };
+      }
+      return { data: { data: [] } };
+    });
+
+    const router = makeRouter();
+    await router.push('/funds');
+    await router.isReady();
+    const [plugin, opts] = makeQueryPlugin();
+
+    const fundWrapper = mount(FundMasterPanel, {
+      global: { plugins: [router, [plugin, opts]] },
+    });
+    await flushPromises();
+
+    expect(fundWrapper.text()).toContain('Tie-Out 100% Seimbang (21xx)');
+    expect(fundWrapper.text()).toContain('Rp 2.160.741.932,00');
+    expect(fundWrapper.text()).toContain('Rp 221.858.450,00');
+    expect(fundWrapper.text()).toContain('Rp 1.938.883.482,00');
+
+    const arWrapper = mount(CreditAndAgingPanel, {
+      global: { plugins: [router, [plugin, opts]] },
+    });
+    await flushPromises();
+
+    expect(arWrapper.text()).toContain('Tie-Out 100% Seimbang (1210)');
+    expect(arWrapper.text()).toContain('Rp 516.738.078,00');
+  });
 });

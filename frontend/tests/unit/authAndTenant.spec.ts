@@ -1,7 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
 import { apiClient, ORG_STORAGE_KEY, TOKEN_STORAGE_KEY } from '@/services/api';
+import { API_ENDPOINTS } from '@/services/endpoints';
 import { useAuthStore } from '@/stores/authStore';
+import { useTenantStore } from '@/stores/tenantStore';
 
 describe('authStore & Axios interceptors', () => {
   beforeEach(() => {
@@ -56,5 +58,45 @@ describe('authStore & Axios interceptors', () => {
     expect(auth.isAuthenticated).toBe(false);
     expect(localStorage.getItem(TOKEN_STORAGE_KEY)).toBeNull();
     expect(localStorage.getItem(ORG_STORAGE_KEY)).toBeNull();
+  });
+
+  it('auto-selects first active organization and loads fiscal periods for global SUPER_ADMIN with organization = null', async () => {
+    const auth = useAuthStore();
+    auth.user = {
+      id: 1,
+      name: 'Super Administrator',
+      email: 'superadmin@maarif.org',
+      organization: null,
+      roles: ['SUPER_ADMIN'],
+      permissions: ['organization.view', 'period.view', 'report.view'],
+    };
+
+    const getSpy = vi.spyOn(apiClient, 'get').mockImplementation(async (url) => {
+      if (url === API_ENDPOINTS.organizations) {
+        return {
+          data: {
+            data: [{ id: 1, code: 'LP-MAARIF-CLP', name: 'LP Ma\'arif NU PCNU Cilacap', is_active: true }],
+          },
+        };
+      }
+      if (url === API_ENDPOINTS.fiscalPeriods.index) {
+        return {
+          data: {
+            data: [{ id: 7, code: '2026-07', name: 'Juli 2026', status: 'open', is_current: true }],
+          },
+        };
+      }
+      return { data: { data: [] } };
+    });
+
+    const tenant = useTenantStore();
+    await tenant.bootstrapForUser(auth.user);
+
+    expect(tenant.activeOrganizationId).toBe(1);
+    expect(tenant.activeOrganization?.name).toBe('LP Ma\'arif NU PCNU Cilacap');
+    expect(localStorage.getItem(ORG_STORAGE_KEY)).toBe('1');
+    expect(tenant.activePeriod?.code).toBe('2026-07');
+
+    getSpy.mockRestore();
   });
 });
