@@ -108,7 +108,7 @@ describe('P12 Settings Page & Embrix Theme Engine', () => {
       name: 'Maret 2026',
       start_date: '2026-03-01',
       end_date: '2026-03-31',
-      status: 'OPEN',
+      status: 'open',
     };
 
     const wrapper = mount(SettingsView, {

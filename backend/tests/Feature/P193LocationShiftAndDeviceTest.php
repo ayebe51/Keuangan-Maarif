@@ -20,6 +20,7 @@ use App\Domain\Payroll\Support\GeofenceCalculator;
 use App\Models\User;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use InvalidArgumentException;
 use Tests\TestCase;
@@ -233,5 +234,63 @@ class P193LocationShiftAndDeviceTest extends TestCase
         // Revocation invalidates token immediately
         $deviceService->revoke($activeDevice, $this->checker, 'HP diganti');
         $this->assertNull($deviceService->authenticateByToken($plainToken, $this->org->id));
+    }
+
+    public function test_location_deactivate_endpoint_enforces_trimmed_reason_min_10_and_logs_audit(): void
+    {
+        $locService = app(AttendanceLocationService::class);
+
+        $loc = $locService->saveLocationDraft($this->org->id, [
+            'code' => 'LOC-DEACT',
+            'name' => 'Kantor Cabang Lama',
+            'latitude' => '-7.7279890',
+            'longitude' => '109.0059130',
+            'radius_meters' => 100,
+            'max_gps_accuracy_meters' => 150,
+            'submit' => true,
+        ], $this->maker);
+        $loc = $locService->approve($loc, $this->checker);
+
+        $headers = ['X-Organization-Id' => (string) $this->org->id];
+
+        // Missing reason -> 422
+        $this->actingAs($this->maker, 'sanctum')
+            ->withHeaders($headers)
+            ->postJson("/api/v1/payroll/locations/{$loc->id}/deactivate", [])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['reason']);
+
+        // Whitespace-only or < 10 trimmed chars -> 422
+        $this->actingAs($this->maker, 'sanctum')
+            ->withHeaders($headers)
+            ->postJson("/api/v1/payroll/locations/{$loc->id}/deactivate", ['reason' => '          '])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['reason']);
+
+        $this->actingAs($this->maker, 'sanctum')
+            ->withHeaders($headers)
+            ->postJson("/api/v1/payroll/locations/{$loc->id}/deactivate", ['reason' => '  123456789  '])
+            ->assertStatus(422)
+            ->assertJsonValidationErrors(['reason']);
+
+        $this->assertSame(AttendanceLocationStatus::ACTIVE, $loc->fresh()->status);
+
+        // Exact 10 trimmed chars -> 200 & audit log captures reason
+        $this->actingAs($this->maker, 'sanctum')
+            ->withHeaders($headers)
+            ->postJson("/api/v1/payroll/locations/{$loc->id}/deactivate", [
+                'reason' => '  Pindah gedung kantor baru  ',
+            ])
+            ->assertStatus(200)
+            ->assertJsonPath('data.status', AttendanceLocationStatus::INACTIVE->value);
+
+        $audit = DB::table('audit_logs')
+            ->where('action', 'payroll.location.deactivated')
+            ->where('model_id', $loc->id)
+            ->latest('id')
+            ->first();
+
+        $this->assertNotNull($audit);
+        $this->assertStringContainsString('Pindah gedung kantor baru', (string) $audit->notes);
     }
 }
