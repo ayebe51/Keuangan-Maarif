@@ -31,6 +31,8 @@ class StaffProfile extends Model
         'join_date',
         'end_date',
         'work_days_per_week',
+        'default_shift_id',
+        'assigned_location_id',
         'bank_name',
         'bank_account_number',
         'bank_account_holder',
@@ -49,6 +51,8 @@ class StaffProfile extends Model
         'join_date' => 'date:Y-m-d',
         'end_date' => 'date:Y-m-d',
         'work_days_per_week' => 'integer',
+        'default_shift_id' => 'integer',
+        'assigned_location_id' => 'integer',
         'is_active' => 'boolean',
         'created_by' => 'integer',
         'updated_by' => 'integer',
@@ -82,5 +86,30 @@ class StaffProfile extends Model
     public function payrollRunItems(): HasMany
     {
         return $this->hasMany(PayrollRunItem::class, 'staff_profile_id');
+    }
+
+    public function defaultShift(): BelongsTo
+    {
+        return $this->belongsTo(AttendanceShift::class, 'default_shift_id');
+    }
+
+    public function assignedLocation(): BelongsTo
+    {
+        return $this->belongsTo(AttendanceLocation::class, 'assigned_location_id');
+    }
+
+    public function badges(): HasMany
+    {
+        return $this->hasMany(StaffBadge::class, 'staff_profile_id');
+    }
+
+    public function devices(): HasMany
+    {
+        return $this->hasMany(AttendanceDevice::class, 'bound_staff_profile_id');
+    }
+
+    public function scanEvents(): HasMany
+    {
+        return $this->hasMany(AttendanceScanEvent::class, 'staff_profile_id');
     }
 }

@@ -18,6 +18,7 @@ class DatabaseSeeder extends Seeder
             MasterDataSeeder::class,
             BillingTypeSeeder::class,
             HonorComponentSeeder::class,
+            AttendanceShiftSeeder::class,
         ]);
     }
 }

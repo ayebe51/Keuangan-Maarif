@@ -29,6 +29,9 @@ class Role extends SpatieRole
 
     public const STAFF_KEUANGAN = 'STAFF_KEUANGAN';
 
+    // Minimal field/office staff role for PWA QR attendance & personal payslips (Phase 19)
+    public const STAFF_ABSENSI = 'STAFF_ABSENSI';
+
     /**
      * @var list<string>
      */

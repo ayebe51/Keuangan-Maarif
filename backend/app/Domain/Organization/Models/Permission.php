@@ -60,13 +60,15 @@ class Permission extends SpatiePermission
         'tuition.generate_batch',
         'tuition.approve',
 
-        // Attendance & Staff Honorarium (Phase 18)
+        // Attendance & Staff Honorarium (Phase 18) & PWA QR MFA (Phase 19)
         'payroll.view',
         'payroll.manage_master',
         'payroll.manage_attendance',
         'payroll.generate_run',
         'payroll.approve',
         'payroll.export',
+        'payroll.pwa_scan',
+        'payroll.manage_devices',
 
         // Fund
         'fund.view',

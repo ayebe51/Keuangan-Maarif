@@ -49,7 +49,7 @@ class RbacSeeder extends Seeder
             'journal.view', 'journal.create', 'journal.review', 'journal.approve', 'journal.post', 'journal.reverse',
             'receivable.view', 'receivable.create', 'receivable.allocate',
             'tuition.view', 'tuition.manage_master', 'tuition.manage_enrollment', 'tuition.generate_batch', 'tuition.approve',
-            'payroll.view', 'payroll.manage_master', 'payroll.manage_attendance', 'payroll.generate_run', 'payroll.approve', 'payroll.export',
+            'payroll.view', 'payroll.manage_master', 'payroll.manage_attendance', 'payroll.generate_run', 'payroll.approve', 'payroll.export', 'payroll.pwa_scan', 'payroll.manage_devices',
             'fund.view', 'fund.manage', 'fund.allocate', 'fund.realize', 'fund.return', 'fund.approve', 'fund.reverse',
             'reconciliation.view', 'reconciliation.execute', 'reconciliation.approve_exception',
             'report.view', 'report.export',
@@ -71,7 +71,7 @@ class RbacSeeder extends Seeder
             'journal.view', 'journal.create', 'journal.review',
             'receivable.view', 'receivable.create', 'receivable.allocate',
             'tuition.view', 'tuition.manage_master', 'tuition.manage_enrollment', 'tuition.generate_batch',
-            'payroll.view', 'payroll.manage_master', 'payroll.manage_attendance', 'payroll.generate_run', 'payroll.export',
+            'payroll.view', 'payroll.manage_master', 'payroll.manage_attendance', 'payroll.generate_run', 'payroll.export', 'payroll.pwa_scan', 'payroll.manage_devices',
             'fund.view', 'fund.allocate', 'fund.realize', 'fund.return',
             'reconciliation.view',
             'report.view',
@@ -181,7 +181,7 @@ class RbacSeeder extends Seeder
             'journal.view', 'journal.create', 'journal.review', 'journal.approve', 'journal.post', 'journal.reverse',
             'receivable.view', 'receivable.create', 'receivable.allocate',
             'tuition.view', 'tuition.manage_master', 'tuition.manage_enrollment', 'tuition.generate_batch', 'tuition.approve',
-            'payroll.view', 'payroll.manage_master', 'payroll.manage_attendance', 'payroll.generate_run', 'payroll.approve', 'payroll.export',
+            'payroll.view', 'payroll.manage_master', 'payroll.manage_attendance', 'payroll.generate_run', 'payroll.approve', 'payroll.export', 'payroll.pwa_scan', 'payroll.manage_devices',
             'fund.view', 'fund.manage', 'fund.allocate', 'fund.realize', 'fund.return', 'fund.approve', 'fund.reverse',
             'reconciliation.view', 'reconciliation.execute', 'reconciliation.approve_exception',
             'report.view', 'report.export',
@@ -203,10 +203,20 @@ class RbacSeeder extends Seeder
             'journal.view', 'journal.create', 'journal.review',
             'receivable.view', 'receivable.create', 'receivable.allocate',
             'tuition.view', 'tuition.manage_master', 'tuition.manage_enrollment', 'tuition.generate_batch',
-            'payroll.view', 'payroll.manage_master', 'payroll.manage_attendance', 'payroll.generate_run', 'payroll.export',
+            'payroll.view', 'payroll.manage_master', 'payroll.manage_attendance', 'payroll.generate_run', 'payroll.export', 'payroll.pwa_scan', 'payroll.manage_devices',
             'fund.view', 'fund.manage', 'fund.allocate', 'fund.realize', 'fund.return',
             'reconciliation.view', 'reconciliation.execute',
             'report.view', 'report.export',
+        ]);
+
+        // STAFF_ABSENSI (Minimal PWA QR Attendance role: strictly isolated from financial/journal/master modules)
+        $staffAbsensi = Role::firstOrCreate([
+            'name' => Role::STAFF_ABSENSI,
+            'guard_name' => 'sanctum',
+            'organization_id' => null,
+        ]);
+        $staffAbsensi->syncPermissions([
+            'payroll.pwa_scan',
         ]);
     }
 }
