@@ -253,4 +253,286 @@ class P85PartialOverpaymentCreditAgingApiTest extends TestCase
         $receiptHistoryRes->assertStatus(200);
         $receiptHistoryRes->assertJsonCount(1, 'data.allocations');
     }
+
+    public function test_overpayment_and_credit_balance_application_via_api(): void
+    {
+        $invMar = $this->createIssuedInvoice('5000000.00', '2026-03-01', '2026-03-20');
+        $invApr = $this->createIssuedInvoice('2000000.00', '2026-04-01', '2026-04-20');
+        $receipt = $this->createReceipt('6500000.00', '2026-03-10');
+
+        Sanctum::actingAs($this->checker);
+
+        // Overpayment allocation via API
+        $overRes = $this->postJson('/api/v1/receivable-allocations/overpayment', [
+            'payment_receipt_id' => $receipt->id,
+            'invoice_id' => $invMar->id,
+            'allocation_date' => '2026-03-10',
+        ], ['Idempotency-Key' => 'api-overpay-1']);
+        $overRes->assertStatus(201);
+        $overRes->assertJsonPath('data.amount', '5000000.00');
+        $overRes->assertJsonPath('data.overpayment_amount', '1500000.00');
+        $overRes->assertJsonPath('data.receivable.outstanding_amount', '0.00');
+
+        $creditId = $overRes->json('data.generated_overpayment_credit.id');
+        $this->assertNotNull($creditId);
+
+        // List & show credit balance
+        $this->getJson('/api/v1/credit-balances')->assertStatus(200)->assertJsonCount(1, 'data');
+        $this->getJson("/api/v1/credit-balances/{$creditId}")
+            ->assertStatus(200)
+            ->assertJsonPath('data.available_amount', '1500000.00')
+            ->assertJsonPath('reconstructed_available_balance', '1500000.00');
+
+        // Counterparty credit summary
+        $this->getJson("/api/v1/counterparties/{$this->school->id}/credit-balances")
+            ->assertStatus(200)
+            ->assertJsonPath('data.overpayment_credit_amount', '1500000.00')
+            ->assertJsonPath('data.available_credit_balance', '1500000.00');
+
+        // Creator (checker) CANNOT self-approve or self-apply credit balance -> 403
+        $this->postJson("/api/v1/credit-balances/{$creditId}/approve")->assertStatus(403);
+        $this->postJson('/api/v1/credit-balances/apply', [
+            'credit_balance_id' => $creditId,
+            'invoice_id' => $invApr->id,
+            'amount' => '1500000.00',
+            'application_date' => '2026-04-05',
+        ])->assertStatus(403);
+
+        // Distinct approver2 CANNOT apply credit balance BEFORE explicit approval -> 422 (M-05 / Governance 2A)
+        Sanctum::actingAs($this->approver2);
+        $this->postJson('/api/v1/credit-balances/apply', [
+            'credit_balance_id' => $creditId,
+            'invoice_id' => $invApr->id,
+            'amount' => '1500000.00',
+            'application_date' => '2026-04-05',
+        ])->assertStatus(422);
+
+        // Authorized distinct approver2 explicitly approves credit balance -> 200 (approved_by != created_by)
+        $this->postJson("/api/v1/credit-balances/{$creditId}/approve")
+            ->assertStatus(200)
+            ->assertJsonPath('data.approved_by', $this->approver2->id);
+
+        // Authorized credit application by approver2 via canonical /unapplied-cash/allocate-to-receivable
+        $applyRes = $this->postJson('/api/v1/unapplied-cash/allocate-to-receivable', [
+            'credit_balance_id' => $creditId,
+            'receivable_id' => $invApr->id,
+            'allocation_amount' => '1500000.00',
+            'allocation_date' => '2026-04-05',
+            'notes' => 'Pemotongan kredit Maret ke tagihan April',
+        ], ['Idempotency-Key' => 'api-credit-apply-1']);
+        $applyRes->assertStatus(200);
+        $applyRes->assertJsonPath('data.amount', '1500000.00');
+        $applyRes->assertJsonPath('data.credit_balance.status', CreditBalanceStatus::FULLY_APPLIED->value);
+        $applyRes->assertJsonPath('data.receivable.outstanding_amount', '500000.00');
+
+        // Verify GL Account 1210 (500k) and Account 2200 (0.00) directly from posted journal_lines
+        $acc1210 = Account::where('organization_id', $this->orgA->id)->where('code', '1210')->firstOrFail();
+        $acc2200 = Account::where('organization_id', $this->orgA->id)->where('code', '2200')->firstOrFail();
+
+        $arNet = DB::table('journal_lines')
+            ->join('journal_entries', 'journal_entries.id', '=', 'journal_lines.journal_entry_id')
+            ->where('journal_lines.organization_id', $this->orgA->id)
+            ->where('journal_lines.account_id', $acc1210->id)
+            ->where('journal_entries.status', JournalEntry::STATUS_POSTED)
+            ->get()
+            ->reduce(fn (string $carry, $l) => bcadd($carry, bcsub((string) $l->debit, (string) $l->credit, 2), 2), '0.00');
+
+        $u2200Net = DB::table('journal_lines')
+            ->join('journal_entries', 'journal_entries.id', '=', 'journal_lines.journal_entry_id')
+            ->where('journal_lines.organization_id', $this->orgA->id)
+            ->where('journal_lines.account_id', $acc2200->id)
+            ->where('journal_entries.status', JournalEntry::STATUS_POSTED)
+            ->get()
+            ->reduce(fn (string $carry, $l) => bcadd($carry, bcsub((string) $l->credit, (string) $l->debit, 2), 2), '0.00');
+
+        $this->assertEquals('500000.00', $arNet);
+        $this->assertEquals('0.00', $u2200Net);
+    }
+
+    public function test_unapplied_payment_resolution_without_second_bank_debit_via_api(): void
+    {
+        $invoice = $this->createIssuedInvoice('3000000.00', '2026-03-01', '2026-03-20');
+        $acc1120 = Account::where('organization_id', $this->orgA->id)->where('code', '1120')->firstOrFail();
+        $acc2200 = Account::where('organization_id', $this->orgA->id)->where('code', '2200')->firstOrFail();
+
+        // Post actual Phase 7 Unapplied Cash Journal: Dr 1120 3.5M / Cr 2200 3.5M
+        $postingService = app(JournalPostingService::class);
+        $uDraft = $postingService->createDraft([
+            'organization_id' => $this->orgA->id,
+            'entry_date' => '2026-03-09',
+            'entry_type' => JournalEntry::TYPE_RECEIPT,
+            'description' => 'Phase 7 Unapplied Cash 3.5M',
+            'lines' => [
+                ['account_id' => $acc1120->id, 'debit' => '3500000.00', 'credit' => '0.00'],
+                ['account_id' => $acc2200->id, 'debit' => '0.00', 'credit' => '3500000.00'],
+            ],
+        ], $this->maker);
+        $uPosted = $postingService->post($uDraft, $this->checker);
+
+        $bt = BusinessTransaction::create([
+            'organization_id' => $this->orgA->id,
+            'fiscal_period_id' => $this->fiscalPeriodMar->id,
+            'transaction_number' => 'BT-UNAPP-API-1',
+            'transaction_date' => '2026-03-09',
+            'transaction_type' => 'UNAPPLIED_CASH',
+            'direction' => 'IN',
+            'amount' => '3500000.00',
+            'description' => 'Unapplied cash receipt already posted to 2200',
+            'target_account_id' => $acc2200->id,
+            'posted_journal_entry_id' => $uPosted->id,
+            'status' => 'posted',
+        ]);
+
+        JournalEntrySource::create([
+            'organization_id' => $this->orgA->id,
+            'journal_entry_id' => $uPosted->id,
+            'source_type' => JournalEntrySource::TYPE_BUSINESS_TRANSACTION,
+            'source_id' => $bt->id,
+            'business_transaction_id' => $bt->id,
+            'leg_role' => JournalEntrySource::ROLE_PRIMARY,
+        ]);
+
+        $receipt = PaymentReceipt::create([
+            'organization_id' => $this->orgA->id,
+            'receipt_number' => 'REC/LPM/1/2026/03/9001',
+            'business_transaction_id' => $bt->id,
+            'bank_account_id' => $this->bankAccount->id,
+            'receipt_date' => '2026-03-09',
+            'amount' => '3500000.00',
+            'allocated_amount' => '0.00',
+            'overpayment_amount' => '0.00',
+            'unallocated_amount' => '3500000.00',
+            'status' => PaymentReceiptStatus::REQUIRES_REVIEW,
+            'review_reason' => 'UNKNOWN_PAYER',
+            'created_by' => $this->maker->id,
+        ]);
+
+        Sanctum::actingAs($this->checker);
+
+        $this->getJson('/api/v1/payment-receipts/unapplied-summary')
+            ->assertStatus(200)
+            ->assertJsonPath('data.posted_in_gl_2200_total', '3500000.00');
+
+        $res = $this->postJson("/api/v1/payment-receipts/{$receipt->id}/resolve-unapplied", [
+            'counterparty_id' => $this->school->id,
+            'invoice_id' => $invoice->id,
+            'resolution_date' => '2026-03-12',
+            'allow_overpayment' => true,
+            'notes' => 'Diverifikasi dari bukti transfer',
+        ]);
+
+        $res->assertStatus(200);
+        $res->assertJsonPath('data.allocation.amount', '3000000.00');
+        $res->assertJsonPath('data.allocation.overpayment_amount', '500000.00');
+        $res->assertJsonPath('data.credit_balance.available_amount', '500000.00');
+    }
+
+    public function test_deferred_p87_routes_are_not_exposed_and_credit_endpoints_enforce_tenant_isolation(): void
+    {
+        $invoice = $this->createIssuedInvoice('4000000.00', '2026-03-01', '2026-03-15');
+        $r1 = $this->createReceipt('4500000.00', '2026-03-18');
+
+        Sanctum::actingAs($this->checker);
+        $this->postJson('/api/v1/receivable-allocations/overpayment', [
+            'payment_receipt_id' => $r1->id,
+            'invoice_id' => $invoice->id,
+            'allocation_date' => '2026-03-18',
+        ])->assertStatus(201);
+
+        // Verify all 4 deferred P8.7 endpoints (AR Aging & Subledger Reconciliation) return 404 in P8.5
+        $this->getJson('/api/v1/reports/receivable-aging?as_of_date=2026-03-31')->assertStatus(404);
+        $this->getJson('/api/v1/reports/receivable-aging/detail?as_of_date=2026-03-31')->assertStatus(404);
+        $this->getJson("/api/v1/counterparties/{$this->school->id}/receivable-balance")->assertStatus(404);
+        $this->getJson('/api/v1/reports/subledger-reconciliation')->assertStatus(404);
+
+        // Tenant B isolation check on P8.5 credit balances
+        Sanctum::actingAs($this->orgBUser);
+        TenantContext::setTenantId($this->orgB->id);
+
+        $this->getJson('/api/v1/credit-balances')
+            ->assertStatus(200)
+            ->assertJsonCount(0, 'data');
+
+        $this->getJson("/api/v1/counterparties/{$this->school->id}/credit-balances")
+            ->assertStatus(200)
+            ->assertJsonPath('data.available_credit_balance', '0.00');
+    }
+
+    public function test_rbac_and_period_lock_enforcement_via_api(): void
+    {
+        $invoice = $this->createIssuedInvoice('1000000.00', '2026-03-01', '2026-03-20');
+        $receipt = $this->createReceipt('500000.00', '2026-03-10');
+
+        // REPORT_VIEWER cannot allocate partial payment (403)
+        Sanctum::actingAs($this->viewer);
+        $this->postJson('/api/v1/receivable-allocations/partial', [
+            'payment_receipt_id' => $receipt->id,
+            'invoice_id' => $invoice->id,
+            'allocation_date' => '2026-03-10',
+        ])->assertStatus(403);
+
+        // REPORT_VIEWER CAN view P8.5 credit balances (200)
+        $this->getJson('/api/v1/credit-balances')->assertStatus(200);
+
+        // ACCOUNTING_OPERATOR cannot apply credit balance (requires journal.approve / approver) -> 403
+        Sanctum::actingAs($this->operator);
+        $this->postJson('/api/v1/credit-balances/apply', [
+            'credit_balance_id' => 999,
+            'invoice_id' => $invoice->id,
+            'amount' => '100000.00',
+        ])->assertStatus(403);
+
+        // Close March fiscal period -> allocation on March date MUST return 409 Conflict
+        app(FiscalPeriodService::class)->closePeriod($this->fiscalPeriodMar, $this->maker);
+
+        Sanctum::actingAs($this->checker);
+        $this->postJson('/api/v1/receivable-allocations/partial', [
+            'payment_receipt_id' => $receipt->id,
+            'invoice_id' => $invoice->id,
+            'allocation_date' => '2026-03-15',
+        ])->assertStatus(409);
+    }
+
+    public function test_unapplied_credit_reverse_endpoint_enforces_rbac_and_maker_checker(): void
+    {
+        $receipt = $this->createReceipt('750000.00', '2026-03-11');
+
+        // Park as UNAPPLIED_CREDIT by checker (creator = checker)
+        Sanctum::actingAs($this->checker);
+        $parkRes = $this->postJson("/api/v1/payment-receipts/{$receipt->id}/resolve-unapplied", [
+            'counterparty_id' => $this->school->id,
+            'park_as_credit' => true,
+            'resolution_date' => '2026-03-12',
+            'notes' => 'Titipan sementara',
+        ]);
+        $parkRes->assertStatus(200);
+        $creditId = $parkRes->json('data.credit_balance.id');
+        $this->assertNotNull($creditId);
+
+        // REPORT_VIEWER cannot reverse credit balance -> 403
+        Sanctum::actingAs($this->viewer);
+        $this->postJson("/api/v1/credit-balances/{$creditId}/reverse", [
+            'reason' => 'Unauthorized attempt',
+        ])->assertStatus(403);
+
+        // Creator (checker) cannot self-reverse their own credit balance -> 403 (DEC-002)
+        Sanctum::actingAs($this->checker);
+        $this->postJson("/api/v1/credit-balances/{$creditId}/reverse", [
+            'reason' => 'Self-reversal attempt',
+        ])->assertStatus(403);
+
+        // Distinct authorized Checker (approver2) succeeds -> 200 and restores receipt
+        Sanctum::actingAs($this->approver2);
+        $revRes = $this->postJson("/api/v1/credit-balances/{$creditId}/reverse", [
+            'reason' => 'Koreksi salah park titipan kas',
+            'reversal_date' => '2026-03-14',
+        ]);
+        $revRes->assertStatus(200)
+            ->assertJsonPath('data.status', CreditBalanceStatus::REVERSED->value)
+            ->assertJsonPath('data.available_amount', '0.00');
+
+        $receipt->refresh();
+        $this->assertEquals('750000.00', (string) $receipt->unallocated_amount);
+        $this->assertEquals(PaymentReceiptStatus::IDENTIFIED, $receipt->status);
+    }
 }
