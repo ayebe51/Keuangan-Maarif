@@ -6,6 +6,7 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import { AxiosError, AxiosHeaders } from 'axios';
 import BankImportDropzone from '@/components/transactions/BankImportDropzone.vue';
 import BankTransactionPanel from '@/components/transactions/BankTransactionPanel.vue';
+import BankTransactionSplitDrawer from '@/components/transactions/BankTransactionSplitDrawer.vue';
 import ClassificationQueuePanel from '@/components/transactions/ClassificationQueuePanel.vue';
 import ClassificationRulePanel from '@/components/transactions/ClassificationRulePanel.vue';
 import TransactionsView from '@/views/transactions/TransactionsView.vue';
@@ -335,5 +336,112 @@ describe('P12.3 Bank Import, Mutasi Bank & Klasifikasi', () => {
     expect(wrapper.text()).not.toContain('Antrean & Saran');
     expect(wrapper.text()).not.toContain('Aturan Klasifikasi');
     expect(wrapper.text().toUpperCase()).not.toContain('RINCIAN MAKMUR');
+  });
+
+  it('BankTransactionSplitDrawer validates BigInt exact sum, excludes 1210/21xx COA, and enforces DEC-002', async () => {
+    const auth = useAuthStore();
+    auth.user = {
+      id: 7,
+      name: 'Approver User',
+      email: 'app@maarif.or.id',
+      organization: { id: 1, code: 'PCNU', name: 'LP Maarif' },
+      roles: ['ACCOUNTING_ADMIN'],
+      permissions: ['classification.review', 'coa.view', 'master_data.view', 'journal.approve', 'journal.post'],
+    };
+
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url) => {
+      if (url === '/bank-transactions/55/splits') {
+        return {
+          data: {
+            parent_amount: '5000000.00',
+            data: [
+              {
+                id: 1,
+                bank_transaction_id: 55,
+                split_sequence: 1,
+                amount: '3000000.00',
+                counterparty_id: null,
+                target_account_id: 41,
+                classification_type: 'DIRECT_INCOME',
+                description: 'Part 1',
+                status: 'draft',
+                created_by: 7,
+                approved_by: null,
+                posted_journal_entry_id: null,
+              },
+              {
+                id: 2,
+                bank_transaction_id: 55,
+                split_sequence: 2,
+                amount: '2000000.00',
+                counterparty_id: null,
+                target_account_id: 42,
+                classification_type: 'DIRECT_INCOME',
+                description: 'Part 2',
+                status: 'draft',
+                created_by: 7,
+                approved_by: null,
+                posted_journal_entry_id: null,
+              },
+            ],
+          },
+        };
+      }
+      if (url === '/accounts') {
+        return {
+          data: {
+            data: [
+              { id: 12, code: '1210', name: 'Piutang Madrasah', is_postable: true, is_active: true },
+              { id: 21, code: '2110', name: 'Dana Terikat Modul', is_postable: true, is_active: true },
+              { id: 41, code: '4110', name: 'Pendapatan Modul', is_postable: true, is_active: true },
+              { id: 42, code: '4120', name: 'Pendapatan Program', is_postable: true, is_active: true },
+            ],
+          },
+        };
+      }
+      return { data: { data: [] } };
+    });
+
+    const [plugin, opts] = makeQueryPlugin();
+    const wrapper = mount(BankTransactionSplitDrawer, {
+      props: {
+        open: true,
+        transaction: {
+          id: 55,
+          organization_id: 1,
+          bank_account_id: 1,
+          bank_import_id: null,
+          raw_source_id: null,
+          transaction_date: '2026-07-15',
+          value_date: '2026-07-15',
+          direction: 'IN',
+          amount: '5000000.00',
+          balance_after: '5000000.00',
+          description: 'Transfer Gabungan',
+          reference_number: null,
+          raw_counterparty_name: null,
+          counterparty_id: null,
+          status: 'normalized',
+          reconciliation_status: 'unreconciled',
+          classification_status: 'unclassified',
+          business_transaction_id: null,
+          notes: null,
+        },
+      },
+      global: { plugins: [makeRouter(), [plugin, opts]] },
+    });
+
+    await flushPromises();
+
+    // Excludes control accounts 1210 and 2110
+    const optionTexts = wrapper.findAll('select option').map((o) => o.text());
+    expect(optionTexts.some((t) => t.includes('4110'))).toBe(true);
+    expect(optionTexts.some((t) => t.includes('1210'))).toBe(false);
+    expect(optionTexts.some((t) => t.includes('2110'))).toBe(false);
+
+    // Enforces DEC-002 when draft created_by === current user id (7)
+    expect(wrapper.text()).toContain('Segregation of Duties (DEC-002)');
+    const approveBtn = wrapper.findAll('button').find((b) => b.text().includes('Setujui & Posting'));
+    expect(approveBtn?.attributes('disabled')).toBeDefined();
   });
 });

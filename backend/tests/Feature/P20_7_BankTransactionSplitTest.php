@@ -18,6 +18,7 @@ use App\Domain\Fund\Models\Fund;
 use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Models\Role;
 use App\Domain\Organization\Services\TenantContext;
+use App\Domain\Receivable\Services\PaymentReceiptService;
 use App\Domain\Reconciliation\Enums\MatchLevel;
 use App\Domain\Reconciliation\Models\ReconciliationMatchGroup;
 use App\Domain\Reconciliation\Services\ReconciliationItemService;
@@ -307,5 +308,43 @@ class P20_7_BankTransactionSplitTest extends TestCase
         $this->getJson("/api/v1/bank-transactions/{$bankTx->id}/splits")
             ->assertStatus(200)
             ->assertJsonCount(2, 'data');
+
+        // Posted split cannot be cancelled
+        Sanctum::actingAs($this->operator);
+        $this->deleteJson("/api/v1/bank-transactions/{$bankTx->id}/splits")
+            ->assertStatus(422);
+    }
+
+    public function test_cancel_draft_splits_and_payment_receipt_conflict_guard(): void
+    {
+        TenantContext::setTenantId($this->org->id);
+        $draftTx = $this->createBankTx(BankTransactionDirection::OUT, '3000000.00', 'Draft Split Cancel Test');
+
+        Sanctum::actingAs($this->operator);
+        $this->postJson("/api/v1/bank-transactions/{$draftTx->id}/splits", [
+            'lines' => [
+                ['amount' => '2000000.00', 'target_account_id' => $this->acc5110->id, 'description' => 'Part 1'],
+                ['amount' => '1000000.00', 'target_account_id' => $this->acc1220->id, 'description' => 'Part 2'],
+            ],
+        ])->assertStatus(201);
+
+        $this->deleteJson("/api/v1/bank-transactions/{$draftTx->id}/splits")
+            ->assertStatus(200)
+            ->assertJsonPath('deleted_count', 2);
+
+        $this->getJson("/api/v1/bank-transactions/{$draftTx->id}/splits")
+            ->assertStatus(200)
+            ->assertJsonCount(0, 'data');
+
+        // Guard against splitting a BankTransaction already tied to a PaymentReceipt
+        $inTx = $this->createBankTx(BankTransactionDirection::IN, '1500000.00', 'Receipt Linked BankTx');
+        app(PaymentReceiptService::class)->registerFromBankTransaction($inTx->id, $this->operator);
+
+        $this->postJson("/api/v1/bank-transactions/{$inTx->id}/splits", [
+            'lines' => [
+                ['amount' => '1000000.00', 'target_account_id' => $this->acc4110->id],
+                ['amount' => '500000.00', 'target_account_id' => $this->acc4120->id],
+            ],
+        ])->assertStatus(422);
     }
 }

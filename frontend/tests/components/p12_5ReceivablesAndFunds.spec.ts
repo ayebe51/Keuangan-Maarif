@@ -9,6 +9,7 @@ import CreditAndAgingPanel from '@/components/receivables/CreditAndAgingPanel.vu
 import FundMasterPanel from '@/components/funds/FundMasterPanel.vue';
 import FundAllocationsPanel from '@/components/funds/FundAllocationsPanel.vue';
 import FundOperationsPanel from '@/components/funds/FundOperationsPanel.vue';
+import AllocationPoliciesPanel from '@/components/funds/AllocationPoliciesPanel.vue';
 import { apiClient } from '@/services/api';
 import { API_ENDPOINTS } from '@/services/endpoints';
 import { useAuthStore } from '@/stores/authStore';
@@ -510,5 +511,125 @@ describe('P12.5 Piutang Madrasah & Dana Alokasi', () => {
 
     expect(arWrapper.text()).toContain('Tie-Out 100% Seimbang (1210)');
     expect(arWrapper.text()).toContain('Rp 516.738.078,00');
+  });
+
+  it('AllocationPoliciesPanel renders policies, enforces DEC-002 approval SoD, and emits realize-entitlement', async () => {
+    const auth = useAuthStore();
+    auth.user = {
+      id: 10,
+      name: 'Checker User',
+      email: 'checker@test.org',
+      organization: null,
+      roles: ['ADMIN'],
+      permissions: ['fund.view', 'fund.allocate', 'fund.approve', 'fund.realize'],
+    };
+
+    vi.spyOn(apiClient, 'get').mockImplementation(async (url) => {
+      if (url === API_ENDPOINTS.allocationPolicies.index) {
+        return {
+          data: {
+            data: [
+              {
+                id: 51,
+                policy_code: 'MODUL-MI-2627',
+                name: 'Tarif Modul MI Sem 1 TP 2026/2027',
+                academic_year: '2026/2027',
+                effective_from: '2026-07-01',
+                effective_to: null,
+                source_type: 'MODUL_MI',
+                allocation_model: 'per_unit_tariff',
+                calculation_basis: 'UNIT_QUANTITY',
+                requires_full_settlement: true,
+                allow_supplier_advance: true,
+                status: 'pending_approval',
+                created_by: 10,
+                rules: [
+                  {
+                    id: 1,
+                    layer_level: 1,
+                    grade_band: 'I-III',
+                    recipient_code: 'KAMAD',
+                    recipient_name: 'Kepala Madrasah',
+                    is_supplier_advance_eligible: false,
+                    rate_mode: 'FIXED_PER_UNIT',
+                    rate_value: '6000.0000',
+                    target_fund_id: null,
+                    target_account_id: null,
+                  },
+                ],
+              },
+            ],
+          },
+        };
+      }
+      if (url === API_ENDPOINTS.allocationEntitlements.index) {
+        return {
+          data: {
+            data: [
+              {
+                id: 72,
+                policy_id: 51,
+                fund_allocation_id: 5,
+                receivable_id: 9,
+                recipient_code: 'KAMAD',
+                entitled_amount: '1500000.00',
+                disbursed_amount: '0.00',
+                settlement_gate_status: 'ELIGIBLE',
+                is_supplier_advance_eligible: false,
+                policy: { policy_code: 'MODUL-MI-2627', name: 'Tarif Modul MI Sem 1' },
+                fund_allocation: { allocation_number: 'FA-2026-005' },
+                receivable: { receivable_number: 'INV-2026-009', status: 'paid' },
+              },
+              {
+                id: 73,
+                policy_id: 51,
+                fund_allocation_id: 5,
+                receivable_id: 10,
+                recipient_code: 'FK2MI',
+                entitled_amount: '800000.00',
+                disbursed_amount: '0.00',
+                settlement_gate_status: 'WAITING_SETTLEMENT',
+                is_supplier_advance_eligible: false,
+                policy: { policy_code: 'MODUL-MI-2627', name: 'Tarif Modul MI Sem 1' },
+                fund_allocation: { allocation_number: 'FA-2026-005' },
+                receivable: { receivable_number: 'INV-2026-010', status: 'issued' },
+              },
+            ],
+          },
+        };
+      }
+      if (url === API_ENDPOINTS.funds.index || url === API_ENDPOINTS.fundAllocations.index) {
+        return { data: { data: [] } };
+      }
+      return { data: { data: [] } };
+    });
+
+    const router = makeRouter();
+    await router.push('/funds');
+    await router.isReady();
+    const [plugin, opts] = makeQueryPlugin();
+
+    const wrapper = mount(AllocationPoliciesPanel, {
+      global: { plugins: [router, [plugin, opts]] },
+    });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('MODUL-MI-2627');
+    const approveBtn = wrapper.findAll('button').find((b) => b.text().includes('Setujui'));
+    expect(approveBtn).toBeDefined();
+    expect(approveBtn!.attributes('disabled')).toBeDefined();
+
+    const entitlementsTabBtn = wrapper.findAll('button').find((b) => b.text().includes('Hak Alokasi & Gate Pencairan'));
+    expect(entitlementsTabBtn).toBeDefined();
+    await entitlementsTabBtn!.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('WAITING_SETTLEMENT');
+    expect(wrapper.text()).toContain('ELIGIBLE');
+    const realizeBtn = wrapper.findAll('button').find((b) => b.text().includes('Cairkan Hak'));
+    expect(realizeBtn).toBeDefined();
+    await realizeBtn!.trigger('click');
+
+    expect(wrapper.emitted('realize-entitlement')).toEqual([[72]]);
   });
 });
