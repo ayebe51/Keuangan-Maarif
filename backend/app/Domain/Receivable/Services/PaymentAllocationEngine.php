@@ -10,13 +10,17 @@ use App\Domain\Accounting\Services\FiscalPeriodService;
 use App\Domain\Accounting\Services\JournalPostingService;
 use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Audit\Services\AuditService;
+use App\Domain\Bank\Models\BankAccount;
+use App\Domain\Classification\Models\BusinessTransaction;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\Enums\AllocationStatus;
 use App\Domain\Receivable\Enums\InvoiceStatus;
+use App\Domain\Receivable\Enums\PaymentMethod;
 use App\Domain\Receivable\Enums\PaymentReceiptStatus;
+use App\Domain\Receivable\Enums\ReceivableMatchStatus;
 use App\Domain\Receivable\Exceptions\CrossTenantPaymentAllocationException;
 use App\Domain\Receivable\Exceptions\InactiveActorException;
 use App\Domain\Receivable\Exceptions\InsufficientOutstandingAmountException;
@@ -501,6 +505,196 @@ class PaymentAllocationEngine
         );
 
         return $this->allocate($overpaymentDto, $actor);
+    }
+
+    /**
+     * Atomically settles the Receivable Subledger after JournalPostingService::postSystemAutomated()
+     * has verified all 11 Phase 7 gates and posted the GL journal (posted_by = NULL, posted_by_rule_id = $ruleId).
+     * Intended to run inside the SAME DB::transaction() as AutoPostExecutionCoordinator::execute().
+     */
+    public function recordAutomatedAllocation(
+        BusinessTransaction $transaction,
+        JournalEntry $postedJournal,
+        int $ruleId,
+        ?User $receiptMaker = null
+    ): ReceivableAllocation {
+        return DB::transaction(function () use ($transaction, $postedJournal, $ruleId, $receiptMaker) {
+            $orgId = (int) $transaction->organization_id;
+
+            // Idempotency check: if allocation already exists for this automated journal, return it
+            $existing = ReceivableAllocation::withoutGlobalScopes()
+                ->where('organization_id', $orgId)
+                ->where('journal_entry_id', $postedJournal->id)
+                ->where('status', AllocationStatus::ALLOCATED->value)
+                ->first();
+
+            if ($existing) {
+                return $existing->fresh(['receivable', 'paymentReceipt', 'journalEntry']);
+            }
+
+            if (! $transaction->matched_receivable_id) {
+                throw new InvalidArgumentException("BusinessTransaction #{$transaction->id} tidak memiliki matched_receivable_id.");
+            }
+
+            // Lock Receivable & verify exact match invariants
+            $invoice = Receivable::withoutGlobalScopes()
+                ->where('id', $transaction->matched_receivable_id)
+                ->where('organization_id', $orgId)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $allocatedAmount = Money::of($transaction->amount);
+            $invoiceOutstanding = Money::of($invoice->outstanding_amount);
+
+            if (! $allocatedAmount->equals($invoiceOutstanding)) {
+                throw new PaymentAmountMismatchException($allocatedAmount->getAmount(), $invoiceOutstanding->getAmount());
+            }
+
+            $allocationDate = $postedJournal->entry_date instanceof Carbon
+                ? $postedJournal->entry_date->format('Y-m-d')
+                : (string) $postedJournal->entry_date;
+
+            // Find or create linked PaymentReceipt cleanly within same tenant
+            $receipt = PaymentReceipt::withoutGlobalScopes()
+                ->where('organization_id', $orgId)
+                ->where(function ($q) use ($transaction) {
+                    $q->where('business_transaction_id', $transaction->id);
+                    if ($transaction->bank_transaction_id) {
+                        $q->orWhere('bank_transaction_id', $transaction->bank_transaction_id);
+                    }
+                })
+                ->lockForUpdate()
+                ->first();
+
+            if (! $receipt) {
+                $bankTx = $transaction->bankTransaction;
+                $bankAccountId = $bankTx?->bank_account_id
+                    ?? $invoice->bank_account_id
+                    ?? BankAccount::withoutGlobalScopes()->where('organization_id', $orgId)->value('id');
+
+                $receiptNumber = app(PaymentReceiptNumberGenerator::class)->generate($orgId, Carbon::parse($allocationDate));
+
+                $receipt = PaymentReceipt::create([
+                    'organization_id' => $orgId,
+                    'receipt_number' => $receiptNumber,
+                    'bank_transaction_id' => $transaction->bank_transaction_id,
+                    'business_transaction_id' => $transaction->id,
+                    'gl_journal_entry_id' => $postedJournal->id,
+                    'bank_account_id' => $bankAccountId,
+                    'counterparty_id' => $invoice->counterparty_id,
+                    'receipt_date' => $allocationDate,
+                    'amount' => $allocatedAmount->getAmount(),
+                    'allocated_amount' => $allocatedAmount->getAmount(),
+                    'overpayment_amount' => '0.00',
+                    'unallocated_amount' => '0.00',
+                    'currency' => 'IDR',
+                    'payment_method' => PaymentMethod::BANK_TRANSFER,
+                    'status' => PaymentReceiptStatus::ALLOCATED,
+                    'reference_number' => $bankTx?->reference_number ?? $transaction->transaction_number,
+                    'payer_name' => $bankTx?->raw_counterparty_name ?? $invoice->counterparty?->name,
+                    'description' => $transaction->description,
+                    'metadata' => [
+                        'source' => 'auto_post_receivable_payment',
+                        'classification_rule_id' => $ruleId,
+                        'business_transaction_id' => $transaction->id,
+                    ],
+                    'created_by' => $receiptMaker?->id,
+                    'confirmed_by' => null,
+                    'confirmed_at' => now(),
+                ]);
+            } else {
+                $receipt->business_transaction_id = $transaction->id;
+                $receipt->gl_journal_entry_id = $postedJournal->id;
+                $receipt->counterparty_id = $invoice->counterparty_id;
+                $receipt->allocated_amount = Money::of($receipt->allocated_amount)->add($allocatedAmount)->getAmount();
+                $receipt->unallocated_amount = '0.00';
+                $receipt->status = PaymentReceiptStatus::ALLOCATED;
+                $receipt->review_reason = null;
+                $receipt->confirmed_by = null;
+                $receipt->confirmed_at = now();
+                $receipt->save();
+            }
+
+            $allocationNumber = $this->generateAllocationNumber($orgId, $allocationDate);
+
+            // Create Allocation Record (created_by = NULL: ZERO IDENTITY SPOOFING for automated system posting)
+            $allocation = ReceivableAllocation::create([
+                'organization_id' => $orgId,
+                'receivable_id' => $invoice->id,
+                'payment_receipt_id' => $receipt->id,
+                'business_transaction_id' => $transaction->id,
+                'journal_entry_id' => $postedJournal->id,
+                'allocation_number' => $allocationNumber,
+                'allocation_date' => $allocationDate,
+                'amount' => $allocatedAmount->getAmount(),
+                'overpayment_amount' => '0.00',
+                'allocation_type' => 'automated_payment',
+                'status' => AllocationStatus::ALLOCATED,
+                'notes' => "Alokasi otomatis (Rule #{$ruleId}) pelunasan penuh tagihan {$invoice->receivable_number}",
+                'created_by' => null,
+            ]);
+
+            JournalEntrySource::create([
+                'organization_id' => $orgId,
+                'journal_entry_id' => $postedJournal->id,
+                'source_type' => 'receivable_allocation',
+                'source_id' => $allocation->id,
+                'business_transaction_id' => $transaction->id,
+                'leg_role' => JournalEntrySource::ROLE_SECONDARY,
+            ]);
+
+            // Append immutable subledger credit entry (created_by = NULL: SYSTEM_DAEMON)
+            $this->subledgerService->recordPaymentAllocation(
+                invoice: $invoice,
+                amount: $allocatedAmount->getAmount(),
+                allocationDate: $allocationDate,
+                referenceNumber: $receipt->receipt_number,
+                journalEntryId: $postedJournal->id,
+                actor: null,
+                notes: "Alokasi otomatis (Rule #{$ruleId}) tagihan {$invoice->receivable_number} via {$receipt->receipt_number}",
+                allocationId: $allocation->id
+            );
+
+            // Deterministically settle invoice to PAID (outstanding = 0.00)
+            $newPaid = Money::of($invoice->paid_amount)->add($allocatedAmount);
+            $newOutstanding = Money::of($invoice->original_amount)->subtract($newPaid);
+            if ($newOutstanding->isNegative()) {
+                throw new InsufficientOutstandingAmountException(
+                    $allocatedAmount->getAmount(),
+                    $invoiceOutstanding->getAmount(),
+                    $invoice->receivable_number
+                );
+            }
+
+            $invoice->paid_amount = $newPaid->getAmount();
+            $invoice->outstanding_amount = $newOutstanding->getAmount();
+            $invoice->status = $newOutstanding->isZero() ? InvoiceStatus::PAID : InvoiceStatus::PARTIALLY_PAID;
+            $invoice->save();
+
+            // Mark BusinessTransaction match status as AUTO_ALLOCATED
+            $transaction->receivable_match_status = ReceivableMatchStatus::AUTO_ALLOCATED->value;
+            $transaction->save();
+
+            AuditService::logSystem(
+                action: 'RECEIVABLE_PAYMENT_AUTO_ALLOCATED',
+                modelType: ReceivableAllocation::class,
+                modelId: $allocation->id,
+                newValues: [
+                    'allocation_id' => $allocation->id,
+                    'allocation_number' => $allocation->allocation_number,
+                    'receivable_id' => $invoice->id,
+                    'payment_receipt_id' => $receipt->id,
+                    'business_transaction_id' => $transaction->id,
+                    'journal_entry_id' => $postedJournal->id,
+                    'posted_by_rule_id' => $ruleId,
+                    'amount' => $allocatedAmount->getAmount(),
+                ],
+                notes: "Pelunasan piutang otomatis tagihan {$invoice->receivable_number} via Rule #{$ruleId} (Jurnal {$postedJournal->entry_number})",
+                organizationId: $orgId
+            );
+
+            return $allocation->fresh(['receivable', 'paymentReceipt', 'journalEntry']);
+        });
     }
 
     /**

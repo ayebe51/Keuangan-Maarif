@@ -148,7 +148,7 @@ class ReceivableSubledgerService
         string $allocationDate,
         string $referenceNumber,
         ?int $journalEntryId,
-        User $actor,
+        ?User $actor,
         ?string $notes = null,
         ?int $allocationId = null
     ): ReceivableLedgerEntry {
@@ -192,19 +192,30 @@ class ReceivableSubledgerService
                 'reference_id' => $allocationId ?? $invoice->id,
                 'journal_entry_id' => $journalEntryId,
                 'notes' => $notes ?? "Alokasi pembayaran {$referenceNumber} untuk tagihan {$invoice->receivable_number}",
-                'created_by' => $actor->id,
+                'created_by' => $actor?->id,
                 'created_at' => now(),
             ]);
 
-            AuditService::log(
-                action: 'RECEIVABLE_SUBLEDGER_PAYMENT_ALLOCATED',
-                modelType: ReceivableLedgerEntry::class,
-                modelId: $entry->id,
-                newValues: $entry->toArray(),
-                notes: "Mutasi subledger KREDIT (Pelunasan) Rp {$credit} dicatat untuk invoice #{$invoice->id}. Saldo berjalan: Rp {$newBalance}",
-                userId: $actor->id,
-                organizationId: $orgId
-            );
+            if ($actor) {
+                AuditService::log(
+                    action: 'RECEIVABLE_SUBLEDGER_PAYMENT_ALLOCATED',
+                    modelType: ReceivableLedgerEntry::class,
+                    modelId: $entry->id,
+                    newValues: $entry->toArray(),
+                    notes: "Mutasi subledger KREDIT (Pelunasan) Rp {$credit} dicatat untuk invoice #{$invoice->id}. Saldo berjalan: Rp {$newBalance}",
+                    userId: $actor->id,
+                    organizationId: $orgId
+                );
+            } else {
+                AuditService::logSystem(
+                    action: 'RECEIVABLE_SUBLEDGER_PAYMENT_ALLOCATED',
+                    modelType: ReceivableLedgerEntry::class,
+                    modelId: $entry->id,
+                    newValues: $entry->toArray(),
+                    notes: "Mutasi subledger KREDIT otomatis (Pelunasan) Rp {$credit} dicatat untuk invoice #{$invoice->id}. Saldo berjalan: Rp {$newBalance}",
+                    organizationId: $orgId
+                );
+            }
 
             return $entry;
         });
