@@ -66,6 +66,25 @@ class CsvBankStatementParser implements BankStatementParserInterface
             }
         }
 
+        // Fail closed if preamble lines explicitly name a mismatched BRI account number
+        if (! empty($options['account_number'])) {
+            $targetDigits = preg_replace('/\D/', '', (string) $options['account_number']) ?: '';
+            $preambleCount = $headerRowIdx !== null ? $headerRowIdx : min(5, count($lines));
+            for ($i = 0; $i < $preambleCount; $i++) {
+                if ($targetDigits !== '' && preg_match_all('/\b0106[\-\s\d]{8,20}\b/', (string) ($lines[$i] ?? ''), $matches)) {
+                    foreach ($matches[0] as $found) {
+                        $foundDigits = preg_replace('/\D/', '', $found) ?: '';
+                        if (strlen($foundDigits) >= 12 && $foundDigits !== $targetDigits) {
+                            throw new InvalidBankStatementFormatException(
+                                basename($filePath),
+                                "Nomor rekening pada file CSV ({$foundDigits}) tidak cocok dengan rekening tujuan ({$targetDigits})."
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         $profile = $this->resolveProfile($headers, $options['mapping_version'] ?? null);
 
         $sourceFile = basename($filePath);

@@ -2,6 +2,8 @@
 
 namespace App\Domain\Bank\Services;
 
+use App\Domain\Accounting\ValueObjects\Money;
+
 class FingerprintGenerator
 {
     /**
@@ -19,7 +21,7 @@ class FingerprintGenerator
         string $normalizedDescription
     ): string {
         $cleanDesc = strtoupper(preg_replace('/\s+/', ' ', trim($normalizedDescription)));
-        $cleanAmount = number_format((float) str_replace(',', '', $amountDecimal), 2, '.', '');
+        $cleanAmount = Money::of(str_replace(',', '', $amountDecimal))->getAmount();
 
         $payload = implode('|', [
             $organizationId,

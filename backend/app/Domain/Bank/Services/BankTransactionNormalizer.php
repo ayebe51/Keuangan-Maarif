@@ -2,6 +2,7 @@
 
 namespace App\Domain\Bank\Services;
 
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Bank\Enums\BankTransactionDirection;
 use App\Domain\Counterparty\Services\CounterpartyService;
 use DateTimeImmutable;
@@ -39,26 +40,26 @@ class BankTransactionNormalizer
         $credit = $this->parseAmount($rawRow['credit_raw'] ?? null);
         $balance = $this->parseAmount($rawRow['balance_raw'] ?? null, allowZero: true);
 
-        // BANK SEMANTICS INVARIANT:
+        // BANK SEMANTICS INVARIANT (Pure BCMath, ZERO float casts):
         // Credit > 0 => IN (Uang Masuk / Kas Bertambah)
         // Debit > 0  => OUT (Uang Keluar / Kas Berkurang)
-        $creditVal = (float) $credit;
-        $debitVal = (float) $debit;
+        $hasCredit = bccomp($credit, '0.00', 2) > 0;
+        $hasDebit = bccomp($debit, '0.00', 2) > 0;
 
-        if ($creditVal > 0 && $debitVal == 0) {
+        if ($hasCredit && ! $hasDebit) {
             $direction = BankTransactionDirection::IN;
             $amount = $credit;
-        } elseif ($debitVal > 0 && $creditVal == 0) {
+        } elseif ($hasDebit && ! $hasCredit) {
             $direction = BankTransactionDirection::OUT;
             $amount = $debit;
-        } elseif ($creditVal > 0 && $debitVal > 0) {
+        } elseif ($hasCredit && $hasDebit) {
             // Netting if both provided: whichever is greater
-            if ($creditVal >= $debitVal) {
+            if (bccomp($credit, $debit, 2) >= 0) {
                 $direction = BankTransactionDirection::IN;
-                $amount = number_format($creditVal - $debitVal, 2, '.', '');
+                $amount = bcsub($credit, $debit, 2);
             } else {
                 $direction = BankTransactionDirection::OUT;
-                $amount = number_format($debitVal - $creditVal, 2, '.', '');
+                $amount = bcsub($debit, $credit, 2);
             }
         } else {
             throw new InvalidArgumentException('Transaction row has neither valid debit nor credit amount.');
@@ -66,6 +67,10 @@ class BankTransactionNormalizer
 
         $rawDesc = trim((string) ($rawRow['desc_raw'] ?? ''));
         $cleanDesc = strtoupper(preg_replace('/\s+/', ' ', $rawDesc));
+        $isUnknownSender = $cleanDesc === '' || str_contains($cleanDesc, 'TANPA NAMA');
+        if ($isUnknownSender && ! str_contains($cleanDesc, 'UNKNOWN_SENDER')) {
+            $cleanDesc = $cleanDesc === '' ? 'UNKNOWN_SENDER' : "{$cleanDesc} [UNKNOWN_SENDER]";
+        }
 
         $rawRef = isset($rawRow['ref_raw']) ? trim((string) $rawRow['ref_raw']) : null;
         if ($rawRef === '') {
@@ -88,11 +93,17 @@ class BankTransactionNormalizer
             normalizedDescription: $cleanDesc
         );
 
+        $rawBalanceCell = $rawRow['balance_raw'] ?? null;
+        $hasExplicitBalance = $rawBalanceCell !== null
+            && trim((string) $rawBalanceCell) !== ''
+            && trim((string) $rawBalanceCell) !== '-'
+            && trim((string) $rawBalanceCell) !== '--';
+
         return [
             'date' => $normalizedDate,
             'direction' => $direction,
             'amount' => $amount,
-            'balance_after' => $balance !== '0.00' ? $balance : null,
+            'balance_after' => $hasExplicitBalance ? $balance : null,
             'description' => $cleanDesc,
             'reference_number' => $rawRef,
             'raw_counterparty_name' => $rawCounterpartyName,
@@ -235,11 +246,11 @@ class BankTransactionNormalizer
             }
         }
 
-        $numericVal = (float) $str;
-        if ($numericVal < 0) {
-            $numericVal = abs($numericVal);
+        $absStr = ltrim($str, '+-');
+        if ($absStr === '' || ! preg_match('/^\d+(\.\d+)?$/', $absStr)) {
+            throw new InvalidArgumentException("Invalid monetary amount string: {$str}");
         }
 
-        return number_format($numericVal, 2, '.', '');
+        return Money::of($absStr)->getAmount();
     }
 }

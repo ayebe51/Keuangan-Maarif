@@ -3,6 +3,7 @@
 namespace App\Domain\Classification\Matchers;
 
 use App\Domain\Accounting\Models\Account;
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Bank\Models\BankTransaction;
 use App\Domain\Classification\DTOs\ClassificationMatchResult;
 use App\Domain\Classification\Enums\BusinessTransactionType;
@@ -24,7 +25,7 @@ class InvoiceReferenceMatcher
         $orgId = (int) $transaction->organization_id;
         $desc = (string) ($transaction->description ?? '');
         $ref = (string) ($transaction->reference_number ?? '');
-        $txAmount = (float) $transaction->amount;
+        $txAmount = Money::of($transaction->amount)->getAmount();
 
         // 1. Try to extract reference matching format RCV-... or INV-...
         $matchedNumber = null;
@@ -53,9 +54,11 @@ class InvoiceReferenceMatcher
                 ->where('outstanding_amount', '>', 0)
                 ->get();
 
-            // Check exact amount match
+            // Check exact amount match via BCMath (tolerance <= 0.01)
             foreach ($matchingRecs as $rec) {
-                if (abs((float) $rec->outstanding_amount - $txAmount) < 0.01) {
+                $diff = bcsub(Money::of($rec->outstanding_amount)->getAmount(), $txAmount, 2);
+                $absDiff = ltrim($diff, '-');
+                if (bccomp($absDiff, '0.01', 2) <= 0) {
                     $receivable = $rec;
                     break;
                 }
@@ -66,9 +69,9 @@ class InvoiceReferenceMatcher
             return null;
         }
 
-        $outstanding = (float) $receivable->outstanding_amount;
-        $isOverpaid = $txAmount > $outstanding;
-        $excessAmount = $isOverpaid ? round($txAmount - $outstanding, 2) : 0.00;
+        $outstanding = Money::of($receivable->outstanding_amount)->getAmount();
+        $isOverpaid = bccomp($txAmount, $outstanding, 2) > 0;
+        $excessAmount = $isOverpaid ? bcsub($txAmount, $outstanding, 2) : '0.00';
 
         // Resolve default AR account (1210 or 1311/1314)
         $arAccount = DB::table('accounts')
@@ -92,9 +95,9 @@ class InvoiceReferenceMatcher
             targetAccountId: $accountId,
             counterpartyId: (int) $receivable->counterparty_id,
             autoPostEligible: ! $isOverpaid, // Overpayment requires review to allocate unapplied cash
-            evidence: "Matched Receivable {$receivable->receivable_number} (Outstanding: Rp ".number_format($outstanding, 2).')',
+            evidence: "Matched Receivable {$receivable->receivable_number} (Outstanding: Rp {$outstanding})",
             explanation: $isOverpaid
-                ? 'Payment of Rp '.number_format($txAmount, 2).' exceeds outstanding balance of Rp '.number_format($outstanding, 2).'. Excess of Rp '.number_format($excessAmount, 2).' routed to UNAPPLIED_CASH.'
+                ? "Payment of Rp {$txAmount} exceeds outstanding balance of Rp {$outstanding}. Excess of Rp {$excessAmount} routed to UNAPPLIED_CASH."
                 : "Exact match for receivable {$receivable->receivable_number}",
             metadata: [
                 'receivable_id' => $receivable->id,

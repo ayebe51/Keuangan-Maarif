@@ -3,6 +3,7 @@
 namespace App\Domain\Classification\Models;
 
 use App\Domain\Accounting\Models\Account;
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Bank\Models\BankAccount;
 use App\Domain\Bank\Models\BankTransaction;
 use App\Domain\Counterparty\Models\Counterparty;
@@ -140,12 +141,12 @@ class ClassificationRule extends Model
             }
         }
 
-        // Amount filters
-        $amount = (float) $tx->amount;
-        if ($this->min_amount !== null && $amount < (float) $this->min_amount) {
+        // Amount filters (pure BCMath)
+        $amount = Money::of($tx->amount)->getAmount();
+        if ($this->min_amount !== null && bccomp($amount, Money::of($this->min_amount)->getAmount(), 2) < 0) {
             return false;
         }
-        if ($this->max_amount !== null && $amount > (float) $this->max_amount) {
+        if ($this->max_amount !== null && bccomp($amount, Money::of($this->max_amount)->getAmount(), 2) > 0) {
             return false;
         }
 

@@ -242,7 +242,7 @@ const deleteMutation = useMutation({
 
         <AppField label="Nomor Rekening" required :error="errors.account_number">
           <template #default="{ id, describedBy, invalid }">
-            <input :id="id" v-model="form.account_number" type="text" required :aria-describedby="describedBy" :aria-invalid="invalid" class="maarif-input font-mono-num" placeholder="0106-01-000308-30-8" />
+            <input :id="id" v-model="form.account_number" type="text" required :aria-describedby="describedBy" :aria-invalid="invalid" class="maarif-input font-mono-num" placeholder="010601003863308" />
           </template>
         </AppField>
 

@@ -63,6 +63,9 @@ class XlsxBankStatementParser implements BankStatementParserInterface
                 return [];
             }
 
+            // Validate explicit account number in sheet preamble if present
+            $this->assertSheetMatchesTargetAccount($rawRows, $options, $sourceFile);
+
             // Detect headers
             $headers = [];
             $headerRowIdx = null;
@@ -376,12 +379,10 @@ class XlsxBankStatementParser implements BankStatementParserInterface
             }
         }
 
-        // 2. Check account_number / account_name option (e.g. 308, 304, 538, Kas)
+        // 2. Check account_number / account_name option (match trailing 3 digits e.g. 308, 304, 538)
         if (! empty($options['account_number'])) {
-            $accountNum = (string) $options['account_number'];
-            // Extract key numbers (e.g. 308, 304, 538)
-            preg_match('/(\d{3,4})/', $accountNum, $m);
-            $keyDigits = $m[1] ?? '';
+            $digits = preg_replace('/\D/', '', (string) $options['account_number']) ?: '';
+            $keyDigits = strlen($digits) >= 3 ? substr($digits, -3) : '';
 
             if ($keyDigits !== '') {
                 foreach ($eligibleSheets as $s) {
@@ -407,6 +408,35 @@ class XlsxBankStatementParser implements BankStatementParserInterface
 
         // Fallback to first eligible sheet
         return $eligibleSheets[0];
+    }
+
+    /**
+     * Fails closed if preamble rows explicitly declare a BRI account number different from target bank_account.
+     */
+    protected function assertSheetMatchesTargetAccount(array $rawRows, array $options, string $sourceFile): void
+    {
+        $targetDigits = preg_replace('/\D/', '', (string) ($options['account_number'] ?? '')) ?: '';
+        if ($targetDigits === '') {
+            return;
+        }
+
+        $sampleRows = array_slice($rawRows, 0, 10, true);
+        foreach ($sampleRows as $cells) {
+            foreach ($cells as $cell) {
+                $text = trim((string) $cell);
+                if ($text !== '' && preg_match_all('/\b0106[\-\s\d]{8,20}\b/', $text, $matches)) {
+                    foreach ($matches[0] as $found) {
+                        $foundDigits = preg_replace('/\D/', '', $found) ?: '';
+                        if (strlen($foundDigits) >= 12 && $foundDigits !== $targetDigits) {
+                            throw new InvalidBankStatementFormatException(
+                                $sourceFile,
+                                "Nomor rekening pada file ({$foundDigits}) tidak cocok dengan rekening tujuan ({$targetDigits})."
+                            );
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**
