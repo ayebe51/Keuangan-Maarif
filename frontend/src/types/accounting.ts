@@ -157,12 +157,21 @@ export interface DashboardReportResponse {
   as_of_date: string;
   filters: Record<string, unknown>;
   cash_position: {
+    is_bank_filtered?: boolean;
     total_cash_and_bank_gl: string;
     total_restricted_funds_21xx: string;
+    active_program_restricted_funds_21xx?: string;
+    historical_restricted_funds_21xx?: string;
     total_fund_committed: string;
     total_fund_available: string;
     total_unapplied_cash_2200: string;
     total_unrestricted_cash: string;
+    spendable_free_cash?: string;
+    cash_after_active_programs?: string;
+    receivables_1210_backing_21xx?: string | null;
+    employee_advances_1220_kasbon?: string | null;
+    net_economic_liquidity_with_ar_and_bon?: string | null;
+    liquidity_status?: 'SURPLUS_AVAILABLE' | 'COVERED_ACTIVE_ONLY' | 'TIGHT_DEFICIT' | 'BANK_FILTERED';
     gl_tie_out_variance: string;
     is_tied_to_gl: boolean;
     by_cash_account: DashboardCashAccountItem[];

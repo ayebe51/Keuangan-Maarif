@@ -89,6 +89,69 @@ const cashFlowError = computed(() =>
   cashFlowQuery.error.value ? extractApiError(cashFlowQuery.error.value).message : null
 );
 
+const cashBridge = computed(() => {
+  const pos = dashboard.value?.cash_position;
+  if (!pos) return null;
+
+  const isBankFiltered = Boolean(pos.is_bank_filtered || selectedBankAccountId.value !== null);
+  const unrestrictedCents = parseMoneyToCents(pos.total_unrestricted_cash);
+  const historicalFundsStr = pos.historical_restricted_funds_21xx ?? '0.00';
+  const activeFundsStr = pos.active_program_restricted_funds_21xx ?? pos.total_restricted_funds_21xx;
+  const spendableStr = pos.spendable_free_cash ?? (unrestrictedCents > 0n ? pos.total_unrestricted_cash : '0.00');
+
+  let cashAfterActiveStr = pos.cash_after_active_programs;
+  if (cashAfterActiveStr === undefined) {
+    const cashCents = parseMoneyToCents(pos.total_cash_and_bank_gl);
+    const activeCents = parseMoneyToCents(activeFundsStr);
+    const unappliedCents = parseMoneyToCents(pos.total_unapplied_cash_2200);
+    const remCents = cashCents - activeCents - unappliedCents;
+    const sign = remCents < 0n ? '-' : '';
+    const abs = remCents < 0n ? -remCents : remCents;
+    cashAfterActiveStr = `${sign}${abs / 100n}.${String(abs % 100n).padStart(2, '0')}`;
+  }
+
+  const cashAfterActiveCents = parseMoneyToCents(cashAfterActiveStr);
+  const status =
+    pos.liquidity_status ??
+    (isBankFiltered
+      ? 'BANK_FILTERED'
+      : unrestrictedCents > 0n
+        ? 'SURPLUS_AVAILABLE'
+        : cashAfterActiveCents > 0n
+          ? 'COVERED_ACTIVE_ONLY'
+          : 'TIGHT_DEFICIT');
+
+  const tone: 'good' | 'warn' | 'bad' =
+    status === 'SURPLUS_AVAILABLE'
+      ? 'good'
+      : status === 'TIGHT_DEFICIT'
+        ? 'bad'
+        : 'warn';
+
+  const statusMeta = {
+    SURPLUS_AVAILABLE: { label: 'Aman Digunakan', pillTone: 'good' as const },
+    COVERED_ACTIVE_ONLY: { label: 'Terikat Kewajiban', pillTone: 'warn' as const },
+    TIGHT_DEFICIT: { label: 'Defisit Likuiditas', pillTone: 'bad' as const },
+    BANK_FILTERED: { label: 'Filter Rekening Aktif', pillTone: 'info' as const },
+  }[status];
+
+  return {
+    isBankFiltered,
+    unrestrictedCents,
+    historicalFundsStr,
+    hasHistoricalFunds: parseMoneyToCents(historicalFundsStr) !== 0n,
+    activeFundsStr,
+    spendableStr,
+    cashAfterActiveStr,
+    cashAfterActiveCents,
+    netEconomicStr: pos.net_economic_liquidity_with_ar_and_bon ?? null,
+    employeeAdvancesStr: pos.employee_advances_1220_kasbon ?? null,
+    status,
+    tone,
+    statusMeta,
+  };
+});
+
 useCountUp(
   heroCountRef,
   computed(() => dashboard.value?.cash_position.total_cash_and_bank_gl ?? '0.00'),
@@ -277,15 +340,15 @@ watch(
 
           <div class="mt-4 pt-3 border-t border-[#1a0d06]/15 space-y-1.5 text-[length:var(--fs-xs)] text-[var(--accent-ink)]">
             <div class="flex items-center justify-between gap-2">
-              <span class="opacity-80">Kas Bebas (Unrestricted)</span>
+              <span class="opacity-80">Dana Terikat Aktif (2024–2026)</span>
               <span class="font-mono-num font-bold">
-                {{ formatRupiah(dashboard.cash_position.total_unrestricted_cash) }}
+                {{ formatRupiah(cashBridge?.activeFundsStr ?? dashboard.cash_position.total_restricted_funds_21xx) }}
               </span>
             </div>
-            <div class="flex items-center justify-between gap-2">
-              <span class="opacity-80">Dana Terikat (21xx)</span>
+            <div v-if="cashBridge?.hasHistoricalFunds" class="flex items-center justify-between gap-2">
+              <span class="opacity-80">Dana Terikat Historis (2016–2025)</span>
               <span class="font-mono-num font-bold">
-                {{ formatRupiah(dashboard.cash_position.total_restricted_funds_21xx) }}
+                {{ formatRupiah(cashBridge.historicalFundsStr) }}
               </span>
             </div>
             <div class="flex items-center justify-between gap-2">
@@ -297,37 +360,86 @@ watch(
           </div>
         </AppCard>
 
-        <!-- Card 2: Financial Position & Period Surplus/Deficit -->
-        <AppCard lift footer-label="Kelola Periode Fiskal" footer-to="/periods">
+        <!-- Card 2: Highlight Card — Uang yang Bisa Dipakai Lembaga -->
+        <AppCard
+          lift
+          :highlight-tone="cashBridge?.tone ?? 'warn'"
+          footer-label="Buka Rincian Kas Riil"
+          footer-to="/reports"
+        >
           <div class="flex items-center justify-between gap-2.5">
             <div class="flex items-center gap-2.5 min-w-0">
               <span class="acct-ico" aria-hidden="true">
                 <Wallet class="w-[18px] h-[18px]" />
               </span>
-              <span class="text-[length:var(--fs-sm)] font-semibold text-[var(--muted)] truncate">
-                Total Aset &amp; Kinerja Periode
+              <span class="text-[length:var(--fs-sm)] font-semibold text-[var(--ink-2)] truncate">
+                Kas Bebas Siap Pakai
               </span>
             </div>
-            <StatusPill :tone="dashboard.financial_position.is_balanced ? 'good' : 'bad'">
-              {{ dashboard.financial_position.is_balanced ? 'Seimbang' : 'Selisih' }}
+            <StatusPill :tone="cashBridge?.statusMeta.pillTone ?? 'warn'">
+              {{ cashBridge?.statusMeta.label ?? 'Terikat Kewajiban' }}
             </StatusPill>
           </div>
 
-          <div class="text-[clamp(1.65rem,2.4vw,2rem)] font-bold tracking-tight mt-3.5 text-[var(--ink)] font-mono-num leading-[1.08]">
-            {{ formatRupiah(dashboard.financial_position.total_assets) }}
+          <div
+            :class="[
+              'text-[clamp(1.65rem,2.4vw,2rem)] font-bold tracking-tight mt-3.5 font-mono-num leading-[1.08]',
+              cashBridge?.status === 'SURPLUS_AVAILABLE'
+                ? 'text-[var(--good)]'
+                : cashBridge?.status === 'TIGHT_DEFICIT'
+                  ? 'text-[var(--bad)]'
+                  : 'text-[var(--ink)]',
+            ]"
+          >
+            {{ formatRupiah(cashBridge?.spendableStr ?? '0.00') }}
           </div>
+          <p class="text-[length:var(--fs-xs)] text-[var(--muted)] mt-1">
+            <template v-if="cashBridge?.isBankFiltered">
+              Filter 1 rekening aktif — klik Semua Rekening untuk Kas Bebas penuh lembaga.
+            </template>
+            <template v-else-if="cashBridge?.status === 'SURPLUS_AVAILABLE'">
+              Dana bebas aman digunakan untuk kebutuhan operasional lembaga.
+            </template>
+            <template v-else-if="cashBridge?.status === 'COVERED_ACTIVE_ONLY'">
+              Kebutuhan program 2024–2026 terpenuhi; kas bebas tertahan kewajiban historis &amp; piutang.
+            </template>
+            <template v-else>
+              Saldo kas saat ini belum mencukupi kewajiban kegiatan aktif berjalan.
+            </template>
+          </p>
 
-          <div class="mt-4 pt-3 border-t border-[var(--line)] space-y-1.5 text-[length:var(--fs-xs)]">
+          <div class="mt-3.5 pt-2.5 border-t border-[var(--line)] space-y-1.5 text-[length:var(--fs-xs)]">
             <div class="flex items-center justify-between gap-2">
-              <span class="text-[var(--muted)]">Pendapatan Periode</span>
-              <span class="font-mono-num font-semibold text-[var(--credit-text)]">
-                {{ formatRupiah(dashboard.period_performance.period_revenue) }}
+              <span class="text-[var(--muted)]">Posisi Kas Bebas (Neto)</span>
+              <span
+                :class="[
+                  'font-mono-num font-bold',
+                  (cashBridge?.unrestrictedCents ?? 0n) >= 0n ? 'text-[var(--credit-text)]' : 'text-[var(--bad)]',
+                ]"
+              >
+                {{ formatRupiah(dashboard.cash_position.total_unrestricted_cash) }}
               </span>
             </div>
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-[var(--muted)]">Beban Periode</span>
-              <span class="font-mono-num font-semibold text-[var(--debit-text)]">
-                {{ formatRupiah(dashboard.period_performance.period_expense) }}
+            <div v-if="!cashBridge?.isBankFiltered" class="flex items-center justify-between gap-2">
+              <span class="text-[var(--muted)]">Sisa Kas Setelah Program Aktif</span>
+              <span
+                :class="[
+                  'font-mono-num font-bold',
+                  (cashBridge?.cashAfterActiveCents ?? 0n) >= 0n ? 'text-[var(--credit-text)]' : 'text-[var(--bad)]',
+                ]"
+              >
+                {{ formatRupiah(cashBridge?.cashAfterActiveStr ?? '0.00', { showPlus: true }) }}
+              </span>
+            </div>
+            <div v-if="cashBridge && cashBridge.netEconomicStr !== null" class="flex items-center justify-between gap-2">
+              <span class="text-[var(--muted)]">Proyeksi Likuiditas (+ Piutang &amp; Bon)</span>
+              <span
+                :class="[
+                  'font-mono-num font-semibold',
+                  parseMoneyToCents(cashBridge.netEconomicStr) >= 0n ? 'text-[var(--credit-text)]' : 'text-[var(--bad)]',
+                ]"
+              >
+                {{ formatRupiah(cashBridge.netEconomicStr, { showPlus: true }) }}
               </span>
             </div>
             <div class="flex items-center justify-between gap-2">
@@ -365,10 +477,18 @@ watch(
           <div class="text-[clamp(1.65rem,2.4vw,2rem)] font-bold tracking-tight mt-3.5 text-[var(--ink)] font-mono-num leading-[1.08]">
             {{ formatRupiah(dashboard.receivables_kpi.total_outstanding_amount) }}
           </div>
-          <div class="text-[length:var(--fs-xs)] text-[var(--muted)] mt-1">
-            Jatuh tempo:
-            <span class="font-mono-num font-semibold text-[var(--warn)]">
-              {{ formatRupiah(dashboard.receivables_kpi.total_overdue_amount) }}
+          <div class="text-[length:var(--fs-xs)] text-[var(--muted)] mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+            <span>
+              Jatuh tempo:
+              <span class="font-mono-num font-semibold text-[var(--warn)]">
+                {{ formatRupiah(dashboard.receivables_kpi.total_overdue_amount) }}
+              </span>
+            </span>
+            <span v-if="cashBridge?.employeeAdvancesStr && parseMoneyToCents(cashBridge.employeeAdvancesStr) > 0n">
+              Bon (1220):
+              <span class="font-mono-num font-semibold text-[var(--ink)]">
+                {{ formatRupiah(cashBridge.employeeAdvancesStr) }}
+              </span>
             </span>
           </div>
 
@@ -441,6 +561,40 @@ watch(
             >
               Dana 21xx: {{ dashboard.integrity_status.fund_subledger_status }}
             </StatusPill>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 lg:grid-cols-4 gap-3 mt-4 pt-3.5 border-t border-[var(--line)] text-[length:var(--fs-xs)]">
+          <div class="maarif-card-sub px-3 py-2">
+            <span class="block text-[var(--muted)]">Total Aset (Neraca)</span>
+            <span class="font-mono-num font-bold text-[length:var(--fs-md)] text-[var(--ink)]">
+              {{ formatRupiah(dashboard.financial_position.total_assets) }}
+            </span>
+          </div>
+          <div class="maarif-card-sub px-3 py-2">
+            <span class="block text-[var(--muted)]">Pendapatan Periode</span>
+            <span class="font-mono-num font-bold text-[length:var(--fs-md)] text-[var(--credit-text)]">
+              {{ formatRupiah(dashboard.period_performance.period_revenue) }}
+            </span>
+          </div>
+          <div class="maarif-card-sub px-3 py-2">
+            <span class="block text-[var(--muted)]">Beban Periode</span>
+            <span class="font-mono-num font-bold text-[length:var(--fs-md)] text-[var(--debit-text)]">
+              {{ formatRupiah(dashboard.period_performance.period_expense) }}
+            </span>
+          </div>
+          <div class="maarif-card-sub px-3 py-2">
+            <span class="block text-[var(--muted)]">Aset Neto Akhir (Ekuitas)</span>
+            <span
+              :class="[
+                'font-mono-num font-bold text-[length:var(--fs-md)]',
+                parseMoneyToCents(dashboard.financial_position.total_equity) >= 0n
+                  ? 'text-[var(--credit-text)]'
+                  : 'text-[var(--bad)]',
+              ]"
+            >
+              {{ formatRupiah(dashboard.financial_position.total_equity) }}
+            </span>
           </div>
         </div>
       </AppCard>

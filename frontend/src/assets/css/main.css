@@ -536,6 +536,21 @@ h3,
   transition: background-color 0.2s var(--ease), box-shadow 0.25s var(--ease);
 }
 
+.maarif-card--tone-good {
+  background: linear-gradient(180deg, rgba(22, 163, 74, 0.08) 0%, var(--card) 58%);
+  box-shadow: inset 0 0 0 1.5px rgba(22, 163, 74, 0.34), var(--sheen), var(--shadow);
+}
+
+.maarif-card--tone-warn {
+  background: linear-gradient(180deg, rgba(234, 179, 8, 0.11) 0%, var(--card) 58%);
+  box-shadow: inset 0 0 0 1.5px rgba(202, 138, 4, 0.42), var(--sheen), var(--shadow);
+}
+
+.maarif-card--tone-bad {
+  background: linear-gradient(180deg, rgba(225, 29, 72, 0.09) 0%, var(--card) 58%);
+  box-shadow: inset 0 0 0 1.5px rgba(225, 29, 72, 0.36), var(--sheen), var(--shadow);
+}
+
 .maarif-card-sub {
   background: var(--card-2);
   border-radius: calc(var(--radius) - 2px);

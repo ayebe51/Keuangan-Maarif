@@ -6,6 +6,7 @@ import { useCardLift, useHeroGridShimmer } from '@/composables/useMotionEffects'
 const props = withDefaults(
   defineProps<{
     variant?: 'default' | 'hero';
+    highlightTone?: 'good' | 'warn' | 'bad' | null;
     flush?: boolean;
     lift?: boolean;
     footerLabel?: string;
@@ -13,6 +14,7 @@ const props = withDefaults(
   }>(),
   {
     variant: 'default',
+    highlightTone: null,
     flush: false,
     lift: false,
     footerLabel: undefined,
@@ -34,6 +36,7 @@ useCardLift(cardRef, enableLift);
     ref="cardRef"
     :class="[
       isHero ? 'maarif-hero-card' : 'maarif-card',
+      !isHero && highlightTone ? `maarif-card--tone-${highlightTone}` : '',
       'flex flex-col min-w-0 overflow-hidden',
     ]"
     :data-lift="lift ? 'true' : undefined"
