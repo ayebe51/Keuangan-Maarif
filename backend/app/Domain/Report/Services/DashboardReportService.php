@@ -133,17 +133,37 @@ class DashboardReportService
         $notYetDueAr = (string) ($arSummary[AgingBucket::NOT_YET_DUE->value] ?? '0.00');
         $totalArOverdue = bcsub($totalArOutstanding, $notYetDueAr, 2);
 
+        $isBankFiltered = (bool) ($realCashSummary['is_bank_filtered'] ?? ($filter->bankAccountId !== null));
+        $unrestrictedCash = (string) ($realCashSummary['total_unrestricted_cash'] ?? '0.00');
+        $cashAfterActivePrograms = (string) ($realCashSummary['cash_after_active_programs'] ?? '0.00');
+
+        $liquidityStatus = match (true) {
+            $isBankFiltered => 'BANK_FILTERED',
+            bccomp($unrestrictedCash, '0.00', 2) > 0 => 'SURPLUS_AVAILABLE',
+            bccomp($cashAfterActivePrograms, '0.00', 2) > 0 => 'COVERED_ACTIVE_ONLY',
+            default => 'TIGHT_DEFICIT',
+        };
+
         return [
             'report_type' => 'dashboard',
             'as_of_date' => $asOfDate,
             'filters' => $filter->toArray(),
             'cash_position' => [
+                'is_bank_filtered' => $isBankFiltered,
                 'total_cash_and_bank_gl' => $realCashSummary['total_cash_and_bank_gl'] ?? '0.00',
                 'total_restricted_funds_21xx' => $realCashSummary['total_restricted_funds_21xx'] ?? '0.00',
+                'active_program_restricted_funds_21xx' => $realCashSummary['active_program_restricted_funds_21xx'] ?? ($realCashSummary['total_restricted_funds_21xx'] ?? '0.00'),
+                'historical_restricted_funds_21xx' => $realCashSummary['historical_restricted_funds_21xx'] ?? '0.00',
                 'total_fund_committed' => $realCashSummary['total_fund_committed'] ?? '0.00',
                 'total_fund_available' => $realCashSummary['total_fund_available'] ?? '0.00',
                 'total_unapplied_cash_2200' => $realCashSummary['total_unapplied_cash_2200'] ?? '0.00',
-                'total_unrestricted_cash' => $realCashSummary['total_unrestricted_cash'] ?? '0.00',
+                'total_unrestricted_cash' => $unrestrictedCash,
+                'spendable_free_cash' => $realCashSummary['spendable_free_cash'] ?? (bccomp($unrestrictedCash, '0.00', 2) > 0 ? $unrestrictedCash : '0.00'),
+                'cash_after_active_programs' => $cashAfterActivePrograms,
+                'receivables_1210_backing_21xx' => $realCashSummary['receivables_1210_backing_21xx'] ?? null,
+                'employee_advances_1220_kasbon' => $realCashSummary['employee_advances_1220_kasbon'] ?? null,
+                'net_economic_liquidity_with_ar_and_bon' => $realCashSummary['net_economic_liquidity_with_ar_and_bon'] ?? null,
+                'liquidity_status' => $liquidityStatus,
                 'gl_tie_out_variance' => $realCashSummary['gl_tie_out_variance'] ?? '0.00',
                 'is_tied_to_gl' => $isCashTied,
                 'by_cash_account' => $realCash['by_cash_account'] ?? [],

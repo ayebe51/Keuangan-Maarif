@@ -166,23 +166,48 @@ class RealCashBreakdownReportService
         $fundGlCheck = $this->fundGlReconciliationService->reconcile($orgId, $asOfDate, $actor, writeAudit: false);
 
         // 7. Pink Block Managerial Bridge ($I$1:$O$88 — Foundation Cut-Off & ISAK 35 transparency)
+        $historicalRestrictedFunds = '0.00';
+        foreach ($fundPosition['by_fund'] ?? [] as $fundRow) {
+            $fundCode = (string) ($fundRow['fund_code'] ?? '');
+            $legacyCode = (string) ($fundRow['legacy_code'] ?? '');
+            if (str_starts_with($fundCode, 'FND-HIST') || $legacyCode === '21xx') {
+                $historicalRestrictedFunds = bcadd(
+                    $historicalRestrictedFunds,
+                    (string) ($fundRow['gl_carrying_balance'] ?? '0.00'),
+                    2
+                );
+            }
+        }
+        $activeProgramRestrictedFunds = bcsub($totalRestrictedFunds, $historicalRestrictedFunds, 2);
+        $spendableFreeCash = bccomp($unrestrictedCash, '0.00', 2) > 0 ? $unrestrictedCash : '0.00';
+        $cashAfterActivePrograms = bcsub($totalCashGl, bcadd($activeProgramRestrictedFunds, $unappliedCash2200, 2), 2);
+        $isBankFiltered = $filter->bankAccountId !== null;
+
         $receivables1210 = $this->sumAssetBalancesByPrefix($cumulative, $orgId, '121');
         $employeeAdvances1220 = $this->sumAssetBalancesByPrefix($cumulative, $orgId, '122');
         $cashPoolCoveredByArOrEquityGap = bcsub($totalCashGl, $totalEarmarked, 2);
+        $netEconomicLiquidityWithArAndBon = $isBankFiltered
+            ? null
+            : bcsub(bcadd(bcadd($totalCashGl, $receivables1210, 2), $employeeAdvances1220, 2), $totalEarmarked, 2);
 
         $pinkBlockBreakdown = [
             'guideline_reference' => 'RINCIAN KAS RIIL ($I$1:$O$88 Blok Merah Muda)',
             'compartment_1_restricted_funds_21xx' => [
                 'total_accrual_liability_21xx' => $totalRestrictedFunds,
+                'active_program_restricted_funds_21xx' => $activeProgramRestrictedFunds,
+                'historical_restricted_funds_21xx' => $historicalRestrictedFunds,
                 'total_committed' => $totalFundCommitted,
                 'total_available_obligation' => $totalFundAvailable,
                 'note' => 'Liabilitas akrual dana program 21xx (termasuk porsi yang masih berbentuk Piutang Madrasah 1210 dan kewajiban historis).',
             ],
             'compartment_2_program_pools' => $fundPosition['by_program'] ?? [],
             'compartment_3_cash_and_non_cash_bridge' => [
+                'is_bank_filtered' => $isBankFiltered,
                 'gl_cash_and_bank_11xx' => $totalCashGl,
-                'receivables_1210_backing_21xx' => $receivables1210,
-                'employee_advances_1220_kasbon' => $employeeAdvances1220,
+                'spendable_free_cash' => $spendableFreeCash,
+                'cash_after_active_programs' => $cashAfterActivePrograms,
+                'receivables_1210_backing_21xx' => $isBankFiltered ? null : $receivables1210,
+                'employee_advances_1220_kasbon' => $isBankFiltered ? null : $employeeAdvances1220,
                 'unapplied_cash_2200' => $unappliedCash2200,
                 'net_unrestricted_cash_after_full_21xx' => $cashPoolCoveredByArOrEquityGap,
                 'economic_cash_plus_receivables_less_21xx_2200' => bcsub(
@@ -190,6 +215,7 @@ class RealCashBreakdownReportService
                     $totalEarmarked,
                     2
                 ),
+                'net_economic_liquidity_with_ar_and_bon' => $netEconomicLiquidityWithArAndBon,
             ],
         ];
 
@@ -198,12 +224,20 @@ class RealCashBreakdownReportService
             'as_of_date' => $asOfDate,
             'filters' => $filter->toArray(),
             'summary' => [
+                'is_bank_filtered' => $isBankFiltered,
                 'total_cash_and_bank_gl' => $totalCashGl,
                 'total_restricted_funds_21xx' => $totalRestrictedFunds,
+                'active_program_restricted_funds_21xx' => $activeProgramRestrictedFunds,
+                'historical_restricted_funds_21xx' => $historicalRestrictedFunds,
                 'total_fund_committed' => $totalFundCommitted,
                 'total_fund_available' => $totalFundAvailable,
                 'total_unapplied_cash_2200' => $unappliedCash2200,
                 'total_unrestricted_cash' => $unrestrictedCash,
+                'spendable_free_cash' => $spendableFreeCash,
+                'cash_after_active_programs' => $cashAfterActivePrograms,
+                'receivables_1210_backing_21xx' => $isBankFiltered ? null : $receivables1210,
+                'employee_advances_1220_kasbon' => $isBankFiltered ? null : $employeeAdvances1220,
+                'net_economic_liquidity_with_ar_and_bon' => $netEconomicLiquidityWithArAndBon,
                 'reconstructed_total' => $reconstructedTotal,
                 'gl_tie_out_variance' => $glTieOutVariance,
                 'is_tied_to_gl' => bccomp($glTieOutVariance, '0.00', 2) === 0,
