@@ -123,4 +123,15 @@ class OrganizationController extends Controller
             'data' => $organization,
         ]);
     }
+
+    /**
+     * Prevents physical hard delete of organizations to preserve financial audit trail integrity (GAP-P14-03).
+     */
+    public function destroy(Request $request, int $id): JsonResponse
+    {
+        return response()->json([
+            'message' => 'Penghapusan fisik (hard delete) organisasi dilarang untuk menjaga integritas jejak audit keuangan. Nonaktifkan organisasi melalui pembaruan status is_active.',
+            'error' => 'METHOD_NOT_ALLOWED',
+        ], 405);
+    }
 }

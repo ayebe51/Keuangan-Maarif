@@ -127,6 +127,10 @@ class UserController extends Controller
 
         $user = User::findOrFail($id);
 
+        if (! $currentUser->isSuperAdmin() && $user->isSuperAdmin()) {
+            return $this->denyPermission('Akses ditolak: Hanya SUPER_ADMIN yang dapat mengubah akun SUPER_ADMIN.');
+        }
+
         if (! $currentUser->isSuperAdmin() && (int) $currentUser->organization_id !== (int) $user->organization_id) {
             return response()->json([
                 'message' => 'Akses ditolak: Anda tidak memiliki izin mengedit user organisasi lain.',
@@ -153,6 +157,8 @@ class UserController extends Controller
         }
 
         $oldValues = $user->toArray();
+        $passwordChanged = false;
+        $deactivated = false;
 
         if (isset($validated['name'])) {
             $user->name = $validated['name'];
@@ -162,15 +168,23 @@ class UserController extends Controller
         }
         if (! empty($validated['password'])) {
             $user->password = Hash::make($validated['password']);
+            $passwordChanged = true;
         }
         if (array_key_exists('phone', $validated)) {
             $user->phone = $validated['phone'];
         }
         if (array_key_exists('is_active', $validated)) {
             $user->is_active = $validated['is_active'];
+            if ($validated['is_active'] === false) {
+                $deactivated = true;
+            }
         }
 
         $user->save();
+
+        if ($passwordChanged || $deactivated) {
+            $user->tokens()->delete();
+        }
 
         if (array_key_exists('roles', $validated)) {
             $user->syncRoles($validated['roles'] ?? []);
@@ -201,6 +215,10 @@ class UserController extends Controller
 
         $user = User::findOrFail($id);
 
+        if (! $currentUser->isSuperAdmin() && $user->isSuperAdmin()) {
+            return $this->denyPermission('Akses ditolak: Hanya SUPER_ADMIN yang dapat menghapus akun SUPER_ADMIN.');
+        }
+
         if (! $currentUser->isSuperAdmin() && (int) $currentUser->organization_id !== (int) $user->organization_id) {
             return response()->json([
                 'message' => 'Akses ditolak: Anda tidak memiliki izin menghapus user organisasi lain.',
@@ -214,6 +232,7 @@ class UserController extends Controller
         }
 
         $oldValues = $user->toArray();
+        $user->tokens()->delete();
         $user->delete();
 
         AuditService::log(
