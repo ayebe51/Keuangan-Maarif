@@ -44,13 +44,19 @@ Browser SPA ──HTTPS──▶ Nginx (TLS 1.2/1.3, HSTS, SPA fallback + proxy 
    npm ci
    npm run build
    ```
-4. Jalankan **Release Preflight Strict Mode** sebelum membuka akses user:
+4. Provisi **3 akun operasional resmi** (`Ketua`, `Sekretaris`, `Staff Keuangan`) dan nonaktifkan 5 akun demo lama tanpa menghapus riwayat FK/audit:
+   ```bash
+   cd backend
+   php artisan maarif:users:provision-operational --deactivate-legacy --password='<SANDI_AWAL_KUAT>' --reset-passwords
+   ```
+   *(Instruksikan masing-masing pengguna — Ketua, Sekretaris, dan Staff Keuangan — untuk segera mengganti kata sandinya secara mandiri melalui menu **Pengaturan -> Profil -> Ubah Kata Sandi Akun** (`POST /api/v1/auth/change-password`).)*
+5. Jalankan **Release Preflight Strict Mode** sebelum membuka akses user:
    ```bash
    cd backend
    php artisan maarif:db:backup --label=pre_cutover --prune
    php artisan maarif:release:preflight --strict-prod --json
    ```
-   Pastikan output menghasilkan `"status": "ready"` (exit code `0`).
+   Pastikan output menghasilkan `"status": "ready"` (exit code `0`, termasuk `strict_no_default_passwords: true`).
 
 ### 2.2 Konfigurasi Referensi Nginx (SPA + Laravel PHP-FPM + Security Headers)
 ```nginx
@@ -111,7 +117,7 @@ server {
 | Titik Pantau | Perintah / Endpoint | Ekspektasi Normal |
 | :--- | :--- | :--- |
 | **Liveness API Publik** | `GET /api/v1/health` | HTTP `200`, `{"status":"ok","checks":{"database":"ok"}}` tanpa kebocoran env |
-| **System Health Admin/Auditor** | `GET /api/v1/admin/system-health` (Bearer `SUPER_ADMIN` / `AUDITOR`) | PostgreSQL OK, migrasi `>= 56`, disk free sehat, `failed_jobs = 0`, periode aktif tampil |
+| **System Health Admin/Audit** | `GET /api/v1/admin/system-health` (Bearer `SUPER_ADMIN` / `SEKRETARIS` / `KETUA`) | PostgreSQL OK, migrasi `>= 56`, disk free sehat, `failed_jobs = 0`, periode aktif tampil |
 | **Queue Health CLI** | `php artisan maarif:queue:health --json` | `status: "healthy"`, `pending_jobs = 0`, `failed_jobs = 0`, exit code `0` |
 | **Preflight Berkala** | `php artisan maarif:release:preflight --strict-prod --json` | `status: "ready"`, varians GL `0.00`, backup terbaru SHA-256 valid |
 | **Log JSON Terstruktur** | `backend/storage/logs/maarif-structured-*.log`, `security-*.log`, `jobs-*.log` | Retensi 30d/90d/30d; pantau alert `401`/`403`/`429` dan `BACKGROUND_JOB_FAILED` |

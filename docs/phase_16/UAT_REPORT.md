@@ -88,10 +88,16 @@ Eksekusi langsung perintah `php artisan maarif:verify-reports-juli-2026 --no-ans
 | `php artisan maarif:verify-reports-juli-2026 --no-ansi` | **PASS** — `all_gates_passed: true`, `12/12` laporan, `402` jurnal, `unexplained_discrepancy: "0.00"` |
 | `P137ReportingTieOut` + `P138GoldenGateE2E` + `P141..P146` (SQLite) | **PASS** — **`21/21` tests**, `548` assertions (`56.004 ms`) |
 | `PostgreSqlP142..P146` + `P152..P154` (Live PostgreSQL 16.11) | **PASS** — **`12/12` tests**, `325` assertions (`20.405 ms`) |
-| `cd frontend; npm test` (Vitest) | **PASS** — **`11/11` files, `40/40` tests** (`7.10s`) |
+| `cd frontend; npm test` (Vitest) | **PASS** — **`11/11` files, `42/42` tests** (termasuk 2 regression test UAT-01..04) |
+| Live Browser UAT & Playwright (`phase14.e2e.spec.ts`) | **PASS** — `6/6 PASS` (`3.4m`, `0` console/5xx error) + verifikasi ulang live Chrome pada `/funds`, `/receivables`, `/reconciliations`, & `/reports` Drill-Down 4-Level |
 | Dual PostgreSQL Cleanliness (`verify_pg_clean.php`) | **PASS** — `maarif_keuangan` & `maarif_keuangan_test` identik (`56` tabel/migrasi, `8/8` trigger `O`, `114` CHECK, `2026-07` `open`) |
 
-*(Catatan: Live browser Playwright `phase14.e2e.spec.ts` `6/6 PASS` terhadap API hardened `8001` + Vite `5174` telah diverifikasi pada `P15.8` dan akan diulang final pada `P16.6` sebelum penutupan fase.)*
+### 6.1 Catatan Remediasi UAT Interaktif
+Selama uji coba interaktif langsung di browser Chrome terhadap `maarif_keuangan`, ditemukan dan langsung diperbaiki **4 ketidaksesuaian binding field API pada UI**:
+1. [FundMasterPanel.vue](file:///d:/apss-source/Keuangan%20maarif/frontend/src/components/funds/FundMasterPanel.vue) (`UAT-01`): diselaraskan membaca `allocated`/`committed`/`disbursed`/`returned` dan `reconciliation_status: "BALANCED"` (`Rp 2.160.741.932,00` dialokasikan / `Rp 221.858.450,00` dicairkan / `Rp 1.938.883.482,00` tersedia, pill `Tie-Out 100% Seimbang (21xx)`).
+2. [CreditAndAgingPanel.vue](file:///d:/apss-source/Keuangan%20maarif/frontend/src/components/receivables/CreditAndAgingPanel.vue) (`UAT-02`): diselaraskan membaca `reconciliation_status: "BALANCED"` (pill `Tie-Out 100% Seimbang (1210)`).
+3. [ReconciliationsView.vue](file:///d:/apss-source/Keuangan%20maarif/frontend/src/views/reconciliations/ReconciliationsView.vue) (`UAT-03`): diselaraskan membaca `bank_balance`/`book_balance`/`difference` (`Rp 672.378.216,00` Giro 304, `Rp 494.968.241,80` Tabungan 538, `Rp 102.043.930,20` Giro 308, `Rp 96.845.917,00` Kas Tunai, selisih `Rp 0,00`).
+4. [ForensicDrillDownDrawer.vue](file:///d:/apss-source/Keuangan%20maarif/frontend/src/components/reports/ForensicDrillDownDrawer.vue) (`UAT-04`): diselaraskan merender terstruktur seluruh Level 1–4 dari `ReportDrillDownService` (`account`/`fund`/`receivable`/`journal_entry`/`bank_transaction`, `movements`, dan `evidence_chain`).
 
 ---
 
@@ -102,7 +108,6 @@ Eksekusi langsung perintah `php artisan maarif:verify-reports-juli-2026 --no-ans
 
 | Peran Stakeholder | Nama Pejabat / Verifikator | Keputusan (`APPROVED` / `REVISION`) | Tanggal & Tanda Tangan |
 | :--- | :--- | :---: | :--- |
-| **Ketua / Pimpinan LP Ma’arif PCNU Cilacap** | _____________________________ | `[ ] APPROVED`  `[ ] REVISION` | _______________________ |
-| **Bendahara / Accounting Owner** | _____________________________ | `[ ] APPROVED`  `[ ] REVISION` | _______________________ |
-| **Staf Operator Keuangan** | _____________________________ | `[ ] APPROVED`  `[ ] REVISION` | _______________________ |
-| **Tim Auditor / Pengawas Internal** | _____________________________ | `[ ] APPROVED`  `[ ] REVISION` | _______________________ |
+| **Ketua LP Ma’arif NU PCNU Cilacap (`ketua@maarif-cilacap.org`)** | _____________________________ | `[ ] APPROVED`  `[ ] REVISION` | _______________________ |
+| **Sekretaris LP Ma’arif NU PCNU Cilacap (`sekretaris@maarif-cilacap.org`)** | _____________________________ | `[ ] APPROVED`  `[ ] REVISION` | _______________________ |
+| **Staff Keuangan LP Ma’arif NU PCNU Cilacap (`keuangan@maarif-cilacap.org`)** | _____________________________ | `[ ] APPROVED`  `[ ] REVISION` | _______________________ |

@@ -30,11 +30,11 @@ Seluruh angka pada periode Golden Baseline **Juli 2026 (`2026-07`)** telah diver
 - **11 Rute SPA Vue 3 (4 Grup Navigasi):** Dashboard, Transaksi & Klasifikasi, Approval & Jurnal, Piutang Madrasah, Dana & Alokasi, Rekonsiliasi Bank, Laporan Keuangan, Master Data, Periode & Saldo Awal, Pengguna & Audit, dan Pengaturan (Tampilan, Profil & Preferensi).
 - **Impor Bank Idempoten & Guard Keamanan Upload:** Mendukung CSV & XLSX (rekening BRI Giro `308`, Giro `304`, Tabungan `538`, dan Kas Tunai `1101`) dengan validasi duplikasi file SHA-256 (`409`) serta penolakan `.xlsx` Zip-Bomb, macro `vbaProject.bin`, dan XXE (`422`).
 - **12 Laporan Resmi & Forensic Drill-Down 4 Level:** Dashboard, Buku Bank, Jurnal Umum, Buku Besar, Neraca Saldo, Ringkasan Piutang, Aging Piutang, Alokasi & Realisasi Dana, Ringkasan Rekonsiliasi Bank, Neraca, Arus Kas, dan Rincian Kas Riil, lengkap dengan ekspor **PDF & XLSX** dan penelusuran dari laporan -> jurnal -> transaksi bisnis -> baris sumber bank mentah.
-- **7 Role RBAC & Multi-Tenant Isolation:** `SUPER_ADMIN`, `ACCOUNTING_ADMIN`, `ACCOUNTING_OPERATOR`, `RECONCILER`, `APPROVER`, `REPORT_VIEWER`, dan `AUDITOR`.
+- **3 Peran Operasional Resmi & Pemisahan Maker-Checker (`DEC-002`):** `KETUA` (monitoring eksekutif + approval cadangan), `SEKRETARIS` (checker utama, tutup buku, manajemen pengguna & audit), dan `STAFF_KEUANGAN` (operasional maker penuh tanpa approval/posting/close/user admin) — dilengkapi fitur ubah kata sandi mandiri (`POST /api/v1/auth/change-password`) dan proteksi anti-lockout/anti-hard-delete pengguna bersejarah. *(7 peran teknis lama tetap dipertahankan di kode untuk backward-compatibility test suite, sementara 5 akun demo lama dinonaktifkan secara aman pada database utama).*
 
 ### 2.3 Hardening Produksi & Utilitas Operasional (`Phase 15` & `Phase 16`)
 - **Performa & Keamanan API:** `8` indeks komposit tenant PostgreSQL (Migrasi #56), named rate limiters (`auth-login`, `bank-import`, `batch-mutation`, `report-export`), token Sanctum TTL `480` menit, HTTP security headers global (`nosniff`, `DENY`, CSP, `no-store`, conditional HSTS, `TRUSTED_PROXIES`), dan structured JSON logs (`json_structured`, `security`, `jobs`).
-- **Endpoint & Command Operasional (`11` Perintah `maarif:*`):** Termasuk `GET /api/v1/health`, `GET /api/v1/admin/system-health`, `maarif:queue:health`, `maarif:queue:prune-failed`, `maarif:db:backup` (GFS harian `02:00 WIB`), `maarif:db:restore-drill` (RTO terukur `3.894 ms`), dan `maarif:release:preflight`.
+- **Endpoint & Command Operasional (`12` Perintah `maarif:*`):** Termasuk `GET /api/v1/health`, `GET /api/v1/admin/system-health`, `POST /api/v1/auth/change-password`, `maarif:users:provision-operational`, `maarif:queue:health`, `maarif:queue:prune-failed`, `maarif:db:backup` (GFS harian `02:00 WIB`), `maarif:db:restore-drill` (RTO terukur `3.894 ms`), dan `maarif:release:preflight` (termasuk deteksi kata sandi default lemah).
 
 ---
 
@@ -52,8 +52,8 @@ Seluruh angka pada periode Golden Baseline **Juli 2026 (`2026-07`)** telah diver
 | :--- | :--- |
 | **API Surface & Database Migrations** | `236` endpoint `/api/v1/*`, `56` tabel & `56` migrasi PostgreSQL 16.11 |
 | **Database Hardening Controls** | `8/8` trigger immutability aktif (`O`), `114` CHECK constraints |
-| **Backend PHPUnit Full Suite** | `877/877 PASS` (`6.736` assertions, `0` failed, `0` skipped) |
-| **Frontend Vitest & TypeScript** | `vue-tsc` `0` error, Vitest `40/40 PASS` (`11` files), `vite build` PASS |
+| **Backend PHPUnit Full Suite** | `883/883 PASS` (`6.825` assertions, `0` failed, `0` skipped) |
+| **Frontend Vitest & TypeScript** | `vue-tsc` `0` error, Vitest `46/46 PASS` (`12` files), `vite build` PASS |
 | **RYUX UI Design Compliance** | `98 files scanned: 0 fail, 0 warn` |
 | **12 Official Reports Tie-Out (Juli 2026)** | `all_gates_passed: true`, `unexplained_discrepancy: "0.00"` |
 | **PostgreSQL Restore Drill RTO** | `3.894 ms` (`maarif_keuangan` dump, `cleaned_up: true`) |

@@ -82,8 +82,8 @@ Sesuai [OPEN_DECISIONS.md](file:///d:/apss-source/Keuangan%20maarif/docs/decisio
 | **`D3`** | Mapping Legacy Code `5000` & `2500` | Ditandai `LEGACY_MIXED`; wajib tinjauan manual sebelum posting (`D-P13-06`) | `[ ] CONFIRM SAFE DEFAULT` `[ ] UBAH` |
 | **`D4`** | Revenue vs AR Settlement (Bank IN) | Prioritaskan potong Piutang (`1210`) jika ada invoice/counterparty match; lainnya ke antrean klasifikasi | `[ ] CONFIRM SAFE DEFAULT` `[ ] UBAH` |
 | **`D5`** | Kebijakan Overpayment Piutang | **BLOCK** alokasi melebihi outstanding; selisih diisolasi ke `2200` (Unapplied Cash) | `[ ] CONFIRM SAFE DEFAULT` `[ ] UBAH` |
-| **`D6`** | Materiality Threshold Adjustment | Threshold = `Rp 0` — seluruh jurnal adjustment wajib disetujui `APPROVER` | `[ ] CONFIRM SAFE DEFAULT` `[ ] UBAH` |
-| **`D7`** | Matriks Persetujuan Role | Pemisahan tegas Maker (`OPERATOR`) dan Checker (`APPROVER`) tanpa self-approval | `[ ] CONFIRM SAFE DEFAULT` `[ ] UBAH` |
+| **`D6`** | Materiality Threshold Adjustment | Threshold = `Rp 0` — seluruh jurnal adjustment wajib disetujui Checker (`SEKRETARIS` / `KETUA`) | `[ ] CONFIRM SAFE DEFAULT` `[ ] UBAH` |
+| **`D7`** | Matriks Persetujuan Role | Pemisahan tegas 3 peran operasional: Maker (`STAFF_KEUANGAN`), Checker Utama (`SEKRETARIS`), & Checker Cadangan/Monitoring (`KETUA`) tanpa self-approval (`DEC-002`) | `[ ] CONFIRM SAFE DEFAULT` `[ ] UBAH` |
 | **`D8`** | Kebijakan Retensi Backup & Target RPO/RTO | Backup harian `02:00` WIB + retensi GFS (`14d`/`8w`/`12m`, `min_keep=3`) + RTO terukur `3.894 ms` | `[ ] CONFIRM SAFE DEFAULT` `[ ] UBAH` |
 | **`D9`** | Format Pelaporan Akhir | Total & drill-down 100% cocok (`0.00`), layout PDF/XLSX mengikuti template aplikasi kanonikal | `[ ] CONFIRM SAFE DEFAULT` `[ ] UBAH` |
 | **`D10`** | Klasifikasi Arus Kas | Mengikuti kategori `LAP. ARUS KAS` workbook Juli 2026 | `[ ] CONFIRM SAFE DEFAULT` `[ ] UBAH` |
