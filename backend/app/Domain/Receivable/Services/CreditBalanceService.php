@@ -689,7 +689,8 @@ class CreditBalanceService
 
             // Update invoice balance & status deterministically
             $newPaid = Money::of($invoice->paid_amount)->add($requested);
-            $newOutstanding = Money::of($invoice->original_amount)->subtract($newPaid);
+            $waived = Money::of($invoice->waived_amount ?? '0.00');
+            $newOutstanding = Money::of($invoice->original_amount)->subtract($newPaid)->subtract($waived);
             $invoice->paid_amount = $newPaid->getAmount();
             $invoice->outstanding_amount = $newOutstanding->getAmount();
             $invoice->status = $newOutstanding->isZero() ? InvoiceStatus::PAID : InvoiceStatus::PARTIALLY_PAID;

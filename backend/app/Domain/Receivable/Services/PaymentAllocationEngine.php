@@ -377,7 +377,8 @@ class PaymentAllocationEngine
 
                 // Update Invoice Balance & Status Deterministically
                 $newPaid = Money::of($invoice->paid_amount)->add($allocatedAmount);
-                $newOutstanding = Money::of($invoice->original_amount)->subtract($newPaid);
+                $waived = Money::of($invoice->waived_amount ?? '0.00');
+                $newOutstanding = Money::of($invoice->original_amount)->subtract($newPaid)->subtract($waived);
                 if ($newOutstanding->isNegative()) {
                     throw new InsufficientOutstandingAmountException(
                         $allocatedAmount->getAmount(),
@@ -657,7 +658,8 @@ class PaymentAllocationEngine
 
             // Deterministically settle invoice to PAID (outstanding = 0.00)
             $newPaid = Money::of($invoice->paid_amount)->add($allocatedAmount);
-            $newOutstanding = Money::of($invoice->original_amount)->subtract($newPaid);
+            $waived = Money::of($invoice->waived_amount ?? '0.00');
+            $newOutstanding = Money::of($invoice->original_amount)->subtract($newPaid)->subtract($waived);
             if ($newOutstanding->isNegative()) {
                 throw new InsufficientOutstandingAmountException(
                     $allocatedAmount->getAmount(),
@@ -788,7 +790,8 @@ class PaymentAllocationEngine
             if ($newPaid->isNegative()) {
                 $newPaid = Money::zero();
             }
-            $newOutstanding = Money::of($invoice->original_amount)->subtract($newPaid);
+            $waived = Money::of($invoice->waived_amount ?? '0.00');
+            $newOutstanding = Money::of($invoice->original_amount)->subtract($newPaid)->subtract($waived);
             $invoice->paid_amount = $newPaid->getAmount();
             $invoice->outstanding_amount = $newOutstanding->getAmount();
             $invoice->status = $newPaid->isZero() ? InvoiceStatus::ISSUED : InvoiceStatus::PARTIALLY_PAID;

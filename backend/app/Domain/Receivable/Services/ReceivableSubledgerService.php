@@ -290,6 +290,78 @@ class ReceivableSubledgerService
     }
 
     /**
+     * Appends an authorized WAIVER credit entry to the receivable subledger.
+     * Guaranteed immutable and append-only.
+     */
+    public function recordWaiver(
+        Receivable $invoice,
+        string $amount,
+        string $waiverDate,
+        string $waiverNumber,
+        string $legalBasisDocument,
+        ?int $journalEntryId,
+        User $actor,
+        int $waiverId
+    ): ReceivableLedgerEntry {
+        return DB::transaction(function () use (
+            $invoice,
+            $amount,
+            $waiverDate,
+            $waiverNumber,
+            $legalBasisDocument,
+            $journalEntryId,
+            $actor,
+            $waiverId
+        ) {
+            $orgId = $invoice->organization_id;
+            $counterpartyId = $invoice->counterparty_id;
+
+            $lastEntry = ReceivableLedgerEntry::withoutGlobalScopes()
+                ->where('organization_id', $orgId)
+                ->where('counterparty_id', $counterpartyId)
+                ->orderByDesc('id')
+                ->lockForUpdate()
+                ->first();
+
+            $prevBalance = $lastEntry ? (string) $lastEntry->running_balance : '0.00';
+            $credit = Money::of($amount)->getAmount();
+            $newBalance = bcsub($prevBalance, $credit, 2);
+            if (bccomp($newBalance, '0.00', 2) < 0) {
+                $newBalance = '0.00';
+            }
+
+            $entry = ReceivableLedgerEntry::create([
+                'organization_id' => $orgId,
+                'receivable_id' => $invoice->id,
+                'counterparty_id' => $counterpartyId,
+                'entry_date' => $waiverDate,
+                'entry_type' => ReceivableLedgerEntryType::WAIVER,
+                'debit_amount' => '0.00',
+                'credit_amount' => $credit,
+                'running_balance' => $newBalance,
+                'reference_type' => 'receivable_waivers',
+                'reference_id' => $waiverId,
+                'journal_entry_id' => $journalEntryId,
+                'notes' => "Pembebasan piutang {$waiverNumber} (SK: {$legalBasisDocument}) untuk tagihan {$invoice->receivable_number}",
+                'created_by' => $actor->id,
+                'created_at' => now(),
+            ]);
+
+            AuditService::log(
+                action: 'RECEIVABLE_SUBLEDGER_WAIVER_RECORDED',
+                modelType: ReceivableLedgerEntry::class,
+                modelId: $entry->id,
+                newValues: $entry->toArray(),
+                notes: "Mutasi subledger KREDIT (Pembebasan Piutang) Rp {$credit} dicatat untuk invoice #{$invoice->id} ({$waiverNumber}). Saldo berjalan: Rp {$newBalance}",
+                userId: $actor->id,
+                organizationId: $orgId
+            );
+
+            return $entry;
+        });
+    }
+
+    /**
      * Gets current or historical running balance of a counterparty.
      */
     public function getRunningBalance(int $organizationId, int $counterpartyId, ?string $asOfDate = null): string

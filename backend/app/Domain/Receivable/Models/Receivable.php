@@ -35,6 +35,7 @@ class Receivable extends Model
         'discount_amount',
         'original_amount',
         'paid_amount',
+        'waived_amount',
         'outstanding_amount',
         'status',
         'description',
@@ -53,6 +54,7 @@ class Receivable extends Model
         'discount_amount' => 'decimal:2',
         'original_amount' => 'decimal:2',
         'paid_amount' => 'decimal:2',
+        'waived_amount' => 'decimal:2',
         'outstanding_amount' => 'decimal:2',
         'issue_date' => 'date:Y-m-d',
         'due_date' => 'date:Y-m-d',
@@ -93,6 +95,11 @@ class Receivable extends Model
     public function allocations(): HasMany
     {
         return $this->hasMany(ReceivableAllocation::class, 'receivable_id');
+    }
+
+    public function waivers(): HasMany
+    {
+        return $this->hasMany(ReceivableWaiver::class, 'receivable_id');
     }
 
     public function postedJournalEntry(): BelongsTo
@@ -152,7 +159,8 @@ class Receivable extends Model
         }
 
         $paid = (string) ($this->paid_amount ?? '0.00');
-        $outstanding = bcsub($original, $paid, 2);
+        $waived = (string) ($this->waived_amount ?? '0.00');
+        $outstanding = bcsub(bcsub($original, $paid, 2), $waived, 2);
         if (bccomp($outstanding, '0.00', 2) < 0) {
             $outstanding = '0.00';
         }
