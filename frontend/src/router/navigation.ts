@@ -12,6 +12,7 @@ import {
   Receipt,
   Settings,
   ShieldCheck,
+  Users,
   Wallet,
 } from 'lucide-vue-next';
 
@@ -70,6 +71,15 @@ export const NAV_ITEMS: NavItem[] = [
     to: '/tuition',
     icon: GraduationCap,
     permissions: ['tuition.view', 'report.view'],
+  },
+  {
+    id: 'payroll',
+    label: 'Absensi & Honor Staff',
+    subtitle: 'Absensi harian, skema honor, slip PDF & kontrol utang 2300',
+    group: 'Subledger & Kontrol',
+    to: '/payroll',
+    icon: Users,
+    permissions: ['payroll.view'],
   },
   {
     id: 'funds',

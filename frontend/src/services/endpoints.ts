@@ -271,4 +271,58 @@ export const API_ENDPOINTS = {
       exportMatrix: '/tuition/reports/matrix/export',
     },
   },
+  payroll: {
+    staff: {
+      index: '/payroll/staff',
+      store: '/payroll/staff',
+      update: (id: number) => `/payroll/staff/${id}`,
+    },
+    components: {
+      index: '/payroll/components',
+      store: '/payroll/components',
+      update: (id: number) => `/payroll/components/${id}`,
+    },
+    schemes: {
+      index: '/payroll/schemes',
+      store: '/payroll/schemes',
+      submit: (id: number) => `/payroll/schemes/${id}/submit`,
+      approve: (id: number) => `/payroll/schemes/${id}/approve`,
+      reject: (id: number) => `/payroll/schemes/${id}/reject`,
+    },
+    assignments: {
+      index: '/payroll/assignments',
+      store: '/payroll/assignments',
+      approve: (id: number) => `/payroll/assignments/${id}/approve`,
+    },
+    attendance: {
+      periods: '/payroll/attendance/periods',
+      records: (periodId: number) => `/payroll/attendance/periods/${periodId}/records`,
+      bulkUpsert: (periodId: number) => `/payroll/attendance/periods/${periodId}/bulk-upsert`,
+      import: (periodId: number) => `/payroll/attendance/periods/${periodId}/import`,
+      submit: (periodId: number) => `/payroll/attendance/periods/${periodId}/submit`,
+      approve: (periodId: number) => `/payroll/attendance/periods/${periodId}/approve`,
+      reopen: (periodId: number) => `/payroll/attendance/periods/${periodId}/reopen`,
+    },
+    runs: {
+      index: '/payroll/runs',
+      store: '/payroll/runs',
+      show: (id: number) => `/payroll/runs/${id}`,
+      approveAndPost: (id: number) => `/payroll/runs/${id}/approve-and-post`,
+      cancel: (id: number) => `/payroll/runs/${id}/cancel`,
+      slipPdf: (runId: number, itemId: number) => `/payroll/runs/${runId}/items/${itemId}/slip-pdf`,
+      batchSlipsPdf: (runId: number) => `/payroll/runs/${runId}/slips-pdf`,
+    },
+    mySlips: {
+      index: '/payroll/my-slips',
+      pdf: (itemId: number) => `/payroll/my-slips/${itemId}/pdf`,
+    },
+    disbursements: {
+      index: '/payroll/disbursements',
+      store: '/payroll/disbursements',
+      approveAndPost: (id: number) => `/payroll/disbursements/${id}/approve-and-post`,
+      linkBankTransaction: (id: number) => `/payroll/disbursements/${id}/link-bank-transaction`,
+      exportXlsx: (id: number) => `/payroll/disbursements/${id}/export-xlsx`,
+    },
+    reconciliation: '/payroll/reconciliation',
+  },
 } as const;
