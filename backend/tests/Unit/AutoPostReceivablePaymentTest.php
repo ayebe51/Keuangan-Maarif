@@ -371,4 +371,134 @@ class AutoPostReceivablePaymentTest extends TestCase
         $this->assertSame(AutoPostDecisionOutcome::ALREADY_POSTED->value, $replay['outcome']);
         $this->assertEquals(1, ReceivableAllocation::withoutGlobalScopes()->where('receivable_id', $invoice->id)->count());
     }
+
+    public function test_auto_post_respects_all_11_gates_even_on_exact_invoice_match(): void
+    {
+        // 1. Unapproved rule -> BLOCKED
+        $inv1 = $this->createIssuedInvoice('500000.00');
+        $unapprovedRule = $this->createApprovedRule(['approved_by' => null, 'approved_at' => null]);
+        $tx1 = $this->createIncomingReceivableTx($unapprovedRule, '500000.00', "Bayar {$inv1->receivable_number}");
+        $this->matchingService->matchBusinessTransaction($tx1);
+        $eval1 = $this->policy->evaluate($tx1->fresh());
+        $this->assertFalse($eval1->isEligible());
+        $this->assertSame('RULE_NOT_APPROVED', $eval1->reasonCode);
+
+        // 2. Amount exceeds max_auto_post_amount -> REQUIRES_HUMAN_REVIEW
+        $inv2 = $this->createIssuedInvoice('2000000.00');
+        $lowLimitRule = $this->createApprovedRule(['max_auto_post_amount' => '1000000.00']);
+        $tx2 = $this->createIncomingReceivableTx($lowLimitRule, '2000000.00', "Bayar {$inv2->receivable_number}");
+        $this->matchingService->matchBusinessTransaction($tx2);
+        $eval2 = $this->policy->evaluate($tx2->fresh());
+        $this->assertFalse($eval2->isEligible());
+        $this->assertSame(AutoPostDecisionOutcome::REQUIRES_HUMAN_REVIEW, $eval2->outcome);
+        $this->assertSame('AMOUNT_EXCEEDS_THRESHOLD', $eval2->reasonCode);
+
+        // 3. Transaction maker equals rule approver (SoD violation) -> BLOCKED
+        $inv3 = $this->createIssuedInvoice('400000.00');
+        $validRule = $this->createApprovedRule();
+        $tx3 = $this->createIncomingReceivableTx($validRule, '400000.00', "Bayar {$inv3->receivable_number}", importer: $this->ruleApprover);
+        $this->matchingService->matchBusinessTransaction($tx3);
+        $eval3 = $this->policy->evaluate($tx3->fresh());
+        $this->assertFalse($eval3->isEligible());
+        $this->assertSame('TRANSACTION_MAKER_IS_RULE_APPROVER', $eval3->reasonCode);
+
+        // 4. Closed fiscal period -> BLOCKED (closePeriod locks transactions with PERIOD_LOCKED)
+        $inv4 = $this->createIssuedInvoice('300000.00');
+        $tx4 = $this->createIncomingReceivableTx($validRule, '300000.00', "Bayar {$inv4->receivable_number}");
+        $this->matchingService->matchBusinessTransaction($tx4);
+        app(FiscalPeriodService::class)->closePeriod($this->periodMar, $this->ruleCreator);
+        $eval4 = $this->policy->evaluate($tx4->fresh());
+        $this->assertFalse($eval4->isEligible());
+        $this->assertSame('PERIOD_LOCKED', $eval4->reasonCode);
+    }
+
+    public function test_rule_r06_rejects_receivable_payment_draft_crediting_revenue_4100(): void
+    {
+        $invoice = $this->createIssuedInvoice('600000.00');
+        $rule = $this->createApprovedRule();
+        $tx = $this->createIncomingReceivableTx($rule, '600000.00', "Bayar {$invoice->receivable_number}");
+        $this->matchingService->matchBusinessTransaction($tx);
+        $tx->refresh();
+
+        // Tampered draft journal crediting Revenue 4100 instead of Receivable 1210
+        $postingService = app(JournalPostingService::class);
+        $badDraft = $postingService->createDraft([
+            'organization_id' => $this->orgA->id,
+            'entry_date' => '2026-03-10',
+            'entry_type' => JournalEntry::TYPE_RECEIPT,
+            'description' => 'Tampered revenue credit on AR payment',
+            'lines' => [
+                ['account_id' => $this->accBank->id, 'debit' => '600000.00', 'credit' => '0.00'],
+                ['account_id' => $this->accRev->id, 'debit' => '0.00', 'credit' => '600000.00', 'receivable_id' => $invoice->id],
+            ],
+        ], $this->operator);
+
+        JournalEntrySource::create([
+            'organization_id' => $this->orgA->id,
+            'journal_entry_id' => $badDraft->id,
+            'source_type' => JournalEntrySource::TYPE_BUSINESS_TRANSACTION,
+            'source_id' => $tx->id,
+            'business_transaction_id' => $tx->id,
+            'leg_role' => JournalEntrySource::ROLE_PRIMARY,
+        ]);
+
+        // Policy rejects with RECEIVABLE_PAYMENT_REVENUE_VIOLATION
+        $eval = $this->policy->evaluate($tx);
+        $this->assertFalse($eval->isEligible());
+        $this->assertSame('RECEIVABLE_PAYMENT_REVENUE_VIOLATION', $eval->reasonCode);
+
+        // Single Accounting Core ALSO rejects server-side
+        $auth = AutomationPostingAuthorization::fromEntities($badDraft, $tx, $rule);
+        $this->expectException(InvalidAutomationAuthorizationException::class);
+        $this->expectExceptionMessage('Rule R06');
+        $postingService->postSystemAutomated($badDraft, $auth);
+    }
+
+    public function test_cross_tenant_invoice_number_is_never_matched_and_cross_tenant_pointer_fails_closed(): void
+    {
+        // Create Org B invoice
+        TenantContext::setTenantId($this->orgB->id);
+        $periodB = FiscalPeriod::where('organization_id', $this->orgB->id)->firstOrFail();
+        $schoolB = Counterparty::create([
+            'organization_id' => $this->orgB->id,
+            'name' => 'MI Organisasi B',
+            'code' => 'MI-ORGB-01',
+            'role' => Counterparty::ROLE_SCHOOL,
+            'is_active' => true,
+        ]);
+        $invoiceOrgB = Receivable::create([
+            'organization_id' => $this->orgB->id,
+            'fiscal_period_id' => $periodB->id,
+            'counterparty_id' => $schoolB->id,
+            'receivable_number' => 'INV/LPM/2/2026/03/00099',
+            'receivable_type' => 'school_fee',
+            'issue_date' => '2026-03-01',
+            'due_date' => '2026-03-20',
+            'original_amount' => '852000.00',
+            'outstanding_amount' => '852000.00',
+            'status' => InvoiceStatus::ISSUED,
+        ]);
+
+        // Back in Org A: bank transfer quotes Org B's invoice number
+        TenantContext::setTenantId($this->orgA->id);
+        $rule = $this->createApprovedRule();
+        $tx = $this->createIncomingReceivableTx($rule, '852000.00', "TRF {$invoiceOrgB->receivable_number}");
+
+        $match = $this->matchingService->matchBusinessTransaction($tx);
+        $this->assertFalse($match->isExactMatch());
+        $this->assertEquals(ReceivableMatchStatus::UNMATCHED, $match->status);
+        $this->assertSame('INVOICE_NOT_FOUND', $match->reasonCode);
+
+        // Even if matched_receivable_id were tampered directly in DB, policy fails closed with TENANT_MISMATCH
+        DB::table('business_transactions')->where('id', $tx->id)->update([
+            'matched_receivable_id' => $invoiceOrgB->id,
+            'receivable_match_status' => ReceivableMatchStatus::EXACT_MATCH->value,
+            'auto_post_eligible' => true,
+        ]);
+
+        $eval = $this->policy->evaluate($tx->fresh());
+        $this->assertFalse($eval->isEligible());
+        $this->assertSame(AutoPostDecisionOutcome::PERMANENT_FAILURE, $eval->outcome);
+        $this->assertSame('TENANT_MISMATCH', $eval->reasonCode);
+    }
 }
