@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="id" data-theme="dark" data-surface="solid" data-density="comfortable" data-motion="full">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark light" />
+    <meta name="theme-color" content="#0c0c0b" />
+    <script>
+      /* Pre-paint theme & appearance initialization to avoid FOUC */
+      (function (d) {
+        var resolved = 'dark';
+        try {
+          var raw = localStorage.getItem('maarif_appearance');
+          if (raw) {
+            var data = JSON.parse(raw);
+            if (data && typeof data === 'object') {
+              if (data.theme === 'light') {
+                resolved = 'light';
+              } else if (data.theme === 'system') {
+                resolved = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+              }
+              if (data.surface === 'glass' || data.surface === 'solid') d.dataset.surface = data.surface;
+              if (data.density === 'compact' || data.density === 'comfortable') d.dataset.density = data.density;
+              if (data.motion === 'calm' || data.motion === 'full') d.dataset.motion = data.motion;
+              if (data.head === 'oswald' || data.head === 'urbanist') d.dataset.head = data.head;
+              if (data.vars && typeof data.vars === 'object') {
+                Object.keys(data.vars).forEach(function (k) {
+                  d.style.setProperty(k, String(data.vars[k]));
+                });
+                if (data.vars['--side']) {
+                  var tcMeta = document.querySelector('meta[name="theme-color"]');
+                  if (tcMeta) tcMeta.setAttribute('content', String(data.vars['--side']));
+                }
+              }
+            }
+          } else {
+            var stored = localStorage.getItem('maarif_theme_mode');
+            if (stored === 'light') {
+              resolved = 'light';
+            } else if (stored === 'system') {
+              resolved = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+            }
+          }
+        } catch (e) {
+          /* localStorage blocked fallback */
+        }
+        d.dataset.theme = resolved;
+      })(document.documentElement);
+    </script>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Sistem Keuangan — LP Ma'arif NU PCNU Cilacap</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,40 @@
+{
+  "name": "maarif-keuangan-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --configLoader native",
+    "build": "vue-tsc --noEmit && vite build --configLoader native",
+    "preview": "vite preview --configLoader native",
+    "typecheck": "vue-tsc --noEmit",
+    "test": "vitest run --configLoader native",
+    "test:watch": "vitest --configLoader native",
+    "test:e2e": "playwright test"
+  },
+  "dependencies": {
+    "@formkit/auto-animate": "^0.8.2",
+    "@tanstack/vue-query": "^5.66.0",
+    "@vueuse/motion": "^3.0.3",
+    "axios": "^1.8.4",
+    "gsap": "^3.12.7",
+    "lucide-vue-next": "^0.479.0",
+    "pinia": "^3.0.1",
+    "vee-validate": "^4.15.0",
+    "vue": "^3.5.13",
+    "vue-router": "^4.5.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "@tailwindcss/vite": "^4.0.14",
+    "@vitejs/plugin-vue": "^5.2.3",
+    "@vue/test-utils": "^2.4.6",
+    "jsdom": "^26.0.0",
+    "tailwindcss": "^4.0.14",
+    "typescript": "^5.8.2",
+    "vite": "^6.2.2",
+    "vitest": "^3.0.9",
+    "vue-tsc": "^2.2.8"
+  }
+}
