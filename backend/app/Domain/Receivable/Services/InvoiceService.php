@@ -16,6 +16,7 @@ use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
+use App\Domain\Receivable\Enums\AffiliationStatus;
 use App\Domain\Receivable\Enums\InvoiceStatus;
 use App\Domain\Receivable\Enums\ReceivableType;
 use App\Domain\Receivable\Enums\SchoolLevel;
@@ -88,6 +89,7 @@ class InvoiceService
             // 5. Process items and tariff snapshots
             $subtotal = '0.00';
             $schoolLevel = $this->resolveSchoolLevel($school);
+            $affiliationStatus = $this->resolveAffiliationStatus($school);
 
             foreach ($dto->items as $itemDto) {
                 $billingType = BillingType::withoutGlobalScopes()
@@ -104,7 +106,8 @@ class InvoiceService
                         $orgId,
                         $billingType->id,
                         $schoolLevel,
-                        $dto->issueDate
+                        $dto->issueDate,
+                        $affiliationStatus
                     );
 
                     if ($applicableTariff) {
@@ -205,6 +208,7 @@ class InvoiceService
                 $invoice->items()->delete();
                 $subtotal = '0.00';
                 $schoolLevel = $this->resolveSchoolLevel($invoice->counterparty);
+                $affiliationStatus = $this->resolveAffiliationStatus($invoice->counterparty);
 
                 foreach ($data['items'] as $itemData) {
                     $itemDto = $itemData instanceof InvoiceItemDTO ? $itemData : InvoiceItemDTO::fromArray($itemData);
@@ -217,7 +221,8 @@ class InvoiceService
                             $invoice->organization_id,
                             $itemDto->billingTypeId,
                             $schoolLevel,
-                            $invoice->issue_date->format('Y-m-d')
+                            $invoice->issue_date->format('Y-m-d'),
+                            $affiliationStatus
                         );
 
                         if ($applicableTariff) {
@@ -639,31 +644,22 @@ class InvoiceService
 
     private function resolveSchoolLevel(Counterparty $school): SchoolLevel
     {
-        // Infer from school name, code, or metadata
-        $name = strtoupper($school->name.' '.$school->code);
-        if (str_contains($name, 'MI') || str_contains($name, 'IBTIDAIYAH')) {
-            return SchoolLevel::MI;
-        }
-        if (str_contains($name, 'MTS') || str_contains($name, 'TSANAWIYAH')) {
-            return SchoolLevel::MTS;
-        }
-        if (str_contains($name, 'MA') || str_contains($name, 'ALIYAH')) {
-            return SchoolLevel::MA;
-        }
-        if (str_contains($name, 'SMP')) {
-            return SchoolLevel::SMP;
-        }
-        if (str_contains($name, 'SMA')) {
-            return SchoolLevel::SMA;
-        }
-        if (str_contains($name, 'SMK') || str_contains($name, 'KEJURUAN')) {
-            return SchoolLevel::SMK;
-        }
-        if (str_contains($name, 'RA') || str_contains($name, 'ATHFAL')) {
-            return SchoolLevel::RA;
+        $profile = $school->schoolProfile;
+        if ($profile && $profile->school_level instanceof SchoolLevel) {
+            return $profile->school_level;
         }
 
-        return SchoolLevel::ALL;
+        return SchoolLevel::inferFromName($school->name.' '.$school->code);
+    }
+
+    private function resolveAffiliationStatus(Counterparty $school): AffiliationStatus
+    {
+        $profile = $school->schoolProfile;
+        if ($profile && $profile->affiliation_status instanceof AffiliationStatus) {
+            return $profile->affiliation_status;
+        }
+
+        return AffiliationStatus::ALL;
     }
 
     private function resolveOpeningBalanceEquityAccount(int $organizationId): Account

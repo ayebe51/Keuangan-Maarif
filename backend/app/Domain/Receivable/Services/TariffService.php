@@ -7,6 +7,7 @@ use App\Domain\Audit\Services\AuditService;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\TariffVersionDTO;
+use App\Domain\Receivable\Enums\AffiliationStatus;
 use App\Domain\Receivable\Enums\SchoolLevel;
 use App\Domain\Receivable\Enums\TariffStatus;
 use App\Domain\Receivable\Exceptions\InvalidTariffAmountException;
@@ -52,11 +53,12 @@ class TariffService
                 throw new InvalidArgumentException("Jenis tagihan #{$dto->billingTypeId} tidak ditemukan pada organisasi #{$orgId}.");
             }
 
-            // Compute next monotonic version
+            // Compute next monotonic version scoped by (org, billing_type, school_level, affiliation_status)
             $maxVersion = TariffVersion::withoutGlobalScopes()
                 ->where('organization_id', $orgId)
                 ->where('billing_type_id', $dto->billingTypeId)
                 ->where('school_level', $dto->schoolLevel->value)
+                ->where('affiliation_status', $dto->affiliationStatus->value)
                 ->max('version') ?? 0;
 
             $version = $maxVersion + 1;
@@ -65,6 +67,7 @@ class TariffService
                 'organization_id' => $orgId,
                 'billing_type_id' => $dto->billingTypeId,
                 'school_level' => $dto->schoolLevel->value,
+                'affiliation_status' => $dto->affiliationStatus->value,
                 'amount' => $dto->amount,
                 'effective_from' => $dto->effectiveFrom,
                 'effective_to' => $dto->effectiveTo,
@@ -80,7 +83,7 @@ class TariffService
                 modelType: TariffVersion::class,
                 modelId: $tariff->id,
                 newValues: $tariff->toArray(),
-                notes: "Draf tarif versi {$version} untuk billing type #{$dto->billingTypeId} ({$dto->schoolLevel->value}) berhasil dibuat oleh User #{$maker->id}",
+                notes: "Draf tarif versi {$version} untuk billing type #{$dto->billingTypeId} ({$dto->schoolLevel->value}/{$dto->affiliationStatus->value}) berhasil dibuat oleh User #{$maker->id}",
                 userId: $maker->id,
                 organizationId: $orgId
             );
@@ -256,11 +259,16 @@ class TariffService
             $newFrom = $tariff->effective_from->format('Y-m-d');
             $newTo = $tariff->effective_to?->format('Y-m-d');
 
-            // Check for overlapping active tariffs
+            $affiliationVal = $tariff->affiliation_status instanceof AffiliationStatus
+                ? $tariff->affiliation_status->value
+                : (string) ($tariff->affiliation_status ?? AffiliationStatus::ALL->value);
+
+            // Check for overlapping active tariffs per (org, billing_type, school_level, affiliation_status)
             $overlapQuery = TariffVersion::withoutGlobalScopes()
                 ->where('organization_id', $tariff->organization_id)
                 ->where('billing_type_id', $tariff->billing_type_id)
                 ->where('school_level', $tariff->school_level->value)
+                ->where('affiliation_status', $affiliationVal)
                 ->where('status', TariffStatus::ACTIVE->value)
                 ->where('id', '!=', $tariff->id)
                 ->where('effective_from', '<=', $newTo ?? '9999-12-31')
@@ -378,10 +386,11 @@ class TariffService
     }
 
     /**
-     * Resolves the applicable active tariff deterministically.
-     * Hierarchy:
-     * 1. Exact school level match (e.g. 'MI')
-     * 2. Fallback to default level ('ALL')
+     * Resolves the applicable active tariff deterministically across 4 hierarchy tiers:
+     * 1. (school_level, affiliation_status)
+     * 2. (school_level, 'ALL')
+     * 3. ('ALL', affiliation_status)
+     * 4. ('ALL', 'ALL')
      *
      * @throws TariffAmbiguityException If multiple active tariffs match for the exact same criteria and date.
      */
@@ -389,39 +398,31 @@ class TariffService
         int $organizationId,
         int $billingTypeId,
         string|SchoolLevel $schoolLevel,
-        string $targetDate
+        string $targetDate,
+        string|AffiliationStatus $affiliationStatus = AffiliationStatus::ALL
     ): ?TariffVersion {
-        $levelVal = $schoolLevel instanceof SchoolLevel ? $schoolLevel->value : strtoupper(trim($schoolLevel));
+        $levelVal = $schoolLevel instanceof SchoolLevel
+            ? $schoolLevel->value
+            : SchoolLevel::fromString($schoolLevel)->value;
+        $affVal = $affiliationStatus instanceof AffiliationStatus
+            ? $affiliationStatus->value
+            : AffiliationStatus::fromString($affiliationStatus)->value;
 
-        // 1. Exact match attempt
-        $exactMatches = TariffVersion::withoutGlobalScopes()
-            ->where('organization_id', $organizationId)
-            ->where('billing_type_id', $billingTypeId)
-            ->where('school_level', $levelVal)
-            ->where('status', TariffStatus::ACTIVE->value)
-            ->where('effective_from', '<=', $targetDate)
-            ->where(function (Builder $q) use ($targetDate) {
-                $q->whereNull('effective_to')
-                    ->orWhere('effective_to', '>=', $targetDate);
-            })
-            ->get();
+        $tiers = array_values(array_unique([
+            "{$levelVal}|{$affVal}",
+            "{$levelVal}|".AffiliationStatus::ALL->value,
+            SchoolLevel::ALL->value."|{$affVal}",
+            SchoolLevel::ALL->value.'|'.AffiliationStatus::ALL->value,
+        ]));
 
-        if ($exactMatches->count() > 1) {
-            throw new TariffAmbiguityException(
-                "Resolusi tarif ambigu: Ditemukan {$exactMatches->count()} tarif aktif untuk jenjang {$levelVal} pada tanggal {$targetDate}."
-            );
-        }
+        foreach ($tiers as $tierKey) {
+            [$tierLevel, $tierAff] = explode('|', $tierKey, 2);
 
-        if ($exactMatches->count() === 1) {
-            return $exactMatches->first();
-        }
-
-        // 2. Fallback to 'ALL' if requested level was not already 'ALL'
-        if ($levelVal !== SchoolLevel::ALL->value) {
-            $fallbackMatches = TariffVersion::withoutGlobalScopes()
+            $matches = TariffVersion::withoutGlobalScopes()
                 ->where('organization_id', $organizationId)
                 ->where('billing_type_id', $billingTypeId)
-                ->where('school_level', SchoolLevel::ALL->value)
+                ->where('school_level', $tierLevel)
+                ->where('affiliation_status', $tierAff)
                 ->where('status', TariffStatus::ACTIVE->value)
                 ->where('effective_from', '<=', $targetDate)
                 ->where(function (Builder $q) use ($targetDate) {
@@ -430,14 +431,14 @@ class TariffService
                 })
                 ->get();
 
-            if ($fallbackMatches->count() > 1) {
+            if ($matches->count() > 1) {
                 throw new TariffAmbiguityException(
-                    "Resolusi tarif ambigu: Ditemukan {$fallbackMatches->count()} tarif aktif default (ALL) pada tanggal {$targetDate}."
+                    "Resolusi tarif ambigu: Ditemukan {$matches->count()} tarif aktif untuk jenjang {$tierLevel} ({$tierAff}) pada tanggal {$targetDate}."
                 );
             }
 
-            if ($fallbackMatches->count() === 1) {
-                return $fallbackMatches->first();
+            if ($matches->count() === 1) {
+                return $matches->first();
             }
         }
 
@@ -454,14 +455,16 @@ class TariffService
         int $organizationId,
         int $billingTypeId,
         string|SchoolLevel $schoolLevel,
-        string $targetDate
+        string $targetDate,
+        string|AffiliationStatus $affiliationStatus = AffiliationStatus::ALL
     ): TariffVersion {
-        $tariff = $this->resolveApplicableTariff($organizationId, $billingTypeId, $schoolLevel, $targetDate);
+        $tariff = $this->resolveApplicableTariff($organizationId, $billingTypeId, $schoolLevel, $targetDate, $affiliationStatus);
 
         if (! $tariff) {
             $levelVal = $schoolLevel instanceof SchoolLevel ? $schoolLevel->value : $schoolLevel;
+            $affVal = $affiliationStatus instanceof AffiliationStatus ? $affiliationStatus->value : $affiliationStatus;
             throw new NoApplicableTariffException(
-                "Tidak ditemukan tarif aktif yang berlaku untuk jenis tagihan #{$billingTypeId}, jenjang {$levelVal}, pada tanggal {$targetDate}."
+                "Tidak ditemukan tarif aktif yang berlaku untuk jenis tagihan #{$billingTypeId}, jenjang {$levelVal} ({$affVal}), pada tanggal {$targetDate}."
             );
         }
 
@@ -471,8 +474,12 @@ class TariffService
     /**
      * Retrieves the complete version history of tariffs for a billing type.
      */
-    public function getTariffHistory(int $organizationId, int $billingTypeId, ?string $schoolLevel = null): Collection
-    {
+    public function getTariffHistory(
+        int $organizationId,
+        int $billingTypeId,
+        ?string $schoolLevel = null,
+        ?string $affiliationStatus = null
+    ): Collection {
         $this->ensureTenantAccess($organizationId);
 
         $query = TariffVersion::withoutGlobalScopes()
@@ -484,7 +491,12 @@ class TariffService
             $query->where('school_level', strtoupper(trim($schoolLevel)));
         }
 
+        if ($affiliationStatus !== null && $affiliationStatus !== '') {
+            $query->where('affiliation_status', AffiliationStatus::fromString($affiliationStatus)->value);
+        }
+
         return $query->orderBy('school_level')
+            ->orderBy('affiliation_status')
             ->orderByDesc('version')
             ->get();
     }
@@ -506,6 +518,10 @@ class TariffService
 
         if (! empty($filters['school_level'])) {
             $query->where('school_level', strtoupper(trim($filters['school_level'])));
+        }
+
+        if (! empty($filters['affiliation_status'])) {
+            $query->where('affiliation_status', AffiliationStatus::fromString((string) $filters['affiliation_status'])->value);
         }
 
         if (! empty($filters['status'])) {

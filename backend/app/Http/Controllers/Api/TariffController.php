@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\TariffVersionDTO;
+use App\Domain\Receivable\Enums\AffiliationStatus;
 use App\Domain\Receivable\Enums\SchoolLevel;
 use App\Domain\Receivable\Exceptions\InvalidTariffAmountException;
 use App\Domain\Receivable\Exceptions\InvalidTariffEffectiveRangeException;
@@ -41,6 +42,7 @@ class TariffController extends Controller
         $query = $this->tariffService->list($tenantId, [
             'billing_type_id' => $request->query('billing_type_id'),
             'school_level' => $request->query('school_level'),
+            'affiliation_status' => $request->query('affiliation_status'),
             'status' => $request->query('status'),
             'date' => $request->query('date'),
         ]);
@@ -88,6 +90,7 @@ class TariffController extends Controller
         $validated = $request->validate([
             'billing_type_id' => ['required', 'integer', 'exists:billing_types,id'],
             'school_level' => ['nullable', 'string', 'in:'.implode(',', SchoolLevel::values())],
+            'affiliation_status' => ['nullable', 'string', 'in:'.implode(',', AffiliationStatus::values())],
             'amount' => ['required', 'numeric', 'min:0'],
             'effective_from' => ['required', 'date_format:Y-m-d'],
             'effective_to' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:effective_from'],
@@ -332,6 +335,7 @@ class TariffController extends Controller
         $validated = $request->validate([
             'billing_type_id' => ['required', 'integer', 'exists:billing_types,id'],
             'school_level' => ['required', 'string'],
+            'affiliation_status' => ['nullable', 'string', 'in:'.implode(',', AffiliationStatus::values())],
             'date' => ['required', 'date_format:Y-m-d'],
         ]);
 
@@ -340,7 +344,8 @@ class TariffController extends Controller
                 $tenantId,
                 (int) $validated['billing_type_id'],
                 $validated['school_level'],
-                $validated['date']
+                $validated['date'],
+                $validated['affiliation_status'] ?? AffiliationStatus::ALL
             );
 
             return response()->json([
@@ -365,7 +370,8 @@ class TariffController extends Controller
         $tenantId = TenantContext::getTenantId();
 
         $schoolLevel = $request->query('school_level');
-        $history = $this->tariffService->getTariffHistory($tenantId, $billingTypeId, $schoolLevel);
+        $affiliationStatus = $request->query('affiliation_status');
+        $history = $this->tariffService->getTariffHistory($tenantId, $billingTypeId, $schoolLevel, $affiliationStatus);
 
         return response()->json(['data' => $history]);
     }
