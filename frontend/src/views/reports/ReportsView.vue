@@ -36,7 +36,7 @@ const reportPanelRef = ref<HTMLElement | null>(null);
 const headingRef = ref<HTMLElement | null>(null);
 useSplitHeading(
   headingRef,
-  computed(() => 'Portal 12 Laporan Keuangan Resmi')
+  computed(() => 'Portal 13 Laporan Keuangan Resmi')
 );
 
 const selectedReport = ref<OfficialReportType>('balance-sheet');
@@ -221,7 +221,7 @@ onMounted(() => {
           Laporan Keuangan Resmi
         </h1>
         <p class="text-sm text-[var(--muted)] mt-1">
-          Akses seluruh 12 laporan akuntansi resmi PCNU LP Ma'arif Cilacap, penelusuran forensik 4 level, serta ekspor PDF dan Excel.
+          Akses seluruh 13 laporan akuntansi resmi (ISAK 35) PCNU LP Ma'arif Cilacap, penelusuran forensik 4 level, serta ekspor PDF dan Excel.
         </p>
       </div>
 
@@ -250,7 +250,7 @@ onMounted(() => {
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
       <AppCard class="lg:col-span-4 space-y-2">
         <h2 class="text-xs font-semibold uppercase tracking-wide text-[var(--muted)] mb-2">
-          Katalog 12 Laporan Resmi
+          Katalog 13 Laporan Resmi
         </h2>
         <div class="space-y-1.5">
           <button

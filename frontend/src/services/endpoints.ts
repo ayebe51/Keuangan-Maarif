@@ -224,6 +224,7 @@ export const API_ENDPOINTS = {
     fundAllocations: '/reports/fund-allocations',
     bankReconciliations: '/reports/bank-reconciliations',
     balanceSheet: '/reports/balance-sheet',
+    activityStatement: '/reports/activity-statement',
     cashFlow: '/reports/cash-flow',
     realCashBreakdown: '/reports/real-cash-breakdown',
     drillDown: '/reports/drill-down',

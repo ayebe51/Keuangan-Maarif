@@ -190,6 +190,7 @@ Route::prefix('v1')->group(function () {
             Route::get('/reports/balance-sheet', [ReportController::class, 'balanceSheet'])->name('reports.balance-sheet');
             Route::get('/reports/cash-flow', [ReportController::class, 'cashFlow'])->name('reports.cash-flow');
             Route::get('/reports/real-cash-breakdown', [ReportController::class, 'realCashBreakdown'])->name('reports.real-cash-breakdown');
+            Route::get('/reports/activity-statement', [ReportController::class, 'activityStatement'])->name('reports.activity-statement');
             Route::get('/reports/drill-down', [ReportController::class, 'drillDown'])->name('reports.drill-down');
             Route::get('/reports/{reportType}/export', [ReportController::class, 'export'])
                 ->middleware('throttle:report-export')
@@ -429,9 +430,12 @@ Route::prefix('v1')->group(function () {
             Route::get('/bank-imports/{id}/raw-sources', [BankImportController::class, 'rawSources'])->name('bank-imports.raw-sources');
             Route::get('/bank-imports/{id}/exceptions', [BankImportController::class, 'exceptions'])->name('bank-imports.exceptions');
 
-            // Phase 5: Normalized Bank Transactions
+            // Phase 5: Normalized Bank Transactions & Phase 20.7 1-to-N Splits
             Route::get('/bank-transactions', [BankTransactionController::class, 'index'])->name('bank-transactions.index');
             Route::get('/bank-transactions/{id}', [BankTransactionController::class, 'show'])->name('bank-transactions.show');
+            Route::get('/bank-transactions/{id}/splits', [BankTransactionController::class, 'splits'])->name('bank-transactions.splits.index');
+            Route::post('/bank-transactions/{id}/splits', [BankTransactionController::class, 'createSplits'])->name('bank-transactions.splits.store');
+            Route::post('/bank-transactions/{id}/splits/approve-post', [BankTransactionController::class, 'approveSplits'])->name('bank-transactions.splits.approve-post');
 
             // Phase 10: Bank Reconciliation & Statement-to-Ledger Control (P10.6)
             Route::get('/reconciliations', [ReconciliationController::class, 'index'])->name('reconciliations.index');

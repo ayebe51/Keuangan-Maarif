@@ -41,6 +41,7 @@ class OfficialTabularReportFormatter implements TabularReportFormatterInterface
             ReportType::BALANCE_SHEET => $this->formatBalanceSheet($reportType, $reportPayload, $org, $meta),
             ReportType::CASH_FLOW => $this->formatCashFlow($reportType, $reportPayload, $org, $meta),
             ReportType::REAL_CASH_BREAKDOWN => $this->formatRealCashBreakdown($reportType, $reportPayload, $org, $meta),
+            ReportType::ACTIVITY_STATEMENT => $this->formatActivityStatement($reportType, $reportPayload, $org, $meta),
         };
     }
 
@@ -549,13 +550,13 @@ class OfficialTabularReportFormatter implements TabularReportFormatterInterface
 
         return [
             'title' => $type->label(),
-            'subtitle' => 'Laporan Posisi Keuangan (Aset = Liabilitas & Dana Terikat + Ekuitas)',
+            'subtitle' => 'Laporan Posisi Keuangan ISAK 35 (Aset = Liabilitas & Dana Terikat + Aset Neto)',
             'organization' => $org,
             'meta' => $meta,
             'summary_cards' => [
                 ['label' => 'Total Aset', 'value' => $this->moneyCard($summary['total_assets'] ?? '0.00')],
                 ['label' => 'Total Liabilitas & Dana', 'value' => $this->moneyCard($summary['total_liabilities'] ?? '0.00')],
-                ['label' => 'Total Ekuitas', 'value' => $this->moneyCard($summary['total_equity'] ?? '0.00')],
+                ['label' => 'Total Aset Neto', 'value' => $this->moneyCard($summary['total_equity'] ?? '0.00')],
                 ['label' => 'Keseimbangan Neraca', 'value' => ($summary['is_balanced'] ?? false) ? 'SEIMBANG (Rp 0,00)' : 'TIDAK SEIMBANG'],
             ],
             'sections' => [
@@ -725,6 +726,66 @@ class OfficialTabularReportFormatter implements TabularReportFormatterInterface
                         ['key' => 'available_balance', 'label' => 'Tersedia', 'type' => 'money'],
                     ],
                     'rows' => $payload['by_fund'] ?? [],
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, mixed>  $org
+     * @param  array<string, string>  $meta
+     * @return array<string, mixed>
+     */
+    private function formatActivityStatement(ReportType $type, array $payload, array $org, array $meta): array
+    {
+        $summary = $payload['summary'] ?? [];
+        $revenues = $payload['revenues'] ?? [];
+        $expenses = $payload['expenses'] ?? [];
+
+        return [
+            'title' => $type->label(),
+            'subtitle' => 'Laporan Aktivitas Entitas Berorientasi Nonlaba (ISAK 35 — Pendapatan, Beban & Surplus/Defisit)',
+            'organization' => $org,
+            'meta' => $meta,
+            'summary_cards' => [
+                ['label' => 'Total Pendapatan (4xxx)', 'value' => $this->moneyCard($summary['total_revenue'] ?? '0.00')],
+                ['label' => 'Total Beban (5xxx)', 'value' => $this->moneyCard($summary['total_expense'] ?? '0.00')],
+                ['label' => 'Surplus / (Defisit)', 'value' => $this->moneyCard($summary['surplus_deficit'] ?? '0.00')],
+                ['label' => 'Aset Neto Akhir', 'value' => $this->moneyCard($summary['ending_net_assets'] ?? '0.00')],
+            ],
+            'sections' => [
+                [
+                    'heading' => 'PENDAPATAN YAYASAN (4xxx)',
+                    'columns' => [
+                        ['key' => 'account_code', 'label' => 'Kode Akun', 'type' => 'text'],
+                        ['key' => 'account_name', 'label' => 'Nama Akun', 'type' => 'text'],
+                        ['key' => 'report_group', 'label' => 'Kelompok', 'type' => 'text'],
+                        ['key' => 'amount', 'label' => 'Jumlah', 'type' => 'money'],
+                    ],
+                    'rows' => $revenues['items'] ?? [],
+                    'totals' => [
+                        'account_code' => 'TOTAL',
+                        'account_name' => 'Total Pendapatan Periode',
+                        'report_group' => '',
+                        'amount' => $revenues['total'] ?? '0.00',
+                    ],
+                ],
+                [
+                    'heading' => 'BEBAN YAYASAN (5xxx)',
+                    'columns' => [
+                        ['key' => 'account_code', 'label' => 'Kode Akun', 'type' => 'text'],
+                        ['key' => 'account_name', 'label' => 'Nama Akun', 'type' => 'text'],
+                        ['key' => 'report_group', 'label' => 'Kelompok', 'type' => 'text'],
+                        ['key' => 'amount', 'label' => 'Jumlah', 'type' => 'money'],
+                    ],
+                    'rows' => $expenses['items'] ?? [],
+                    'totals' => [
+                        'account_code' => 'TOTAL',
+                        'account_name' => 'Total Beban Periode',
+                        'report_group' => '',
+                        'amount' => $expenses['total'] ?? '0.00',
+                    ],
                 ],
             ],
         ];

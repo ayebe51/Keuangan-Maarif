@@ -26,7 +26,7 @@ const landingOptions = computed(() => {
       label: 'Approval & Jurnal Umum',
       perms: ['journal.view', 'journal.create', 'journal.approve'],
     },
-    { path: '/reports', label: 'Portal 12 Laporan Keuangan', perms: ['report.view'] },
+    { path: '/reports', label: 'Portal 13 Laporan Keuangan', perms: ['report.view'] },
   ];
   return candidates.filter((c) => hasAnyPermission(c.perms));
 });

@@ -18,6 +18,7 @@ const REPORT_ENDPOINT_MAP: Record<OfficialReportType, string> = {
   'fund-allocations': API_ENDPOINTS.reports.fundAllocations,
   'bank-reconciliations': API_ENDPOINTS.reports.bankReconciliations,
   'balance-sheet': API_ENDPOINTS.reports.balanceSheet,
+  'activity-statement': API_ENDPOINTS.reports.activityStatement,
   'cash-flow': API_ENDPOINTS.reports.cashFlow,
   'real-cash-breakdown': API_ENDPOINTS.reports.realCashBreakdown,
 };

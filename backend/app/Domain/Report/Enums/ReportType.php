@@ -16,6 +16,7 @@ enum ReportType: string
     case BALANCE_SHEET = 'balance-sheet';
     case CASH_FLOW = 'cash-flow';
     case REAL_CASH_BREAKDOWN = 'real-cash-breakdown';
+    case ACTIVITY_STATEMENT = 'activity-statement';
 
     public function label(): string
     {
@@ -32,6 +33,7 @@ enum ReportType: string
             self::BALANCE_SHEET => 'Neraca (Laporan Posisi Keuangan)',
             self::CASH_FLOW => 'Laporan Arus Kas',
             self::REAL_CASH_BREAKDOWN => 'Laporan Rincian Kas Riil',
+            self::ACTIVITY_STATEMENT => 'Laporan Aktivitas Yayasan (ISAK 35)',
         };
     }
 

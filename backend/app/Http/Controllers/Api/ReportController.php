@@ -6,6 +6,7 @@ use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Report\DTOs\ReportFilterDTO;
 use App\Domain\Report\Enums\ReportType;
 use App\Domain\Report\Exceptions\InvalidReportFilterException;
+use App\Domain\Report\Services\ActivityStatementReportService;
 use App\Domain\Report\Services\BalanceSheetReportService;
 use App\Domain\Report\Services\BankBookReportService;
 use App\Domain\Report\Services\BankReconciliationSummaryService;
@@ -46,6 +47,7 @@ class ReportController extends Controller
         protected BalanceSheetReportService $balanceSheetService,
         protected CashFlowReportService $cashFlowService,
         protected RealCashBreakdownReportService $realCashBreakdownService,
+        protected ActivityStatementReportService $activityStatementService,
         protected ReportDrillDownService $drillDownService,
         protected ReportExportService $exportService
     ) {}
@@ -133,6 +135,11 @@ class ReportController extends Controller
     public function realCashBreakdown(Request $request): JsonResponse|Response
     {
         return $this->handleReportRequest($request, ReportType::REAL_CASH_BREAKDOWN, fn (ReportFilterDTO $filter, User $user) => $this->realCashBreakdownService->generate($filter, $user));
+    }
+
+    public function activityStatement(Request $request): JsonResponse|Response
+    {
+        return $this->handleReportRequest($request, ReportType::ACTIVITY_STATEMENT, fn (ReportFilterDTO $filter, User $user) => $this->activityStatementService->generate($filter, $user));
     }
 
     public function drillDown(Request $request): JsonResponse

@@ -7,6 +7,7 @@ use App\Domain\Report\DTOs\ReportFilterDTO;
 use App\Domain\Report\Enums\ExportFormat;
 use App\Domain\Report\Enums\ReportType;
 use App\Domain\Report\Exceptions\UnsupportedExportFormatException;
+use App\Domain\Report\Services\ActivityStatementReportService;
 use App\Domain\Report\Services\BalanceSheetReportService;
 use App\Domain\Report\Services\BankBookReportService;
 use App\Domain\Report\Services\BankReconciliationSummaryService;
@@ -44,7 +45,8 @@ class ReportExportService
         protected BankReconciliationSummaryService $bankReconciliationService,
         protected BalanceSheetReportService $balanceSheetService,
         protected CashFlowReportService $cashFlowService,
-        protected RealCashBreakdownReportService $realCashBreakdownService
+        protected RealCashBreakdownReportService $realCashBreakdownService,
+        protected ActivityStatementReportService $activityStatementService
     ) {}
 
     /**
@@ -130,6 +132,7 @@ class ReportExportService
             ReportType::BALANCE_SHEET => $this->balanceSheetService->generate($filter, $actor),
             ReportType::CASH_FLOW => $this->cashFlowService->generate($filter, $actor),
             ReportType::REAL_CASH_BREAKDOWN => $this->realCashBreakdownService->generate($filter, $actor),
+            ReportType::ACTIVITY_STATEMENT => $this->activityStatementService->generate($filter, $actor),
         };
     }
 }

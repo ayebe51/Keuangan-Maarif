@@ -9,6 +9,7 @@ export type OfficialReportType =
   | 'fund-allocations'
   | 'bank-reconciliations'
   | 'balance-sheet'
+  | 'activity-statement'
   | 'cash-flow'
   | 'real-cash-breakdown';
 
@@ -35,8 +36,14 @@ export const OFFICIAL_REPORTS_CATALOG: OfficialReportMeta[] = [
     type: 'balance-sheet',
     label: 'Neraca (Laporan Posisi Keuangan)',
     category: 'Laporan Utama',
-    description: 'Posisi Aset, Kewajiban, dan Aset Neto (Dana Terikat vs Tidak Terikat) per tanggal.',
+    description: 'Posisi Aset, Liabilitas & Dana Terikat, serta Aset Neto (ISAK 35) per tanggal.',
     usesAsOfDate: true,
+  },
+  {
+    type: 'activity-statement',
+    label: 'Laporan Aktivitas Yayasan (ISAK 35)',
+    category: 'Laporan Utama',
+    description: 'Rincian Pendapatan (4xxx), Beban (5xxx), Surplus/(Defisit), serta Perubahan Aset Neto.',
   },
   {
     type: 'cash-flow',
