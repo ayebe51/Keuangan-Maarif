@@ -39,6 +39,8 @@ class Account extends Model
         'is_postable',
         'is_active',
         'sort_order',
+        'cash_flow_section',
+        'report_group',
     ];
 
     protected $casts = [

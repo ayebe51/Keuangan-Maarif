@@ -33,6 +33,7 @@ class TransactionCategory extends Model
         'code',
         'name',
         'direction',
+        'cash_flow_section',
         'default_debit_account_id',
         'default_credit_account_id',
         'description',
