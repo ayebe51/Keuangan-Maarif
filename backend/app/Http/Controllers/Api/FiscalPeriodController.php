@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Domain\Accounting\Models\FiscalPeriod;
 use App\Domain\Accounting\Services\FiscalPeriodService;
 use App\Domain\Organization\Services\TenantContext;
+use App\Domain\Receivable\Exceptions\SubledgerGlDiscrepancyException;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -53,12 +54,20 @@ class FiscalPeriodController extends Controller
         $tenantId = TenantContext::getTenantId();
         $period = FiscalPeriod::where('organization_id', $tenantId)->findOrFail($id);
 
-        $closed = $this->periodService->closePeriod($period, $request->user());
+        try {
+            $closed = $this->periodService->closePeriod($period, $request->user());
 
-        return response()->json([
-            'message' => 'Periode fiskal berhasil ditutup.',
-            'data' => $closed,
-        ]);
+            return response()->json([
+                'message' => 'Periode fiskal berhasil ditutup.',
+                'data' => $closed,
+            ]);
+        } catch (SubledgerGlDiscrepancyException $e) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error_code' => 'SUBLEDGER_GL_DISCREPANCY',
+                'reconciliation' => $e->reconciliationReport,
+            ], 409);
+        }
     }
 
     public function reopen(Request $request, int $id): JsonResponse

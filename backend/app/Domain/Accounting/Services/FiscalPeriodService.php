@@ -6,6 +6,8 @@ use App\Domain\Accounting\Exceptions\ClosedFiscalPeriodException;
 use App\Domain\Accounting\Models\FiscalPeriod;
 use App\Domain\Audit\Services\AuditService;
 use App\Domain\Classification\Models\BusinessTransaction;
+use App\Domain\Receivable\Exceptions\SubledgerGlDiscrepancyException;
+use App\Domain\Receivable\Services\SubledgerGlReconciliationService;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -54,11 +56,35 @@ class FiscalPeriodService
 
     public function closePeriod(FiscalPeriod $period, User $user): FiscalPeriod
     {
-        return DB::transaction(function () use ($period, $user) {
+        $discrepancyReport = null;
+
+        $closedPeriod = DB::transaction(function () use ($period, $user, &$discrepancyReport) {
             $lockedPeriod = FiscalPeriod::withoutGlobalScopes()
                 ->where('id', $period->id)
                 ->lockForUpdate()
                 ->firstOrFail();
+
+            // P8.7 RSK-18 Gate: Block fiscal period close if Receivable Subledger vs GL Account 1210 has discrepancy
+            $reconciliationService = app(SubledgerGlReconciliationService::class);
+            $recon = $reconciliationService->reconcile(
+                organizationId: (int) $lockedPeriod->organization_id,
+                asOfDate: $lockedPeriod->end_date->format('Y-m-d'),
+                actor: $user
+            );
+
+            $blockingExceptions = array_values(array_filter(
+                $recon['exceptions'] ?? [],
+                fn (array $ex) => in_array($ex['code'] ?? '', [
+                    'SUBLEDGER_GL_1210_VARIANCE',
+                    'INVOICE_CACHE_SUBLEDGER_MISMATCH',
+                ], true)
+            ));
+
+            if (! ($recon['receivable_reconciliation']['is_balanced'] ?? true) || ! empty($blockingExceptions)) {
+                $discrepancyReport = $recon;
+
+                return null;
+            }
 
             $before = $lockedPeriod->toArray();
 
@@ -94,6 +120,32 @@ class FiscalPeriodService
 
             return $lockedPeriod;
         });
+
+        if ($discrepancyReport !== null) {
+            AuditService::log(
+                action: 'PERIOD_CLOSE_BLOCKED_SUBLEDGER_DISCREPANCY',
+                modelType: FiscalPeriod::class,
+                modelId: $period->id,
+                newValues: [
+                    'period_code' => $period->code,
+                    'as_of_date' => $period->end_date->format('Y-m-d'),
+                    'discrepancy' => $discrepancyReport['receivable_reconciliation']['discrepancy'] ?? null,
+                    'exceptions' => $discrepancyReport['exceptions'] ?? [],
+                ],
+                notes: "Penutupan periode fiskal {$period->code} diblokir karena terdapat selisih rekonsiliasi subledger piutang terhadap GL Akun 1210.",
+                userId: $user->id,
+                organizationId: $period->organization_id
+            );
+
+            $variance = $discrepancyReport['receivable_reconciliation']['discrepancy'] ?? '0.00';
+
+            throw new SubledgerGlDiscrepancyException(
+                "Penutupan periode fiskal '{$period->code}' diblokir: ditemukan selisih rekonsiliasi GL Akun 1210 terhadap Subledger Piutang sebesar Rp {$variance}.",
+                $discrepancyReport
+            );
+        }
+
+        return $closedPeriod;
     }
 
     public function softClosePeriod(FiscalPeriod $period, User $user): FiscalPeriod
