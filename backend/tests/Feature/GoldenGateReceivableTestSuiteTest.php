@@ -425,4 +425,262 @@ class GoldenGateReceivableTestSuiteTest extends TestCase
         $this->assertEquals('BALANCED', $recon['reconciliation_status']);
         $this->assertEquals('1250000.00', $recon['receivable_reconciliation']['subledger_outstanding_total']);
     }
+
+    /**
+     * Skenario 4 & 5: Overpayment Compound Entry (Rp 1.300.000 untuk Rp 1.000.000 -> Rp 300.000 ke Akun 2200)
+     * dilanjutkan Reklasifikasi Saldo Titipan 2200 ke Tagihan April Rp 500.000 tanpa debit Bank!
+     */
+    public function test_scenarios_04_and_05_overpayment_to_2200_and_reclassification_to_new_invoice(): void
+    {
+        // Skenario 4: Tagihan Maret Rp 1.000.000 dibayar Rp 1.300.000
+        $invMar = $this->issueInvoice($this->schoolSmk, '1000000.00', '2026-03-01', '2026-03-20');
+        $receipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
+            'organization_id' => $this->org->id,
+            'bank_account_id' => $this->bankBri308->id,
+            'receipt_date' => '2026-03-20',
+            'amount' => '1300000.00',
+            'counterparty_id' => $this->schoolSmk->id,
+        ]), $this->maker);
+
+        $alloc = $this->allocationEngine->allocateWithOverpayment(
+            new AllocatePaymentDTO($receipt->id, $invMar->id, '2026-03-20', null, null, false, true),
+            $this->checker
+        );
+
+        $invMar->refresh();
+        $this->assertEquals(InvoiceStatus::PAID, $invMar->status);
+        $this->assertEquals('0.00', (string) $invMar->outstanding_amount);
+        $this->assertEquals('1300000.00', $this->getAccountBalance($this->accBank1120->id, 'debit'));
+        $this->assertEquals('0.00', $this->getAccountBalance($this->accAr1210->id, 'debit'));
+        $this->assertEquals('300000.00', $this->getAccountBalance($this->accUnapplied2200->id, 'credit'));
+
+        $credit = $alloc->generatedOverpaymentCredit;
+        $this->assertNotNull($credit);
+        $this->assertEquals('300000.00', (string) $credit->available_amount);
+
+        // Skenario 5: Tagihan April Rp 500.000 dipotong kredit 2200 Rp 300.000 (TANPA debit Bank!)
+        $invApr = $this->issueInvoice($this->schoolSmk, '500000.00', '2026-04-01', '2026-04-20');
+        $this->creditService->approve($credit->id, $this->approver2);
+        $this->creditService->applyToInvoice(
+            new ApplyCreditBalanceDTO($credit->id, $invApr->id, '300000.00', '2026-04-05'),
+            $this->approver2
+        );
+
+        $invApr->refresh();
+        $this->assertEquals(InvoiceStatus::PARTIALLY_PAID, $invApr->status);
+        $this->assertEquals('200000.00', (string) $invApr->outstanding_amount);
+        $this->assertEquals('1300000.00', $this->getAccountBalance($this->accBank1120->id, 'debit')); // ZERO second bank debit
+        $this->assertEquals('0.00', $this->getAccountBalance($this->accUnapplied2200->id, 'credit'));
+        $this->assertEquals('200000.00', $this->getAccountBalance($this->accAr1210->id, 'debit'));
+
+        $recon = $this->reconciliationService->reconcile($this->org->id);
+        $this->assertEquals('BALANCED', $recon['reconciliation_status']);
+        $this->assertEquals('200000.00', $recon['receivable_reconciliation']['general_ledger_1210_balance']);
+    }
+
+    /**
+     * Skenario 6: Penerimaan Belum Teridentifikasi Masuk Titipan 2200 (Rp 1.500.000),
+     * Disusul Identifikasi & Resolusi Tagihan (Dr 2200 / Cr 1210, ZERO second Bank debit).
+     */
+    public function test_scenario_06_unidentified_cash_to_2200_followed_by_verified_invoice_resolution(): void
+    {
+        $invoice = $this->issueInvoice($this->schoolKesugihan, '1500000.00', '2026-03-01', '2026-03-20');
+
+        // Tahap 6A: Dr 1120 (1.5M) / Cr 2200 (1.5M)
+        $unappliedJournal = $this->postingService->post(
+            $this->postingService->createDraft([
+                'organization_id' => $this->org->id,
+                'entry_date' => '2026-03-09',
+                'entry_type' => JournalEntry::TYPE_RECEIPT,
+                'description' => 'Transfer masuk HAMBA ALLAH / NN',
+                'lines' => [
+                    ['account_id' => $this->accBank1120->id, 'debit' => '1500000.00', 'credit' => '0.00'],
+                    ['account_id' => $this->accUnapplied2200->id, 'debit' => '0.00', 'credit' => '1500000.00'],
+                ],
+            ], $this->maker),
+            $this->checker
+        );
+
+        $bt = BusinessTransaction::create([
+            'organization_id' => $this->org->id,
+            'fiscal_period_id' => $this->periodMar->id,
+            'transaction_number' => 'BT-GG8-S6-001',
+            'transaction_date' => '2026-03-09',
+            'transaction_type' => 'UNAPPLIED_CASH',
+            'direction' => 'IN',
+            'amount' => '1500000.00',
+            'description' => 'HAMBA ALLAH / NN',
+            'status' => 'posted',
+            'posted_journal_entry_id' => $unappliedJournal->id,
+        ]);
+
+        $receipt = PaymentReceipt::create([
+            'organization_id' => $this->org->id,
+            'receipt_number' => 'RCP-GG8-S6-001',
+            'business_transaction_id' => $bt->id,
+            'gl_journal_entry_id' => $unappliedJournal->id,
+            'bank_account_id' => $this->bankBri308->id,
+            'receipt_date' => '2026-03-09',
+            'amount' => '1500000.00',
+            'allocated_amount' => '0.00',
+            'overpayment_amount' => '0.00',
+            'unallocated_amount' => '1500000.00',
+            'status' => PaymentReceiptStatus::REQUIRES_REVIEW,
+            'review_reason' => 'UNKNOWN_PAYER',
+            'created_by' => $this->maker->id,
+        ]);
+
+        // Historical reconciliation as of 2026-03-10 attributes 1.5M unapplied receipt to GL 2200
+        $reconBefore = $this->reconciliationService->reconcile($this->org->id, '2026-03-10');
+        $this->assertEquals('BALANCED', $reconBefore['reconciliation_status']);
+        $this->assertEquals('1500000.00', $reconBefore['liability_2200_attribution']['attributed_unapplied_receipts_in_gl']);
+
+        // Tahap 6B: Resolve to verified invoice -> Dr 2200 (1.5M) / Cr 1210 (1.5M)
+        app(UnappliedPaymentResolutionService::class)->resolve(
+            new ResolveUnappliedPaymentDTO(
+                paymentReceiptId: $receipt->id,
+                counterpartyId: $this->schoolKesugihan->id,
+                invoiceId: $invoice->id,
+                resolutionDate: '2026-03-12',
+                notes: 'Diverifikasi dari bukti transfer fisik MI Kesugihan'
+            ),
+            $this->checker
+        );
+
+        $invoice->refresh();
+        $this->assertEquals(InvoiceStatus::PAID, $invoice->status);
+        $this->assertEquals('0.00', (string) $invoice->outstanding_amount);
+        $this->assertEquals('1500000.00', $this->getAccountBalance($this->accBank1120->id, 'debit')); // STILL 1.5M, no double debit
+        $this->assertEquals('0.00', $this->getAccountBalance($this->accUnapplied2200->id, 'credit'));
+        $this->assertEquals('0.00', $this->getAccountBalance($this->accAr1210->id, 'debit'));
+
+        $reconAfter = $this->reconciliationService->reconcile($this->org->id);
+        $this->assertEquals('BALANCED', $reconAfter['reconciliation_status']);
+    }
+
+    /**
+     * Skenario 7: Satu Pembayaran Rp 3.000.000 untuk 3 Tagihan @ Rp 1.000.000 (1:N Allocation).
+     */
+    public function test_scenario_07_single_payment_split_across_multiple_invoices_1_to_n(): void
+    {
+        $inv1 = $this->issueInvoice($this->schoolDarwata, '1000000.00', '2026-03-01', '2026-03-10');
+        $inv2 = $this->issueInvoice($this->schoolDarwata, '1000000.00', '2026-03-02', '2026-03-15');
+        $inv3 = $this->issueInvoice($this->schoolDarwata, '1000000.00', '2026-03-03', '2026-03-20');
+
+        $receipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
+            'organization_id' => $this->org->id,
+            'bank_account_id' => $this->bankBri308->id,
+            'receipt_date' => '2026-03-18',
+            'amount' => '3000000.00',
+            'counterparty_id' => $this->schoolDarwata->id,
+        ]), $this->maker);
+
+        $this->allocationEngine->allocatePartial(new AllocatePaymentDTO($receipt->id, $inv1->id, '2026-03-18', null, '1000000.00'), $this->checker);
+        $this->allocationEngine->allocatePartial(new AllocatePaymentDTO($receipt->id, $inv2->id, '2026-03-18', null, '1000000.00'), $this->checker);
+        $this->allocationEngine->allocatePartial(new AllocatePaymentDTO($receipt->id, $inv3->id, '2026-03-18', null, '1000000.00'), $this->checker);
+
+        foreach ([$inv1, $inv2, $inv3] as $inv) {
+            $inv->refresh();
+            $this->assertEquals(InvoiceStatus::PAID, $inv->status);
+            $this->assertEquals('0.00', (string) $inv->outstanding_amount);
+        }
+
+        $receipt->refresh();
+        $this->assertEquals(PaymentReceiptStatus::ALLOCATED, $receipt->status);
+        $this->assertEquals('0.00', (string) $receipt->unallocated_amount);
+        $this->assertEquals('3000000.00', $this->getAccountBalance($this->accBank1120->id, 'debit'));
+        $this->assertEquals('0.00', $this->getAccountBalance($this->accAr1210->id, 'debit'));
+
+        $recon = $this->reconciliationService->reconcile($this->org->id);
+        $this->assertEquals('BALANCED', $recon['reconciliation_status']);
+    }
+
+    /**
+     * Skenario 8: Banyak Pembayaran (3 x Rp 2.000.000) untuk Satu Tagihan Rp 6.000.000 (N:1 Allocation).
+     */
+    public function test_scenario_08_multiple_payments_for_single_invoice_n_to_1(): void
+    {
+        $invoice = $this->issueInvoice($this->schoolMts, '6000000.00', '2026-03-01', '2026-03-30');
+
+        foreach (['2026-03-10', '2026-03-18', '2026-03-25'] as $payDate) {
+            $r = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
+                'organization_id' => $this->org->id,
+                'bank_account_id' => $this->bankBri308->id,
+                'receipt_date' => $payDate,
+                'amount' => '2000000.00',
+                'counterparty_id' => $this->schoolMts->id,
+            ]), $this->maker);
+
+            $this->allocationEngine->allocatePartial(new AllocatePaymentDTO($r->id, $invoice->id, $payDate), $this->checker);
+        }
+
+        $invoice->refresh();
+        $this->assertEquals(InvoiceStatus::PAID, $invoice->status);
+        $this->assertEquals('6000000.00', (string) $invoice->paid_amount);
+        $this->assertEquals('0.00', (string) $invoice->outstanding_amount);
+
+        $paymentLedgerCount = ReceivableLedgerEntry::where('receivable_id', $invoice->id)
+            ->where('entry_type', ReceivableLedgerEntryType::PAYMENT_ALLOCATED->value)
+            ->count();
+        $this->assertEquals(3, $paymentLedgerCount);
+        $this->assertEquals('6000000.00', $this->getAccountBalance($this->accBank1120->id, 'debit'));
+        $this->assertEquals('0.00', $this->getAccountBalance($this->accAr1210->id, 'debit'));
+
+        $recon = $this->reconciliationService->reconcile($this->org->id);
+        $this->assertEquals('BALANCED', $recon['reconciliation_status']);
+    }
+
+    /**
+     * Skenario 9: Pembebasan / Penghapusan Piutang Resmi (Authorized Debt Waiver) — SK No. 042/SK/LPM/III/2026.
+     * Dr 5100 (500.000) / Cr 1210 (500.000) + WAIVER subledger entry + GL 1210 == Subledger == Aging.
+     */
+    public function test_scenario_09_authorized_debt_waiver_posts_dr_5100_cr_1210_and_balances_gl(): void
+    {
+        $invoice = $this->issueInvoice($this->schoolPrasejahtera, '500000.00', '2026-03-01', '2026-03-20');
+
+        $waiver = $this->waiverService->propose(
+            receivableId: $invoice->id,
+            waiverAmount: '500000.00',
+            waiverReason: 'Terdampak bencana banjir bandang',
+            legalBasisDocument: '042/SK/LPM/III/2026',
+            proposer: $this->maker,
+            waiverDate: '2026-03-28'
+        );
+
+        $approved = $this->waiverService->approve($waiver->id, $this->checker);
+        $this->assertEquals(WaiverStatus::APPROVED, $approved->status);
+
+        $invoice->refresh();
+        $this->assertEquals(InvoiceStatus::REVERSED, $invoice->status);
+        $this->assertEquals('500000.00', (string) $invoice->waived_amount);
+        $this->assertEquals('0.00', (string) $invoice->outstanding_amount);
+        $this->assertEquals('500000.00', $this->getAccountBalance($this->accExp5100->id, 'debit'));
+        $this->assertEquals('0.00', $this->getAccountBalance($this->accAr1210->id, 'debit'));
+
+        $recon = $this->reconciliationService->reconcile($this->org->id);
+        $this->assertEquals('BALANCED', $recon['reconciliation_status']);
+        $aging = $this->agingService->getAgingSummary($this->org->id, '2026-03-31');
+        $this->assertEquals('0.00', $aging['summary']['total_outstanding']);
+    }
+
+    /**
+     * Skenario 10: Pembatalan Tagihan yang Salah Diterbitkan (Invoice Cancellation & Reversal) — Rp 600.000,00.
+     * Dr 4100 (600.000) / Cr 1210 (600.000) -> Revenue = 0.00, AR = 0.00, Subledger balanced.
+     */
+    public function test_scenario_10_issued_invoice_cancellation_posts_reversal_dr_4100_cr_1210(): void
+    {
+        $invoice = $this->issueInvoice($this->schoolDarwata, '600000.00', '2026-03-05', '2026-03-25');
+        $this->assertEquals('600000.00', $this->getAccountBalance($this->accRev4100->id, 'credit'));
+        $this->assertEquals('600000.00', $this->getAccountBalance($this->accAr1210->id, 'debit'));
+
+        $cancelled = $this->invoiceService->cancel($invoice, 'Kesalahan input data rombel', $this->checker, '2026-03-29');
+
+        $this->assertTrue(in_array($cancelled->status, [InvoiceStatus::CANCELLED, InvoiceStatus::REVERSED], true));
+        $this->assertEquals('0.00', $this->getAccountBalance($this->accRev4100->id, 'credit'));
+        $this->assertEquals('0.00', $this->getAccountBalance($this->accAr1210->id, 'debit'));
+
+        $recon = $this->reconciliationService->reconcile($this->org->id);
+        $this->assertEquals('BALANCED', $recon['reconciliation_status']);
+        $this->assertEquals('0.00', $recon['receivable_reconciliation']['subledger_outstanding_total']);
+    }
 }
