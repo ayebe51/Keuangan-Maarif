@@ -132,16 +132,18 @@ describe('P12.4 Maker-Checker Posting, Transfer Pairing & Jurnal Umum', () => {
     expect(postSpy).toHaveBeenCalledWith(API_ENDPOINTS.businessTransactions.autoPostBatch, { limit: 50 });
   });
 
-  it('ManualJournalModal blocks 21xx Fund control accounts (AD-F05) and computes BigInt Debit === Kredit balance bar', async () => {
+  it('ManualJournalModal blocks control accounts (1210, 21xx, 2200, 2300) and computes BigInt Debit === Kredit balance bar', async () => {
     vi.spyOn(apiClient, 'get').mockImplementation(async (url) => {
       if (url === API_ENDPOINTS.accounts.index) {
         return {
           data: {
             data: [
               { id: 1, code: '1110', name: 'Kas Tunai', is_postable: true, is_active: true, account_type: 'asset', normal_balance: 'debit', organization_id: 1, parent_id: null, description: null, sort_order: 1 },
-              { id: 2, code: '2110', name: 'Dana Terikat Pendidikan', is_postable: true, is_active: true, account_type: 'liability', normal_balance: 'credit', organization_id: 1, parent_id: null, description: null, sort_order: 2 },
-              { id: 3, code: '2200', name: 'Titipan Kas Unapplied', is_postable: true, is_active: true, account_type: 'liability', normal_balance: 'credit', organization_id: 1, parent_id: null, description: null, sort_order: 3 },
-              { id: 4, code: '5100', name: 'Beban Operasional', is_postable: true, is_active: true, account_type: 'expense', normal_balance: 'debit', organization_id: 1, parent_id: null, description: null, sort_order: 4 },
+              { id: 5, code: '1210', name: 'Piutang Madrasah', is_postable: true, is_active: true, account_type: 'asset', normal_balance: 'debit', organization_id: 1, parent_id: null, description: null, sort_order: 2 },
+              { id: 2, code: '2110', name: 'Dana Terikat Pendidikan', is_postable: true, is_active: true, account_type: 'liability', normal_balance: 'credit', organization_id: 1, parent_id: null, description: null, sort_order: 3 },
+              { id: 3, code: '2200', name: 'Titipan Kas Unapplied', is_postable: true, is_active: true, account_type: 'liability', normal_balance: 'credit', organization_id: 1, parent_id: null, description: null, sort_order: 4 },
+              { id: 6, code: '2300', name: 'Utang Honor & Gaji Staff', is_postable: true, is_active: true, account_type: 'liability', normal_balance: 'credit', organization_id: 1, parent_id: null, description: null, sort_order: 5 },
+              { id: 4, code: '5100', name: 'Beban Operasional', is_postable: true, is_active: true, account_type: 'expense', normal_balance: 'debit', organization_id: 1, parent_id: null, description: null, sort_order: 6 },
             ],
           },
         };
@@ -170,14 +172,33 @@ describe('P12.4 Maker-Checker Posting, Transfer Pairing & Jurnal Umum', () => {
     });
     await flushPromises();
 
-    // Verify AD-F05 option blocking in COA select
+    // Verify all subledger control accounts (1210, 21xx, 2200, 2300) are disabled while operational accounts stay selectable
     const options = wrapper.findAll('option');
+    const opt1110 = options.find((o) => o.text().includes('1110'));
+    const opt1210 = options.find((o) => o.text().includes('1210'));
     const opt2110 = options.find((o) => o.text().includes('2110'));
     const opt2200 = options.find((o) => o.text().includes('2200'));
+    const opt2300 = options.find((o) => o.text().includes('2300'));
+    const opt5100 = options.find((o) => o.text().includes('5100'));
+
+    expect(opt1110?.attributes('disabled')).toBeUndefined();
+    expect(opt5100?.attributes('disabled')).toBeUndefined();
+
+    expect(opt1210).toBeTruthy();
+    expect(opt1210!.attributes('disabled')).toBeDefined();
+    expect(opt1210!.text()).toContain('[Diblokir Subledger Piutang]');
+
     expect(opt2110).toBeTruthy();
     expect(opt2110!.attributes('disabled')).toBeDefined();
     expect(opt2110!.text()).toContain('[Diblokir AD-F05]');
-    expect(opt2200?.attributes('disabled')).toBeUndefined();
+
+    expect(opt2200).toBeTruthy();
+    expect(opt2200!.attributes('disabled')).toBeDefined();
+    expect(opt2200!.text()).toContain('[Diblokir Subledger Titipan]');
+
+    expect(opt2300).toBeTruthy();
+    expect(opt2300!.attributes('disabled')).toBeDefined();
+    expect(opt2300!.text()).toContain('[Diblokir Subledger Honor]');
 
     // Fill description and 2 lines using decimal amounts (BigInt cent precision)
     await wrapper.find('textarea').setValue('Penyesuaian biaya operasional');
