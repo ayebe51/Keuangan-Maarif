@@ -45,6 +45,12 @@ erDiagram
     receivables ||--o{ receivable_ledger_entries : "mutations"
     receivables ||--o{ receivable_waivers : "forgiven by"
     
+    payment_receipts ||--o{ receivable_allocations : "funds allocation"
+    payment_receipts ||--o{ counterparty_credit_balances : "originates credit"
+    counterparties ||--o{ counterparty_credit_balances : "owns credit (2200)"
+    counterparty_credit_balances ||--o{ credit_balance_ledger_entries : "append-only mutations"
+    counterparty_credit_balances ||--o{ receivable_allocations : "applied to invoice"
+    
     business_transactions ||--o{ receivable_allocations : "payment source"
     
     journal_entries ||--o{ receivable_allocations : "linked journal"
@@ -342,6 +348,117 @@ Menyimpan riwayat resmi pemutihan atau pengurangan piutang madrasah yang disahka
 - `UNIQUE (organization_id, waiver_number)`
 - `INDEX (organization_id, receivable_id)`
 - `INDEX (organization_id, status)`
+
+---
+
+### 3.8 Tabel: `counterparty_credit_balances` *(Conditionally Ratified — P8.5, CR-P8-001, 26 Nov 2026)*
+Menyimpan header dan proyeksi saldo kredit (*cached projection*) per sumber kelebihan pembayaran (`overpayment_credit`) atau titipan dana belum teralokasi (`unapplied_credit`) milik madrasah (`Counterparty::ROLE_SCHOOL`) yang didukung oleh Liabilitas Akun `2200` (Unapplied Cash / Titipan Kas).
+
+> **Governance Notice:** Diratifikasi secara kondisional oleh Project Owner pada **26 November 2026** (`Opsi A — Selective Trim, A1 — Conditional Ratification`). Tabel ini **bukan** General Ledger kedua; seluruh posting GL tetap melalui Phase 7 `JournalPostingService`.
+
+| Kolom | Tipe Data | Nullable | Default | Keterangan & Relasi |
+| :--- | :--- | :---: | :---: | :--- |
+| `id` | `BIGSERIAL` | NO | - | Primary Key |
+| `organization_id` | `BIGINT` | NO | - | FK `organizations.id` (`ON DELETE CASCADE`) — Tenant Scoping |
+| `counterparty_id` | `BIGINT` | NO | - | FK `counterparties.id` (`ON DELETE RESTRICT`) — Madrasah pemilik kredit (`ROLE_SCHOOL`) |
+| `credit_number` | `VARCHAR(50)` | NO | - | Nomor unik `CRD/LPM/{org}/{YYYY}/{MM}/{seq:04d}` |
+| `credit_type` | `VARCHAR(30)` | NO | `'overpayment_credit'` | Tipe: `overpayment_credit`, `unapplied_credit` |
+| `source_payment_receipt_id` | `BIGINT` | YES | `NULL` | FK `payment_receipts.id` (`ON DELETE RESTRICT`) — Bukti penerimaan asal |
+| `source_bank_transaction_id` | `BIGINT` | YES | `NULL` | FK `bank_transactions.id` (`ON DELETE RESTRICT`) — Provenance mutasi bank asal |
+| `source_business_transaction_id` | `BIGINT` | YES | `NULL` | FK `business_transactions.id` (`ON DELETE RESTRICT`) — Provenance transaksi bisnis Phase 6/7 |
+| `source_receivable_id` | `BIGINT` | YES | `NULL` | FK `receivables.id` (`ON DELETE RESTRICT`) — Invoice asal saat overpayment terjadi |
+| `source_allocation_id` | `BIGINT` | YES | `NULL` | FK `receivable_allocations.id` (`ON DELETE RESTRICT`) — Alokasi pembentuk overpayment |
+| `source_journal_entry_id` | `BIGINT` | YES | `NULL` | FK `journal_entries.id` (`ON DELETE SET NULL`) — Jurnal GL yang mengkredit Akun `2200` |
+| `currency` | `VARCHAR(3)` | NO | `'IDR'` | Mata uang (hanya `IDR` didukung) |
+| `original_amount` | `DECIMAL(18,2)` | NO | - | Nominal awal kredit yang terbentuk |
+| `applied_amount` | `DECIMAL(18,2)` | NO | `0.00` | Proyeksi akumulasi kredit yang telah dipakai ke invoice |
+| `reversed_amount` | `DECIMAL(18,2)` | NO | `0.00` | Proyeksi nominal kredit yang dibalikkan (*reversed*) |
+| `available_amount` | `DECIMAL(18,2)` | NO | - | Proyeksi saldo kredit tersedia (`derived from credit_balance_ledger_entries`) |
+| `refundable_amount` | `DECIMAL(18,2)` | NO | `0.00` | Placeholder non-fillable (`0.00`); **refund execution OUT OF SCOPE P8.5** |
+| `status` | `VARCHAR(30)` | NO | `'available'` | Status: `available`, `partially_applied`, `fully_applied`, `reversed` |
+| `credit_date` | `DATE` | NO | - | Tanggal akuntansi pembentukan kredit |
+| `notes` | `TEXT` | YES | `NULL` | Catatan audit |
+| `metadata` | `JSONB` | YES | `NULL` | Metadata non-finansial provenance |
+| `created_by` | `BIGINT` | YES | `NULL` | FK `users.id` (`ON DELETE SET NULL`) — Maker/pencatat kredit |
+| `approved_by` | `BIGINT` | YES | `NULL` | FK `users.id` (`ON DELETE SET NULL`) — Checker penyetuju/pengaplikasi (`MUST != created_by`) |
+| `approved_at` | `TIMESTAMP` | YES | `NULL` | Waktu persetujuan oleh Checker |
+| `created_at` / `updated_at` | `TIMESTAMP` | YES | `NULL` | Timestamps |
+
+**Database Constraints & Indexes:**
+- `UNIQUE (organization_id, credit_number)` (`uk_ccb_org_number`)
+- `UNIQUE (organization_id, source_allocation_id) WHERE source_allocation_id IS NOT NULL` (`uk_ccb_org_source_alloc`)
+- `CHECK (original_amount > 0.00)` (`chk_ccb_original_positive`)
+- `CHECK (applied_amount >= 0.00)`, `CHECK (reversed_amount >= 0.00)`, `CHECK (available_amount >= 0.00)`
+- `CHECK (refundable_amount >= 0.00)`, `CHECK (refundable_amount <= available_amount)`
+- `CHECK (original_amount = available_amount + applied_amount + reversed_amount)` (`chk_ccb_balance_formula`)
+- `CHECK (status IN ('available', 'partially_applied', 'fully_applied', 'reversed'))`
+- `CHECK (credit_type IN ('overpayment_credit', 'unapplied_credit'))`
+- `INDEX (organization_id, counterparty_id, status)`, `INDEX (organization_id, source_payment_receipt_id)`, `INDEX (organization_id, credit_date)`
+
+---
+
+### 3.9 Tabel: `credit_balance_ledger_entries` *(Append-Only Source of Truth — P8.5, CR-P8-001)*
+Tabel mutasi buku besar pembantu saldo kredit (*Credit Balance Subledger*) yang bersifat **STRICTLY APPEND-ONLY & IMMUTABLE** (Write-Once, Never Update, Never Delete; diblokir di model hook `ImmutableLedgerException`).
+
+| Kolom | Tipe Data | Nullable | Default | Keterangan & Relasi |
+| :--- | :--- | :---: | :---: | :--- |
+| `id` | `BIGSERIAL` | NO | - | Primary Key |
+| `organization_id` | `BIGINT` | NO | - | FK `organizations.id` (`ON DELETE CASCADE`) |
+| `credit_balance_id` | `BIGINT` | NO | - | FK `counterparty_credit_balances.id` (`ON DELETE RESTRICT`) |
+| `counterparty_id` | `BIGINT` | NO | - | FK `counterparties.id` (`ON DELETE RESTRICT`) |
+| `payment_receipt_id` | `BIGINT` | YES | `NULL` | FK `payment_receipts.id` (`ON DELETE RESTRICT`) |
+| `bank_transaction_id` | `BIGINT` | YES | `NULL` | FK `bank_transactions.id` (`ON DELETE RESTRICT`) |
+| `receivable_id` | `BIGINT` | YES | `NULL` | FK `receivables.id` (`ON DELETE RESTRICT`) |
+| `receivable_allocation_id` | `BIGINT` | YES | `NULL` | FK `receivable_allocations.id` (`ON DELETE RESTRICT`) |
+| `journal_entry_id` | `BIGINT` | YES | `NULL` | FK `journal_entries.id` (`ON DELETE SET NULL`) |
+| `entry_date` | `DATE` | NO | - | Tanggal efektif akuntansi (dasar perhitungan *historical as-of*) |
+| `event_type` | `VARCHAR(40)` | NO | - | `OVERPAYMENT_CREATED`, `UNAPPLIED_CREDIT_CREATED`, `CREDIT_APPLIED`, `CREDIT_APPLICATION_REVERSED`, `CREDIT_REVERSED` |
+| `credit_amount` | `DECIMAL(18,2)` | NO | `0.00` | Menambah saldo kredit madrasah (kredit liabilitas `2200`) |
+| `debit_amount` | `DECIMAL(18,2)` | NO | `0.00` | Mengurangi saldo kredit madrasah (debit liabilitas `2200`) |
+| `running_balance` | `DECIMAL(18,2)` | NO | - | Saldo akumulatif `credit_balance_id` pasca mutasi |
+| `currency` | `VARCHAR(3)` | NO | `'IDR'` | Mata uang (`IDR`) |
+| `idempotency_key` | `VARCHAR(100)` | YES | `NULL` | Kunci idempoten mutasi kredit |
+| `notes` | `TEXT` | YES | `NULL` | Deskripsi mutasi |
+| `metadata` | `JSONB` | YES | `NULL` | Metadata provenance |
+| `created_by` | `BIGINT` | YES | `NULL` | FK `users.id` (`ON DELETE SET NULL`) |
+| `created_at` | `TIMESTAMP` | NO | `CURRENT_TIMESTAMP` | Waktu pencatatan immutable |
+
+**Database Constraints & Indexes:**
+- `CHECK (credit_amount >= 0.00)`, `CHECK (debit_amount >= 0.00)`
+- `CHECK ((credit_amount > 0.00 AND debit_amount = 0.00) OR (debit_amount > 0.00 AND credit_amount = 0.00))` (`chk_cble_exactly_one_side`)
+- `CHECK (running_balance >= 0.00)` (`chk_cble_running_balance_non_negative`)
+- `CHECK (event_type IN ('OVERPAYMENT_CREATED', 'UNAPPLIED_CREDIT_CREATED', 'CREDIT_APPLIED', 'CREDIT_APPLICATION_REVERSED', 'CREDIT_REVERSED'))`
+- `UNIQUE (organization_id, idempotency_key) WHERE idempotency_key IS NOT NULL` (`uk_cble_org_idempotency`)
+- `INDEX (organization_id, counterparty_id, entry_date)`, `INDEX (organization_id, credit_balance_id, id)`, `INDEX (organization_id, journal_entry_id)`
+
+---
+
+### 3.10 Aturan Source-of-Truth, Hubungan Akun `2200`, Konkurensi & Idempotency (P8.5)
+
+1. **Unambiguous Source-of-Truth Matrix (Larangan Competing Balances):**
+   | Entitas / Kolom | Peran Semantik Tegas | Otoritas |
+   | :--- | :--- | :--- |
+   | `payment_receipts.unallocated_amount` | Dana masuk pada receipt yang **belum dialokasikan ke invoice** dan **belum dikonversi** menjadi saldo kredit counterparty. Konservasi: `amount = allocated_amount + overpayment_amount (transferred to credit balances) + unallocated_amount`. | Receipt-level unallocated cash pool |
+   | `receivable_allocations.overpayment_amount` | **Snapshot historis immutable** atas porsi kelebihan bayar yang dihasilkan pada satu peristiwa alokasi. Tidak pernah dipakai sebagai saldo berjalan. | Historical event snapshot |
+   | `credit_balance_ledger_entries` | **SINGLE SOURCE OF TRUTH (Append-Only)** untuk seluruh pergerakan saldo kredit madrasah yang dapat dipakai ke tagihan mendatang dan mendukung Liabilitas Akun `2200`. | Authoritative Credit Subledger |
+   | `counterparty_credit_balances` | Header & **cached projection** dari `credit_balance_ledger_entries`. Wajib diverifikasi sinkron dengan ledger (`reconstructAvailableBalance() == available_amount`) pada setiap mutasi. | Verified Read/Lock Projection |
+   | `receivable_ledger_entries` | **SINGLE SOURCE OF TRUTH (Append-Only)** khusus mutasi Aset Piutang Akun `1210` (terpisah tegas dari Liabilitas `2200`). | Authoritative Receivable Subledger |
+
+2. **Hubungan ke GL Akun `2200` (Unapplied Cash / Titipan Kas):**
+   - Setiap kredit yang tercatat di `counterparty_credit_balances` merepresentasikan sub-atribusi liabilitas madrasah di dalam Akun `2200`:
+     - **Condition A (Overpayment belum di GL):** `Dr 1120 Bank (allocated + excess)` / `Cr 1210 Piutang (allocated)` / `Cr 2200 Unapplied Cash (excess)`.
+     - **Condition B (Dana sudah terbukti diposting ke GL Akun `2200`):** `Dr 2200 Unapplied Cash (allocated)` / `Cr 1210 Piutang (allocated)` — sisa `excess` tetap tinggal di Akun `2200` (**ZERO second Bank debit**).
+     - **Credit Application:** `Dr 2200 Unapplied Cash (applied)` / `Cr 1210 Piutang (applied)` (**ZERO Bank debit**).
+   - Verifikasi apakah sebuah `PaymentReceipt` sudah berada di GL Akun `2200` **WAJIB** memeriksa eksistensi `JournalEntry` bertatus `posted` pada tenant yang sama yang terhubung via `posted_journal_entry_id` / `journal_entry_sources` dan memiliki baris `journal_lines` kredit positif pada Akun `2200` — **DILARANG** hanya mengandalkan `BusinessTransaction::isPosted()`.
+   - Akun `2200` di GL dapat menampung komponen titipan non-madrasah Phase 7 lainnya; subledger kredit hanya mengklaim porsi terverifikasi miliknya.
+
+3. **Canonical Lock Ordering (PostgreSQL Deadlock Prevention):**
+   Seluruh transaksi mutasi wajib mengunci baris dalam urutan deterministik:
+   `(1) payment_receipts` → `(2) receivables` → `(3) counterparty_credit_balances` → `(4) receivable_allocations` → `(5) ledger_entries` → `(6) fiscal_periods`.
+
+4. **Idempotency & Maker-Checker:**
+   - Idempotency dijamin di level database melalui partial unique indexes `uk_alloc_org_idempotency` (`receivable_allocations`), `uk_cble_org_idempotency` (`credit_balance_ledger_entries`), dan `uk_ccb_org_source_alloc` (`counterparty_credit_balances`).
+   - **Maker-Checker (DEC-002):** Pembuat `counterparty_credit_balances` (`created_by`) **dilarang** menyetujui (`approved_by`) maupun mengaplikasikan (`applyToInvoice`) saldo kredit yang dibuatnya sendiri (tanpa pengecualian *implicit SuperAdmin bypass*).
 
 ---
 

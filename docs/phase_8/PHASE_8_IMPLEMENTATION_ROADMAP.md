@@ -187,4 +187,30 @@ flowchart TD
 | **WP-06** | P8.8 | Golden Gate, PostgreSQL Concurrency & Final Docs | Sedang - Tinggi |
 
 ---
+
+## 5. FORMAL CHANGE RECORD & SCOPE AMENDMENT
+
+### Change Record `CR-P8-001` — P8.5 Scope Transfer & Conditional Ratification
+- **Date:** 26 November 2026
+- **Authority:** Project Owner Decision (`Opsi A — Selective Trim, A1 — Conditional Ratification`)
+- **Status:** **APPROVED & BINDING**
+- **Historical Preservation Notice:** Laporan implementasi historis [P8_4_IMPLEMENTATION_REPORT.md](P8_4_IMPLEMENTATION_REPORT.md) **tidak diubah** dan tetap menjadi catatan historis aktual atas apa yang dieksekusi di P8.4.
+
+#### Rincian Ketetapan Perubahan Scope:
+1. **Original Roadmap Allocation (Baseline `3278b75`):** Pada rancangan roadmap awal (Bagian 2 & 3 di atas), *partial payment*, alokasi **N:1** (*multi-payment to single invoice*), dan alokasi **1:N** (*single payment split across multiple invoices*) dialokasikan sebagai deliverable **P8.4**.
+2. **Actual P8.4 Implementation:** Implementasi aktual P8.4 (`commit 4de9fa6`) hanya mengimplementasikan **exact full settlement (1:1)**, pengelolaan `payment_receipts`, review queue mismatch/ambiguity, integrasi Condition A/B, dan allocation reversal.
+3. **Formal Scope Transfer (P8.4 → P8.5):** Project Owner secara resmi memindahkan deliverable **partial payment**, **N:1 allocation**, dan **1:N allocation** ke **Subfase P8.5**. Ketetapan ini merupakan **transfer scope formal**, **BUKAN** klaim bahwa P8.4 telah mengimplementasikan fitur-fitur tersebut.
+4. **Authorized P8.5 Deliverables (Amended):**
+   - Partial payment allocation, N:1 allocation, dan 1:N allocation (hasil transfer formal dari P8.4).
+   - Overpayment protection & handling (anti-negative receivable, isolasi kelebihan dana ke Akun `2200`).
+   - Unapplied payment resolution & integration (verifikasi aktual posted GL Journal Entry Akun `2200`, tanpa *second Bank debit*).
+   - **Conditional Ratification of Credit Balance Subledger Tables:** Tabel `counterparty_credit_balances` dan `credit_balance_ledger_entries` diratifikasi secara **kondisional** untuk P8.5 sebagai subledger khusus saldo kredit pendukung Akun `2200` (tunduk pada remediasi arsitektur *single source of truth*, perbaikan defect `isPosted()`, zero-float, *historical as-of*, dan *Maker-Checker*).
+5. **Deliverables Strictly Retained in P8.7 (Deferred Out of P8.5):**
+   - **AR Aging** (`ReceivableAgingService`, `ReceivableAgingController`, `AgingBucket`, endpoint `/api/v1/reports/receivable-aging*` & `/api/v1/counterparties/{id}/receivable-balance`) **TETAP** merupakan deliverable **P8.7** dan ditunda/diisolasi dari P8.5.
+   - **Subledger-to-GL Reconciliation** (`SubledgerGlReconciliationService`, endpoint `/api/v1/reports/subledger-reconciliation`, serta period-close blocker) **TETAP** merupakan deliverable **P8.7** dan ditunda/diisolasi dari P8.5.
+6. **Out-of-Scope Boundaries Unchanged:**
+   - **P8.6:** Bank transaction auto-matching dan pembukaan blokir `RECEIVABLE_PAYMENT` pada `AutoPostEligibilityPolicy`.
+   - **Out of Scope P8.5:** Refund execution (pencairan/pengembalian dana keluar), debt waiver (`receivable_waivers`), write-off, dan discretionary balance adjustment.
+
+---
 *Roadmap implementasi ini dirancang agar setiap tahapan dapat diverifikasi secara mandiri, transparan, dan tidak merusak arsitektur Phase 7 yang sudah berjalan di production.*
