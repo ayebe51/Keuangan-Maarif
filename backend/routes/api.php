@@ -34,6 +34,11 @@ use App\Http\Controllers\Api\SystemHealthController;
 use App\Http\Controllers\Api\TariffController;
 use App\Http\Controllers\Api\TransactionCategoryController;
 use App\Http\Controllers\Api\TransactionClassificationController;
+use App\Http\Controllers\Api\TuitionBillingController;
+use App\Http\Controllers\Api\TuitionEnrollmentController;
+use App\Http\Controllers\Api\TuitionImportController;
+use App\Http\Controllers\Api\TuitionMasterController;
+use App\Http\Controllers\Api\TuitionPaymentAndReportController;
 use App\Http\Controllers\Api\UserController;
 use Illuminate\Support\Facades\Route;
 
@@ -232,6 +237,63 @@ Route::prefix('v1')->group(function () {
             Route::post('/receivables/{id}/waivers', [ReceivableWaiverController::class, 'store'])->name('receivables.waivers.store');
             Route::post('/receivable-waivers/{id}/approve', [ReceivableWaiverController::class, 'approve'])->name('receivable-waivers.approve');
             Route::post('/receivable-waivers/{id}/reject', [ReceivableWaiverController::class, 'reject'])->name('receivable-waivers.reject');
+
+            // Phase 17: Student Tuition & BRI Smart Billing (BRIVA) Module
+            Route::prefix('tuition')->name('tuition.')->group(function () {
+                // Master Madrasah & Academic Years
+                Route::get('/schools', [TuitionMasterController::class, 'schoolsIndex'])->name('schools.index');
+                Route::post('/schools', [TuitionMasterController::class, 'schoolsStore'])->name('schools.store');
+                Route::get('/schools/export-briva', [TuitionBillingController::class, 'exportBrivaCustomers'])
+                    ->middleware('throttle:report-export')
+                    ->name('schools.export-briva');
+                Route::put('/schools/{counterpartyId}', [TuitionMasterController::class, 'schoolsUpdate'])->name('schools.update');
+                Route::get('/academic-years', [TuitionMasterController::class, 'academicYearsIndex'])->name('academic-years.index');
+                Route::post('/academic-years', [TuitionMasterController::class, 'academicYearsStore'])->name('academic-years.store');
+
+                // Student Enrollments per Semester (Maker-Checker)
+                Route::get('/enrollments', [TuitionEnrollmentController::class, 'index'])->name('enrollments.index');
+                Route::post('/enrollments', [TuitionEnrollmentController::class, 'store'])->name('enrollments.store');
+                Route::post('/enrollments/bulk-approve', [TuitionEnrollmentController::class, 'bulkApprove'])
+                    ->middleware('throttle:batch-mutation')
+                    ->name('enrollments.bulk-approve');
+                Route::post('/enrollments/{id}/submit', [TuitionEnrollmentController::class, 'submit'])->name('enrollments.submit');
+                Route::post('/enrollments/{id}/approve', [TuitionEnrollmentController::class, 'approve'])->name('enrollments.approve');
+
+                // Excel/CSV Staging Import
+                Route::post('/imports/preview', [TuitionImportController::class, 'preview'])
+                    ->middleware('throttle:bank-import')
+                    ->name('imports.preview');
+                Route::get('/imports/{batchId}', [TuitionImportController::class, 'show'])->name('imports.show');
+                Route::post('/imports/{batchId}/commit', [TuitionImportController::class, 'commit'])
+                    ->middleware('throttle:batch-mutation')
+                    ->name('imports.commit');
+
+                // Tuition Billing Batches & BRIVA Export
+                Route::get('/billing-batches', [TuitionBillingController::class, 'index'])->name('billing-batches.index');
+                Route::post('/billing-batches/preview', [TuitionBillingController::class, 'preview'])->name('billing-batches.preview');
+                Route::post('/billing-batches', [TuitionBillingController::class, 'store'])
+                    ->middleware('throttle:batch-mutation')
+                    ->name('billing-batches.store');
+                Route::get('/billing-batches/{id}', [TuitionBillingController::class, 'show'])->name('billing-batches.show');
+                Route::post('/billing-batches/{id}/submit', [TuitionBillingController::class, 'submit'])->name('billing-batches.submit');
+                Route::post('/billing-batches/{id}/approve-issue', [TuitionBillingController::class, 'approveAndIssue'])
+                    ->middleware('throttle:batch-mutation')
+                    ->name('billing-batches.approve-issue');
+                Route::post('/billing-batches/{id}/cancel', [TuitionBillingController::class, 'cancel'])->name('billing-batches.cancel');
+                Route::get('/billing-batches/{id}/export-briva', [TuitionBillingController::class, 'exportBriva'])
+                    ->middleware('throttle:report-export')
+                    ->name('billing-batches.export-briva');
+
+                // Multi-Month Allocation & Matrix Reports
+                Route::post('/payments/preview-allocation', [TuitionPaymentAndReportController::class, 'previewAllocation'])->name('payments.preview-allocation');
+                Route::post('/payments/allocate-multi', [TuitionPaymentAndReportController::class, 'allocateMulti'])
+                    ->middleware('throttle:batch-mutation')
+                    ->name('payments.allocate-multi');
+                Route::get('/reports/matrix', [TuitionPaymentAndReportController::class, 'matrix'])->name('reports.matrix');
+                Route::get('/reports/matrix/export', [TuitionPaymentAndReportController::class, 'exportMatrix'])
+                    ->middleware('throttle:report-export')
+                    ->name('reports.matrix.export');
+            });
 
             // Phase 5: Bank Ingestion & Statement Import Engine
             Route::post('/bank-imports', [BankImportController::class, 'store'])
