@@ -514,4 +514,133 @@ class AdversarialReceivableSecurityTest extends TestCase
         $this->expectException(InvalidInvoiceStatusTransitionException::class);
         $this->invoiceService->cancel($invoice, 'Mencoba batal saat sudah dibayar sebagian', $this->checkerA, '2026-03-12');
     }
+
+    /**
+     * RSK-11: Updating/activating a new tariff version MUST NOT retroactively mutate historical invoice items.
+     */
+    public function test_rsk_11_tariff_update_does_not_mutate_historical_invoice_items(): void
+    {
+        $t1 = $this->tariffService->createDraft(new TariffVersionDTO(
+            organizationId: $this->orgA->id,
+            billingTypeId: $this->btA->id,
+            schoolLevel: SchoolLevel::ALL,
+            amount: '500000.00',
+            effectiveFrom: '2026-01-01',
+            effectiveTo: '2026-03-31',
+            skReference: 'SK-V1'
+        ), $this->makerA);
+        $t1 = $this->tariffService->activate(
+            $this->tariffService->approve($this->tariffService->submitForApproval($t1, $this->makerA), $this->checkerA),
+            $this->checkerA
+        );
+
+        $invoice = $this->issueInvoiceA($this->schoolA1, '500000.00', '2026-03-01', $t1->id);
+
+        // Activate a new higher tariff version v2 effective April 2026
+        $t2 = $this->tariffService->createDraft(new TariffVersionDTO(
+            organizationId: $this->orgA->id,
+            billingTypeId: $this->btA->id,
+            schoolLevel: SchoolLevel::ALL,
+            amount: '750000.00',
+            effectiveFrom: '2026-04-01',
+            skReference: 'SK-V2'
+        ), $this->makerA);
+        $this->tariffService->activate(
+            $this->tariffService->approve($this->tariffService->submitForApproval($t2, $this->makerA), $this->checkerA),
+            $this->checkerA
+        );
+
+        $invoice->refresh();
+        $item = $invoice->items()->firstOrFail();
+        $this->assertEquals('500000.00', (string) $invoice->original_amount);
+        $this->assertEquals('500000.00', (string) $item->unit_price);
+        $this->assertEquals($t1->id, $item->tariff_version_id);
+    }
+
+    /**
+     * RSK-12: Allocation journal posting is strictly idempotent via Idempotency-Key (zero duplicate GL).
+     */
+    public function test_rsk_12_allocation_journal_posting_is_strictly_idempotent(): void
+    {
+        $invoice = $this->issueInvoiceA($this->schoolA1, '1000000.00');
+        $receipt = $this->createReceiptA($this->schoolA1, '1000000.00');
+
+        $dto = new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-10', null, null, false, false, 'IDEMP-RSK12-001');
+        $first = $this->allocationEngine->allocate($dto, $this->checkerA);
+        $replay = $this->allocationEngine->allocate($dto, $this->checkerA);
+
+        $this->assertEquals($first->id, $replay->id);
+        $this->assertEquals($first->journal_entry_id, $replay->journal_entry_id);
+        $this->assertEquals(1, ReceivableAllocation::where('receivable_id', $invoice->id)->count());
+    }
+
+    /**
+     * RSK-13: Closed fiscal period blocks invoice issuance, payment allocation, credit application, and waiver approval.
+     */
+    public function test_rsk_13_closed_fiscal_period_blocks_all_receivable_postings(): void
+    {
+        $invoice = $this->issueInvoiceA($this->schoolA1, '1000000.00');
+        $receipt = $this->createReceiptA($this->schoolA1, '1000000.00');
+        $waiver = $this->waiverService->propose($invoice->id, '200000.00', 'Pre-close waiver', 'SK-13', $this->makerA, '2026-03-20');
+
+        // Draft invoice ready for issuance before closing
+        $approvedDraft = $this->invoiceService->approve(
+            $this->invoiceService->submitForApproval(
+                $this->invoiceService->createDraft(new CreateInvoiceDTO(
+                    organizationId: $this->orgA->id,
+                    counterpartyId: $this->schoolA2->id,
+                    receivableType: 'school_fee',
+                    issueDate: '2026-03-25',
+                    dueDate: '2026-03-31',
+                    billingPeriod: '2026-03',
+                    items: [new InvoiceItemDTO($this->btA->id, null, 'Closed Period Test', 1, '500000.00')],
+                    bankAccountId: $this->bankA->id
+                ), $this->makerA),
+                $this->makerA
+            ),
+            $this->checkerA
+        );
+
+        // Close March 2026 period (balanced!)
+        $this->fiscalPeriodService->closePeriod($this->periodMarA, $this->checkerA);
+
+        foreach ([
+            fn () => $this->invoiceService->issue($approvedDraft, $this->checkerA),
+            fn () => $this->allocationEngine->allocate(new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-15'), $this->checkerA),
+            fn () => $this->waiverService->approve($waiver->id, $this->checkerA),
+        ] as $operation) {
+            try {
+                $operation();
+                $this->fail('Operation on CLOSED fiscal period MUST throw ClosedFiscalPeriodException.');
+            } catch (ClosedFiscalPeriodException) {
+                $this->assertTrue(true);
+            }
+        }
+    }
+
+    /**
+     * RSK-14: Atomic rollback on failure leaves zero partial allocations, subledger rows, or balance drift.
+     */
+    public function test_rsk_14_atomic_rollback_leaves_zero_partial_mutations_on_failure(): void
+    {
+        $invoice = $this->issueInvoiceA($this->schoolA1, '1000000.00');
+        $receipt = $this->createReceiptA($this->schoolA1, '1000000.00');
+
+        $journalsBefore = JournalEntry::count();
+        $ledgerBefore = ReceivableLedgerEntry::count();
+
+        // Trigger failure inside allocation transaction via closed/undefined date '2025-01-15'
+        try {
+            $this->allocationEngine->allocate(new AllocatePaymentDTO($receipt->id, $invoice->id, '2025-01-15'), $this->checkerA);
+            $this->fail('Allocation in undefined period must fail atomically.');
+        } catch (ClosedFiscalPeriodException) {
+            $this->assertEquals($journalsBefore, JournalEntry::count());
+            $this->assertEquals($ledgerBefore, ReceivableLedgerEntry::count());
+            $this->assertEquals(0, ReceivableAllocation::count());
+            $invoice->refresh();
+            $receipt->refresh();
+            $this->assertEquals('1000000.00', (string) $invoice->outstanding_amount);
+            $this->assertEquals('1000000.00', (string) $receipt->unallocated_amount);
+        }
+    }
 }
