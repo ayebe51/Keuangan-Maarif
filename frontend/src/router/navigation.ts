@@ -6,6 +6,7 @@ import {
   CalendarClock,
   CheckSquare,
   Database,
+  GraduationCap,
   Landmark,
   LayoutDashboard,
   Receipt,
@@ -60,6 +61,15 @@ export const NAV_ITEMS: NavItem[] = [
     to: '/receivables',
     icon: Receipt,
     permissions: ['receivable.view'],
+  },
+  {
+    id: 'tuition',
+    label: 'Iuran Siswa & BRIVA',
+    subtitle: 'Data siswa, tagihan iuran kolektif, upload BRIVA & matriks tunggakan',
+    group: 'Subledger & Kontrol',
+    to: '/tuition',
+    icon: GraduationCap,
+    permissions: ['tuition.view', 'report.view'],
   },
   {
     id: 'funds',

@@ -229,4 +229,46 @@ export const API_ENDPOINTS = {
     drillDown: '/reports/drill-down',
     export: (reportType: string) => `/reports/${reportType}/export`,
   },
+  tuition: {
+    schools: {
+      index: '/tuition/schools',
+      store: '/tuition/schools',
+      update: (counterpartyId: number) => `/tuition/schools/${counterpartyId}`,
+      exportBriva: '/tuition/schools/export-briva',
+    },
+    academicYears: {
+      index: '/tuition/academic-years',
+      store: '/tuition/academic-years',
+    },
+    enrollments: {
+      index: '/tuition/enrollments',
+      store: '/tuition/enrollments',
+      submit: (id: number) => `/tuition/enrollments/${id}/submit`,
+      approve: (id: number) => `/tuition/enrollments/${id}/approve`,
+      bulkApprove: '/tuition/enrollments/bulk-approve',
+    },
+    imports: {
+      preview: '/tuition/imports/preview',
+      show: (batchId: number) => `/tuition/imports/${batchId}`,
+      commit: (batchId: number) => `/tuition/imports/${batchId}/commit`,
+    },
+    billingBatches: {
+      index: '/tuition/billing-batches',
+      preview: '/tuition/billing-batches/preview',
+      store: '/tuition/billing-batches',
+      show: (id: number) => `/tuition/billing-batches/${id}`,
+      submit: (id: number) => `/tuition/billing-batches/${id}/submit`,
+      approveIssue: (id: number) => `/tuition/billing-batches/${id}/approve-issue`,
+      cancel: (id: number) => `/tuition/billing-batches/${id}/cancel`,
+      exportBriva: (id: number) => `/tuition/billing-batches/${id}/export-briva`,
+    },
+    payments: {
+      previewAllocation: '/tuition/payments/preview-allocation',
+      allocateMulti: '/tuition/payments/allocate-multi',
+    },
+    reports: {
+      matrix: '/tuition/reports/matrix',
+      exportMatrix: '/tuition/reports/matrix/export',
+    },
+  },
 } as const;

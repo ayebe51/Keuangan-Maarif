@@ -7,6 +7,7 @@ import DashboardView from '@/views/dashboard/DashboardView.vue';
 import TransactionsView from '@/views/transactions/TransactionsView.vue';
 import JournalsView from '@/views/journals/JournalsView.vue';
 import ReceivablesView from '@/views/receivables/ReceivablesView.vue';
+import TuitionView from '@/views/tuition/TuitionView.vue';
 import FundsView from '@/views/funds/FundsView.vue';
 import ReconciliationsView from '@/views/reconciliations/ReconciliationsView.vue';
 import ReportsView from '@/views/reports/ReportsView.vue';
@@ -23,6 +24,7 @@ const viewMap: Record<string, RouteRecordRaw['component']> = {
   transactions: TransactionsView,
   journals: JournalsView,
   receivables: ReceivablesView,
+  tuition: TuitionView,
   funds: FundsView,
   reconciliations: ReconciliationsView,
   reports: ReportsView,

@@ -64,6 +64,7 @@ describe('Operational 3-User RBAC Model (Ketua, Sekretaris, Staff Keuangan)', ()
       'dashboard',
       'journals',
       'receivables',
+      'tuition',
       'funds',
       'reconciliations',
       'reports',
