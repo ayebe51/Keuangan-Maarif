@@ -66,3 +66,24 @@ Selama masa pengembangan, sistem menggunakan *Safe Default* yang tertera.
 - **Konteks:** Laporan ini di Excel memecah uang tunai di bank ke pos-pos peruntukan spesifik (misal Batik, Buku).
 - **Ambiguitas:** Apakah ini akun akuntansi sejati (Restricted Cash) yang dijurnal secara terpisah, atau sekadar laporan manajerial dari perpotongan Fund Dimension vs Bank Dimension?
 - **Safe Default:** Potongan Laporan Manajerial (Fund vs Bank). Uang tetap berada di 1 Ledger Account Bank, namun sistem query akan memilah berdasar dimensi `FundAllocation`.
+
+---
+
+## KEPUTUSAN TERKUNCI PHASE 20 (SIGN-OFF DEFAULT — 2026-12-26)
+
+Berdasarkan persetujuan pemilik sistem terhadap *Supplemental Forensic Audit Juli 2026* dan *Implementation Plan Phase 20*, ketetapan berikut menjadi pedoman kanonik aplikasi:
+
+1. **Basis Entitas Non-Profit ISAK 35:** LP Ma'arif NU PCNU Cilacap adalah entitas yayasan nonlaba (bukan perusahaan komersial). Laporan Aktivitas Yayasan menyajikan **Pendapatan**, **Beban**, **Surplus/(Defisit)**, dan **Aset Neto (`3100`/`3200`)** sebagai laporan resmi #13 (`activity-statement`).
+2. **Standar Cut-Off 1 Juli 2026 (`CONF-01`, `CONF-02`, `CONF-13`, `D-P13-01`):** Seluruh saldo awal aset & liabilitas berbukti per `2026-07-01` dikunci sesuai bukti primer, dan selisih historis pra-Juli maupun plug Juni bermuara bersih ke `3100 Aset Neto Awal Tanpa Pembatasan`.
+3. **Pedoman Resmi `RINCIAN KAS RIIL` (`Blok Merah Muda $I$1:$O$88`):** Hanya Blok Merah Muda (`Print_Area = 'RINCIAN KAS RIIL '!$I$1:$O$88`) yang menjadi laporan resmi; blok kiri & kanan adalah kertas kerja staf. `Save Kelud (Rp 10.068.500,00)` dikonsolidasikan di dalam `Percetakan Kelud Jaya (Rp 72.697.170,00)`.
+4. **Pemisahan Aset Kas vs Kasbon (`CONF-03`, `D-P13-05`):** Dibuka COA **`1220 Piutang Karyawan / Kasbon`** (`Rp 14.150.000,00` direklasifikasi dari `1110` pada `2026-07-31`) dan diakui penyesuaian opname kas fisik historis (`+Rp 6.848.083,00` pada `1110` <-> `3100`) sehingga `1110 = Rp 89.544.000,00` dan `1220 = Rp 14.150.000,00` (`total = Rp 103.694.000,00`).
+5. **Pengesahan Subledger `1314` & `1315/2217` (`CONF-04`, `CONF-14`, `CONF-16`, `D-P13-03`):** Opening AR `1314` disesuaikan ke **`Rp 170.271.020,00`** (`+Rp 14.760.500,00`). Carve-out sintetis `FND-2217-LKS2-25 = Rp 9.000.000,00` dihapus/diganti dengan Opening AR `1315 = Rp 11.108.500,00`, resolusi `4` penerimaan Juli `Rp 2.996.500,00` dari `2200` ke `1210`, top-up `2217` ke **`Rp 18.123.300,00`** (basis `N97`), dan pemulihan `FND-HIST-BRIVA` `+Rp 9.000.000,00`.
+6. **Reklasifikasi SAKOMA, SK Guru 50/50, Masjid MANUJER, `4116` Buku, & `2200` (`CONF-05`, `CONF-06`, `CONF-10`, `CONF-11`):**
+   - `4126 DP Banner SAKOMA (Rp 3.000.000,00)` dikeluarkan dari `5120` dan direalisasikan via `FND-SAKOMA` (`2150`).
+   - `4103 SK Guru (Rp 45.100.000,00)` dibagi 50/50: `Rp 22.550.000,00` Pendapatan `4110` dan `Rp 22.550.000,00` Dana Program `FND-2221-SK-26` (`2150`).
+   - `ABAS ROSADI` Masjid MANUJER (`Rp 25.000.000,00`) dikeluarkan dari `5100` Beban Operasional Kantor.
+   - `Faozan Pelunasan Buku (Rp 30.000.000,00)` dipindahkan dari `4300` ke `4120`; `3110` Batik (`Rp 20.000.000,00`) menggunakan metode periodik di `5400`.
+   - Overpayment (`Rp 51.000,00`) & Refund (`Rp 100.000,00`) dialirkan ke `2200 Unapplied Cash / Titipan`.
+7. **Standar Nomor Rekening Resmi BRI 15-Digit (`CONF-17`):** Giro 308 = `010601003863308`, Giro 304 = `010601002332304`, Tabungan 538 = `010601006013538`.
+8. **Kebijakan Alokasi (`OBR-ALOK-01..09`):** Diimplementasikan melalui `AllocationPolicyEngine` berversi per tahun ajaran (`Model A–E`, *Dual-Layer*, *Supplier Advance Allowed* untuk Percetakan vs *Full-Settlement Gate* untuk penerima internal).
+9. **Pengecualian Permanen (`R14/L3`):** **`RINCIAN MAKMUR`** tetap dikecualikan secara mutlak di seluruh skema, parser, seeder, API, dan laporan.
