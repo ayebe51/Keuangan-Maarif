@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Api\AccountController;
+use App\Http\Controllers\Api\AuditLogController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BankAccountController;
 use App\Http\Controllers\Api\BankImportController;
@@ -54,6 +55,10 @@ Route::prefix('v1')->group(function () {
 
         // Tenant-Scoped Accounting Module
         Route::middleware(['tenant.require'])->group(function () {
+            // Audit Trail (Read-only, audit.view gated)
+            Route::get('/audit-logs', [AuditLogController::class, 'index'])->name('audit-logs.index');
+            Route::get('/audit-logs/{id}', [AuditLogController::class, 'show'])->name('audit-logs.show');
+
             // Fiscal Periods
             Route::get('/fiscal-periods', [FiscalPeriodController::class, 'index'])->name('fiscal-periods.index');
             Route::post('/fiscal-periods', [FiscalPeriodController::class, 'store'])->name('fiscal-periods.store');

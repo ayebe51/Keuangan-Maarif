@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Domain\Audit\Services\AuditService;
+use App\Domain\Organization\Models\Role;
 use App\Domain\Organization\Services\TenantContext;
 use App\Http\Controllers\Controller;
 use App\Models\User;
@@ -15,6 +16,9 @@ class UserController extends Controller
     public function index(Request $request): JsonResponse
     {
         $currentUser = $request->user();
+        if (! $this->userHasAnyPermission($currentUser, ['user.view', 'user.create', 'user.update', 'user.assign_role', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin user.view diperlukan untuk melihat daftar pengguna.');
+        }
 
         $query = User::with(['organization', 'roles']);
 
@@ -34,6 +38,9 @@ class UserController extends Controller
     public function show(Request $request, int $id): JsonResponse
     {
         $currentUser = $request->user();
+        if (! $this->userHasAnyPermission($currentUser, ['user.view', 'user.create', 'user.update', 'user.assign_role', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin user.view diperlukan untuk melihat detail pengguna.');
+        }
 
         $user = User::with(['organization', 'roles.permissions'])->findOrFail($id);
 
@@ -51,6 +58,9 @@ class UserController extends Controller
     public function store(Request $request): JsonResponse
     {
         $currentUser = $request->user();
+        if (! $this->userHasAnyPermission($currentUser, ['user.create'])) {
+            return $this->denyPermission('Akses ditolak: izin user.create diperlukan untuk membuat pengguna.');
+        }
 
         $validated = $request->validate([
             'organization_id' => [
@@ -66,6 +76,15 @@ class UserController extends Controller
             'roles' => ['nullable', 'array'],
             'roles.*' => ['string', 'exists:roles,name'],
         ]);
+
+        if (! empty($validated['roles'])) {
+            if (! $this->userHasAnyPermission($currentUser, ['user.assign_role'])) {
+                return $this->denyPermission('Akses ditolak: izin user.assign_role diperlukan untuk menetapkan role.');
+            }
+            if (! $currentUser->isSuperAdmin() && in_array(Role::SUPER_ADMIN, $validated['roles'], true)) {
+                return $this->denyPermission('Akses ditolak: Hanya SUPER_ADMIN yang dapat menetapkan role SUPER_ADMIN.');
+            }
+        }
 
         $targetOrgId = $currentUser->isSuperAdmin()
             ? ($validated['organization_id'] ?? TenantContext::getTenantId())
@@ -102,6 +121,10 @@ class UserController extends Controller
     public function update(Request $request, int $id): JsonResponse
     {
         $currentUser = $request->user();
+        if (! $this->userHasAnyPermission($currentUser, ['user.update', 'user.assign_role'])) {
+            return $this->denyPermission('Akses ditolak: izin user.update diperlukan untuk mengubah pengguna.');
+        }
+
         $user = User::findOrFail($id);
 
         if (! $currentUser->isSuperAdmin() && (int) $currentUser->organization_id !== (int) $user->organization_id) {
@@ -119,6 +142,15 @@ class UserController extends Controller
             'roles' => ['nullable', 'array'],
             'roles.*' => ['string', 'exists:roles,name'],
         ]);
+
+        if (array_key_exists('roles', $validated)) {
+            if (! $this->userHasAnyPermission($currentUser, ['user.assign_role'])) {
+                return $this->denyPermission('Akses ditolak: izin user.assign_role diperlukan untuk mengubah role pengguna.');
+            }
+            if (! $currentUser->isSuperAdmin() && in_array(Role::SUPER_ADMIN, $validated['roles'] ?? [], true)) {
+                return $this->denyPermission('Akses ditolak: Hanya SUPER_ADMIN yang dapat menetapkan role SUPER_ADMIN.');
+            }
+        }
 
         $oldValues = $user->toArray();
 
@@ -163,6 +195,10 @@ class UserController extends Controller
     public function destroy(Request $request, int $id): JsonResponse
     {
         $currentUser = $request->user();
+        if (! $this->userHasAnyPermission($currentUser, ['user.delete', 'user.update'])) {
+            return $this->denyPermission('Akses ditolak: izin user.delete atau user.update diperlukan untuk menghapus pengguna.');
+        }
+
         $user = User::findOrFail($id);
 
         if (! $currentUser->isSuperAdmin() && (int) $currentUser->organization_id !== (int) $user->organization_id) {
