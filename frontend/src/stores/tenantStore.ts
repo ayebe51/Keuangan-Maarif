@@ -29,6 +29,33 @@ export const useTenantStore = defineStore('tenant', () => {
     organizations.value = data.data ?? [];
   }
 
+  async function bootstrapForUser(authUser: {
+    active_organization?: OrganizationSummary | null;
+    organization?: OrganizationSummary | null;
+  } | null) {
+    setActiveOrganization(authUser?.active_organization ?? authUser?.organization ?? null);
+
+    await loadOrganizations().catch(() => {
+      organizations.value = [];
+    });
+
+    // Global SUPER_ADMIN accounts have organization_id = null; select active org deterministically
+    if (!activeOrganization.value && organizations.value.length > 0) {
+      const storedOrgId =
+        typeof localStorage !== 'undefined' ? Number(localStorage.getItem(ORG_STORAGE_KEY)) : NaN;
+      const matchedStored = Number.isFinite(storedOrgId)
+        ? organizations.value.find((o) => o.id === storedOrgId)
+        : undefined;
+      const defaultOrg =
+        matchedStored ??
+        organizations.value.find((o) => o.is_active !== false) ??
+        organizations.value[0];
+      setActiveOrganization(defaultOrg);
+    }
+
+    await loadFiscalPeriods();
+  }
+
   async function loadFiscalPeriods() {
     if (!activeOrganization.value?.id) return;
     const auth = useAuthStore();
@@ -80,6 +107,7 @@ export const useTenantStore = defineStore('tenant', () => {
     setActiveOrganization,
     loadOrganizations,
     loadFiscalPeriods,
+    bootstrapForUser,
     switchOrganization,
     reset,
   };

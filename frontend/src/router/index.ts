@@ -82,8 +82,7 @@ export function createAppRouter() {
     if (auth.token && !auth.hydrated) {
       const me = await auth.fetchMe();
       if (me) {
-        tenant.setActiveOrganization(me.active_organization ?? me.organization ?? null);
-        await Promise.allSettled([tenant.loadOrganizations(), tenant.loadFiscalPeriods()]);
+        await tenant.bootstrapForUser(me);
       }
     }
 

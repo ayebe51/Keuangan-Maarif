@@ -73,8 +73,7 @@ async function handleSubmit() {
 
   try {
     const user = await auth.login(email.value.trim(), password.value);
-    tenant.setActiveOrganization(user.active_organization ?? user.organization ?? null);
-    await Promise.allSettled([tenant.loadOrganizations(), tenant.loadFiscalPeriods()]);
+    await tenant.bootstrapForUser(user);
     notifications.push(`Selamat datang, ${user.name}.`, 'good');
     const landingNav = NAV_ITEMS.find((item) => item.to === defaultLandingRoute.value);
     const canVisitLanding =
