@@ -279,6 +279,10 @@ class JournalDraftGenerator
             fundId: $category === PostingCategory::ALLOCATION_DISBURSEMENT ? $tx->fund_id : null
         );
 
+        $receivableId = $category === PostingCategory::RECEIVABLE_PAYMENT
+            ? ($options['receivable_id'] ?? ($tx->matched_receivable_id ? (int) $tx->matched_receivable_id : null))
+            : null;
+
         $creditLine = new JournalLineDTO(
             accountId: (int) $creditAcc->id,
             debit: '0.00',
@@ -288,7 +292,8 @@ class JournalDraftGenerator
                 ? $resolvedAccounts->sourceBankAccount?->id
                 : ($creditAcc->account_type === Account::TYPE_ASSET ? $resolvedAccounts->bankAccount?->id : null),
             counterpartyId: in_array($creditAcc->account_type, [Account::TYPE_REVENUE, Account::TYPE_ASSET], true) ? $tx->counterparty_id : null,
-            fundId: null
+            fundId: null,
+            receivableId: $receivableId ? (int) $receivableId : null
         );
 
         return [$debitLine, $creditLine];
