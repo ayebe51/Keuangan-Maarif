@@ -39,24 +39,23 @@ class XlsxBankStatementParser implements BankStatementParserInterface
             throw new InvalidBankStatementFormatException(basename($filePath), 'Could not open file as valid OpenXML XLSX archive.');
         }
 
+        $sourceFile = basename($filePath);
+
         try {
-            $sharedStrings = $this->loadSharedStrings($zip);
-            $sheetInfo = $this->resolveSheetFile($zip, $options);
+            $this->validateOpenXmlSafety($zip, $sourceFile);
+            $sharedStrings = $this->loadSharedStrings($zip, $sourceFile);
+            $sheetInfo = $this->resolveSheetFile($zip, $options, $sourceFile);
             $sheetFile = $sheetInfo['file'];
             $sheetName = $sheetInfo['name'];
 
             $sheetXmlContent = $zip->getFromName($sheetFile);
             if ($sheetXmlContent === false) {
-                throw new InvalidBankStatementFormatException(basename($filePath), "Sheet XML '{$sheetFile}' not found in workbook.");
+                throw new InvalidBankStatementFormatException($sourceFile, "Sheet XML '{$sheetFile}' not found in workbook.");
             }
 
-            $prevLibXml = libxml_use_internal_errors(true);
-            $sheetXml = simplexml_load_string($sheetXmlContent);
-            libxml_clear_errors();
-            libxml_use_internal_errors($prevLibXml);
-
-            if ($sheetXml === false || ! isset($sheetXml->sheetData)) {
-                throw new InvalidBankStatementFormatException(basename($filePath), 'Invalid worksheet XML structure.');
+            $sheetXml = $this->loadSafeSimpleXml($sheetXmlContent, $sheetFile, $sourceFile);
+            if (! isset($sheetXml->sheetData)) {
+                throw new InvalidBankStatementFormatException($sourceFile, 'Invalid worksheet XML structure.');
             }
 
             $rawRows = $this->extractRowsFromSheet($sheetXml, $sharedStrings);
@@ -180,7 +179,94 @@ class XlsxBankStatementParser implements BankStatementParserInterface
         }
     }
 
-    protected function loadSharedStrings(ZipArchive $zip): array
+    /**
+     * Validate OpenXML ZIP bounds to block Zip Bombs, path traversal, and macro payloads.
+     */
+    protected function validateOpenXmlSafety(ZipArchive $zip, string $sourceFile): void
+    {
+        $maxEntries = 500;
+        $maxEntryBytes = 25 * 1024 * 1024;
+        $maxTotalUncompressedBytes = 50 * 1024 * 1024;
+
+        if ($zip->numFiles <= 0 || $zip->numFiles > $maxEntries) {
+            throw new InvalidBankStatementFormatException(
+                $sourceFile,
+                "Arsip XLSX memiliki jumlah entri tidak wajar ({$zip->numFiles}) dan ditolak demi keamanan."
+            );
+        }
+
+        $totalUncompressed = 0;
+        for ($i = 0; $i < $zip->numFiles; $i++) {
+            $stat = $zip->statIndex($i);
+            if ($stat === false) {
+                continue;
+            }
+            $entryName = (string) ($stat['name'] ?? '');
+            $normalizedName = strtolower(str_replace('\\', '/', $entryName));
+
+            if (str_contains($normalizedName, '..') || str_starts_with($normalizedName, '/')) {
+                throw new InvalidBankStatementFormatException(
+                    $sourceFile,
+                    "Entri ZIP '{$entryName}' mengandung jalur path traversal terlarang."
+                );
+            }
+
+            if (
+                str_ends_with($normalizedName, 'vbaproject.bin')
+                || preg_match('/\.(exe|bat|cmd|ps1|sh|php|phar|dll|js|vbs)$/', $normalizedName) === 1
+            ) {
+                throw new InvalidBankStatementFormatException(
+                    $sourceFile,
+                    "Workbook mengandung macro/berkas eksekusi terlarang ('{$entryName}') dan ditolak mutlak."
+                );
+            }
+
+            $entrySize = (int) ($stat['size'] ?? 0);
+            if ($entrySize < 0 || $entrySize > $maxEntryBytes) {
+                throw new InvalidBankStatementFormatException(
+                    $sourceFile,
+                    "Ukuran dekompresi entri XML '{$entryName}' melebihi batas aman 25 MB."
+                );
+            }
+
+            $totalUncompressed += $entrySize;
+            if ($totalUncompressed > $maxTotalUncompressedBytes) {
+                throw new InvalidBankStatementFormatException(
+                    $sourceFile,
+                    'Total ukuran dekompresi workbook melebihi batas aman 50 MB (indikasi Zip Bomb).'
+                );
+            }
+        }
+    }
+
+    /**
+     * Parse XML safely with XXE/DOCTYPE blocking and internal libxml error handling.
+     */
+    protected function loadSafeSimpleXml(string $xmlContent, string $entryName, string $sourceFile): SimpleXMLElement
+    {
+        if (preg_match('/<!\s*(DOCTYPE|ENTITY|ELEMENT)\b/i', $xmlContent) === 1) {
+            throw new InvalidBankStatementFormatException(
+                $sourceFile,
+                "Entri XML '{$entryName}' mengandung deklarasi DOCTYPE/ENTITY terlarang (XXE guard)."
+            );
+        }
+
+        $prevLibXml = libxml_use_internal_errors(true);
+        $xml = simplexml_load_string($xmlContent, SimpleXMLElement::class, LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING);
+        libxml_clear_errors();
+        libxml_use_internal_errors($prevLibXml);
+
+        if ($xml === false) {
+            throw new InvalidBankStatementFormatException(
+                $sourceFile,
+                "Struktur XML '{$entryName}' tidak valid atau korup."
+            );
+        }
+
+        return $xml;
+    }
+
+    protected function loadSharedStrings(ZipArchive $zip, string $sourceFile = 'workbook.xlsx'): array
     {
         $strings = [];
         $xmlContent = $zip->getFromName('xl/sharedStrings.xml');
@@ -188,10 +274,7 @@ class XlsxBankStatementParser implements BankStatementParserInterface
             return $strings;
         }
 
-        $xml = simplexml_load_string($xmlContent);
-        if ($xml === false) {
-            return $strings;
-        }
+        $xml = $this->loadSafeSimpleXml($xmlContent, 'xl/sharedStrings.xml', $sourceFile);
 
         foreach ($xml->si as $si) {
             if (isset($si->t)) {
@@ -218,11 +301,11 @@ class XlsxBankStatementParser implements BankStatementParserInterface
     /**
      * Resolve target sheet filename in ZIP archive.
      */
-    protected function resolveSheetFile(ZipArchive $zip, array $options): array
+    protected function resolveSheetFile(ZipArchive $zip, array $options, string $sourceFile = 'workbook.xlsx'): array
     {
         if (! empty($options['sheet_name']) && $this->isOutOfScopeSheet((string) $options['sheet_name'])) {
             throw new InvalidBankStatementFormatException(
-                'workbook.xlsx',
+                $sourceFile,
                 "Sheet 'RINCIAN MAKMUR' berstatus permanent out-of-scope (R14/L3) dan dilarang diimpor."
             );
         }
@@ -234,15 +317,10 @@ class XlsxBankStatementParser implements BankStatementParserInterface
             return ['file' => 'xl/worksheets/sheet1.xml', 'name' => 'Sheet1'];
         }
 
-        $prevLibXml = libxml_use_internal_errors(true);
-        $workbookXml = simplexml_load_string($workbookXmlContent);
-        $relsXml = $relsXmlContent !== false ? simplexml_load_string($relsXmlContent) : null;
-        libxml_clear_errors();
-        libxml_use_internal_errors($prevLibXml);
-
-        if ($workbookXml === false) {
-            throw new InvalidBankStatementFormatException('workbook.xlsx', 'Corrupt xl/workbook.xml OpenXML metadata.');
-        }
+        $workbookXml = $this->loadSafeSimpleXml($workbookXmlContent, 'xl/workbook.xml', $sourceFile);
+        $relsXml = $relsXmlContent !== false
+            ? $this->loadSafeSimpleXml($relsXmlContent, 'xl/_rels/workbook.xml.rels', $sourceFile)
+            : null;
 
         $relMap = [];
         if ($relsXml && isset($relsXml->Relationship)) {

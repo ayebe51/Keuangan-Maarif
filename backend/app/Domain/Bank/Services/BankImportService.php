@@ -320,9 +320,17 @@ class BankImportService
             throw new UnsupportedBankFormatException($extension);
         }
 
+        $sanitizedName = basename($originalName);
+        if ($originalName === '' || str_contains($originalName, "\0") || str_contains($originalName, '..') || $sanitizedName === '') {
+            throw new InvalidBankStatementFormatException($originalName, 'Nama file tidak valid atau mengandung karakter path traversal.');
+        }
+
         $size = filesize($realPath);
         if ($size === false || $size <= 0) {
             throw new InvalidBankStatementFormatException($originalName, 'File rekening koran kosong (0 byte).');
+        }
+        if ($size > 10 * 1024 * 1024) {
+            throw new InvalidBankStatementFormatException($originalName, 'Ukuran file melebihi batas maksimum 10 MB.');
         }
 
         $handle = fopen($realPath, 'rb');
@@ -341,7 +349,7 @@ class BankImportService
         }
 
         if ($extension === 'xlsx') {
-            if (! str_starts_with($head, 'PK')) {
+            if (! str_starts_with($head, "PK\x03\x04")) {
                 throw new InvalidBankStatementFormatException($originalName, 'File XLSX korup atau bukan arsip OpenXML/ZIP yang valid.');
             }
 
