@@ -19,7 +19,8 @@ class BillingTypeDTO
         public readonly RevenueRecognitionMode $revenueRecognitionMode = RevenueRecognitionMode::FULL_ACCRUAL,
         public readonly ?string $description = null,
         public readonly bool $isActive = true,
-        public readonly ?int $createdBy = null
+        public readonly ?int $createdBy = null,
+        public readonly ?int $defaultProgramId = null
     ) {}
 
     public static function fromArray(array $data, int $organizationId, ?int $userId = null): self
@@ -43,7 +44,8 @@ class BillingTypeDTO
                 : RevenueRecognitionMode::FULL_ACCRUAL,
             description: $data['description'] ?? null,
             isActive: $data['is_active'] ?? true,
-            createdBy: $userId
+            createdBy: $userId,
+            defaultProgramId: ! empty($data['default_program_id']) ? (int) $data['default_program_id'] : null
         );
     }
 
@@ -57,6 +59,7 @@ class BillingTypeDTO
             'billing_cycle' => $this->billingCycle->value,
             'target_account_id' => $this->targetAccountId,
             'receivable_account_id' => $this->receivableAccountId,
+            'default_program_id' => $this->defaultProgramId,
             'revenue_recognition_mode' => $this->revenueRecognitionMode->value,
             'description' => $this->description,
             'is_active' => $this->isActive,

@@ -25,7 +25,7 @@ class BillingTypeController extends Controller
         $tenantId = TenantContext::getTenantId();
         $query = BillingType::withoutGlobalScopes()
             ->where('organization_id', $tenantId)
-            ->with(['targetAccount', 'receivableAccount', 'creator']);
+            ->with(['targetAccount', 'receivableAccount', 'defaultProgram', 'creator']);
 
         if ($request->has('category')) {
             $query->where('category', $request->query('category'));
@@ -49,7 +49,7 @@ class BillingTypeController extends Controller
         $tenantId = TenantContext::getTenantId();
         $billingType = BillingType::withoutGlobalScopes()
             ->where('organization_id', $tenantId)
-            ->with(['targetAccount', 'receivableAccount', 'creator', 'updater'])
+            ->with(['targetAccount', 'receivableAccount', 'defaultProgram', 'creator', 'updater'])
             ->findOrFail($id);
 
         return response()->json(['data' => $billingType]);
@@ -70,6 +70,7 @@ class BillingTypeController extends Controller
             'billing_cycle' => ['required', 'string', 'in:monthly,semester,annual,one_time'],
             'target_account_id' => ['required', 'integer', 'exists:accounts,id'],
             'receivable_account_id' => ['required', 'integer', 'exists:accounts,id'],
+            'default_program_id' => ['nullable', 'integer'],
             'revenue_recognition_mode' => ['nullable', 'string', 'in:full_accrual,cash_basis_hybrid,deferred_revenue'],
             'description' => ['nullable', 'string'],
             'is_active' => ['nullable', 'boolean'],
@@ -102,6 +103,7 @@ class BillingTypeController extends Controller
             'billing_cycle' => ['nullable', 'string', 'in:monthly,semester,annual,one_time'],
             'target_account_id' => ['nullable', 'integer', 'exists:accounts,id'],
             'receivable_account_id' => ['nullable', 'integer', 'exists:accounts,id'],
+            'default_program_id' => ['nullable', 'integer'],
             'revenue_recognition_mode' => ['nullable', 'string', 'in:full_accrual,cash_basis_hybrid,deferred_revenue'],
             'description' => ['nullable', 'string'],
             'is_active' => ['nullable', 'boolean'],

@@ -16,7 +16,9 @@ class InvoiceItemDTO
         public readonly string $itemName,
         public readonly int $quantity,
         public readonly string $unitPrice,
-        public readonly ?string $notes = null
+        public readonly ?string $notes = null,
+        public readonly ?int $catalogProductId = null,
+        public readonly ?int $programId = null
     ) {
         if ($this->quantity <= 0) {
             throw new InvalidInvoiceItemQuantityException("Kuantitas item '{$this->itemName}' harus > 0, diberikan: {$this->quantity}");
@@ -41,7 +43,9 @@ class InvoiceItemDTO
             itemName: (string) ($data['item_name'] ?? 'Item Tagihan'),
             quantity: (int) ($data['quantity'] ?? 1),
             unitPrice: $unitPrice,
-            notes: isset($data['notes']) ? (string) $data['notes'] : null
+            notes: isset($data['notes']) ? (string) $data['notes'] : null,
+            catalogProductId: ! empty($data['catalog_product_id']) ? (int) $data['catalog_product_id'] : null,
+            programId: ! empty($data['program_id']) ? (int) $data['program_id'] : null
         );
     }
 
@@ -50,6 +54,8 @@ class InvoiceItemDTO
         return [
             'billing_type_id' => $this->billingTypeId,
             'tariff_version_id' => $this->tariffVersionId,
+            'catalog_product_id' => $this->catalogProductId,
+            'program_id' => $this->programId,
             'item_name' => $this->itemName,
             'quantity' => $this->quantity,
             'unit_price' => $this->unitPrice,

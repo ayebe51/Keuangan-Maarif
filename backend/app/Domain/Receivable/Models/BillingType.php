@@ -5,6 +5,7 @@ namespace App\Domain\Receivable\Models;
 use App\Domain\Accounting\Models\Account;
 use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Traits\BelongsToTenant;
+use App\Domain\Program\Models\Program;
 use App\Domain\Receivable\Enums\BillingCategory;
 use App\Domain\Receivable\Enums\BillingCycle;
 use App\Domain\Receivable\Enums\RevenueRecognitionMode;
@@ -27,6 +28,7 @@ class BillingType extends Model
         'billing_cycle',
         'target_account_id',
         'receivable_account_id',
+        'default_program_id',
         'revenue_recognition_mode',
         'description',
         'is_active',
@@ -35,6 +37,7 @@ class BillingType extends Model
     ];
 
     protected $casts = [
+        'default_program_id' => 'integer',
         'is_active' => 'boolean',
         'category' => BillingCategory::class,
         'billing_cycle' => BillingCycle::class,
@@ -54,6 +57,11 @@ class BillingType extends Model
     public function receivableAccount(): BelongsTo
     {
         return $this->belongsTo(Account::class, 'receivable_account_id');
+    }
+
+    public function defaultProgram(): BelongsTo
+    {
+        return $this->belongsTo(Program::class, 'default_program_id');
     }
 
     public function creator(): BelongsTo

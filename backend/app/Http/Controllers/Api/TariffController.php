@@ -6,13 +6,16 @@ use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\TariffVersionDTO;
 use App\Domain\Receivable\Enums\AffiliationStatus;
+use App\Domain\Receivable\Enums\GradeBand;
 use App\Domain\Receivable\Enums\SchoolLevel;
+use App\Domain\Receivable\Enums\UnitMeasure;
 use App\Domain\Receivable\Exceptions\InvalidTariffAmountException;
 use App\Domain\Receivable\Exceptions\InvalidTariffEffectiveRangeException;
 use App\Domain\Receivable\Exceptions\InvalidTariffStatusTransitionException;
 use App\Domain\Receivable\Exceptions\NoApplicableTariffException;
 use App\Domain\Receivable\Exceptions\OverlappingActiveTariffException;
 use App\Domain\Receivable\Exceptions\TariffAmbiguityException;
+use App\Domain\Receivable\Exceptions\TariffComponentMismatchException;
 use App\Domain\Receivable\Exceptions\TariffNotApprovedException;
 use App\Domain\Receivable\Exceptions\TariffSelfApprovalException;
 use App\Domain\Receivable\Models\TariffVersion;
@@ -41,8 +44,12 @@ class TariffController extends Controller
 
         $query = $this->tariffService->list($tenantId, [
             'billing_type_id' => $request->query('billing_type_id'),
+            'catalog_product_id' => $request->query('catalog_product_id'),
+            'unit_measure' => $request->query('unit_measure'),
             'school_level' => $request->query('school_level'),
             'affiliation_status' => $request->query('affiliation_status'),
+            'grade_band' => $request->query('grade_band'),
+            'counterparty_id' => $request->query('counterparty_id'),
             'status' => $request->query('status'),
             'date' => $request->query('date'),
         ]);
@@ -70,7 +77,7 @@ class TariffController extends Controller
 
         $tariff = TariffVersion::withoutGlobalScopes()
             ->where('organization_id', $tenantId)
-            ->with(['billingType', 'creator', 'approver', 'activator'])
+            ->with(['billingType', 'catalogProduct', 'counterparty', 'program', 'components', 'creator', 'approver', 'activator'])
             ->findOrFail($id);
 
         return response()->json(['data' => $tariff]);
@@ -89,13 +96,25 @@ class TariffController extends Controller
 
         $validated = $request->validate([
             'billing_type_id' => ['required', 'integer', 'exists:billing_types,id'],
+            'catalog_product_id' => ['nullable', 'integer'],
+            'unit_measure' => ['nullable', 'string', 'in:'.implode(',', UnitMeasure::values())],
             'school_level' => ['nullable', 'string', 'in:'.implode(',', SchoolLevel::values())],
             'affiliation_status' => ['nullable', 'string', 'in:'.implode(',', AffiliationStatus::values())],
+            'grade_band' => ['nullable', 'string', 'in:'.implode(',', GradeBand::values())],
+            'counterparty_id' => ['nullable', 'integer'],
+            'program_id' => ['nullable', 'integer'],
             'amount' => ['required', 'numeric', 'min:0'],
             'effective_from' => ['required', 'date_format:Y-m-d'],
             'effective_to' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:effective_from'],
             'sk_reference' => ['nullable', 'string', 'max:100'],
             'description' => ['nullable', 'string'],
+            'components' => ['nullable', 'array'],
+            'components.*.component_code' => ['required_with:components', 'string', 'max:50'],
+            'components.*.component_name' => ['required_with:components', 'string', 'max:150'],
+            'components.*.recipient_label' => ['nullable', 'string', 'max:120'],
+            'components.*.layer_visibility' => ['nullable', 'string', 'in:public_layer1,internal_layer2'],
+            'components.*.amount' => ['required_with:components', 'numeric', 'min:0'],
+            'components.*.sort_order' => ['nullable', 'integer', 'min:1'],
         ]);
 
         try {
@@ -106,7 +125,7 @@ class TariffController extends Controller
                 'message' => 'Draf tarif berhasil dibuat.',
                 'data' => $tariff,
             ], 201);
-        } catch (InvalidTariffAmountException|InvalidTariffEffectiveRangeException|InvalidArgumentException $e) {
+        } catch (TariffComponentMismatchException|InvalidTariffAmountException|InvalidTariffEffectiveRangeException|InvalidArgumentException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         } catch (CrossTenantViolationException $e) {
             return response()->json(['message' => $e->getMessage()], 403);
@@ -134,6 +153,14 @@ class TariffController extends Controller
             'effective_to' => ['nullable', 'date_format:Y-m-d'],
             'sk_reference' => ['nullable', 'string', 'max:100'],
             'description' => ['nullable', 'string'],
+            'program_id' => ['nullable', 'integer'],
+            'components' => ['nullable', 'array'],
+            'components.*.component_code' => ['required_with:components', 'string', 'max:50'],
+            'components.*.component_name' => ['required_with:components', 'string', 'max:150'],
+            'components.*.recipient_label' => ['nullable', 'string', 'max:120'],
+            'components.*.layer_visibility' => ['nullable', 'string', 'in:public_layer1,internal_layer2'],
+            'components.*.amount' => ['required_with:components', 'numeric', 'min:0'],
+            'components.*.sort_order' => ['nullable', 'integer', 'min:1'],
         ]);
 
         try {
@@ -143,7 +170,7 @@ class TariffController extends Controller
                 'message' => 'Draf tarif berhasil diperbarui.',
                 'data' => $updated,
             ]);
-        } catch (InvalidTariffStatusTransitionException|InvalidTariffAmountException|InvalidTariffEffectiveRangeException $e) {
+        } catch (TariffComponentMismatchException|InvalidTariffStatusTransitionException|InvalidTariffAmountException|InvalidTariffEffectiveRangeException|InvalidArgumentException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         } catch (CrossTenantViolationException $e) {
             return response()->json(['message' => $e->getMessage()], 403);
@@ -334,8 +361,12 @@ class TariffController extends Controller
 
         $validated = $request->validate([
             'billing_type_id' => ['required', 'integer', 'exists:billing_types,id'],
+            'catalog_product_id' => ['nullable', 'integer'],
+            'unit_measure' => ['nullable', 'string', 'in:'.implode(',', UnitMeasure::values())],
             'school_level' => ['required', 'string'],
             'affiliation_status' => ['nullable', 'string', 'in:'.implode(',', AffiliationStatus::values())],
+            'grade_band' => ['nullable', 'string', 'in:'.implode(',', GradeBand::values())],
+            'counterparty_id' => ['nullable', 'integer'],
             'date' => ['required', 'date_format:Y-m-d'],
         ]);
 
@@ -345,16 +376,22 @@ class TariffController extends Controller
                 (int) $validated['billing_type_id'],
                 $validated['school_level'],
                 $validated['date'],
-                $validated['affiliation_status'] ?? AffiliationStatus::ALL
+                $validated['affiliation_status'] ?? AffiliationStatus::ALL,
+                isset($validated['catalog_product_id']) ? (int) $validated['catalog_product_id'] : null,
+                $validated['grade_band'] ?? GradeBand::ALL,
+                isset($validated['counterparty_id']) ? (int) $validated['counterparty_id'] : null,
+                $validated['unit_measure'] ?? null
             );
 
             return response()->json([
-                'data' => $tariff->load(['billingType', 'creator', 'approver', 'activator']),
+                'data' => $tariff->load(['billingType', 'catalogProduct', 'counterparty', 'program', 'components', 'creator', 'approver', 'activator']),
             ]);
         } catch (NoApplicableTariffException $e) {
             return response()->json(['message' => $e->getMessage()], 404);
-        } catch (TariffAmbiguityException $e) {
+        } catch (TariffAmbiguityException|InvalidArgumentException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
+        } catch (CrossTenantViolationException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
         }
     }
 

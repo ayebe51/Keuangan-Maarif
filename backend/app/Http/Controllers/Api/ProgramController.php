@@ -17,7 +17,7 @@ class ProgramController extends Controller
 
     public function index(Request $request): JsonResponse
     {
-        if (! $this->userHasAnyPermission($request->user(), ['master_data.view', 'master_data.manage', 'fund.view', 'report.view'])) {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.view', 'master_data.manage', 'fund.view', 'report.view', 'receivable.view', 'receivable.create'])) {
             return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat daftar program.');
         }
 
@@ -43,7 +43,7 @@ class ProgramController extends Controller
 
     public function show(Request $request, int $id): JsonResponse
     {
-        if (! $this->userHasAnyPermission($request->user(), ['master_data.view', 'master_data.manage', 'fund.view', 'report.view'])) {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.view', 'master_data.manage', 'fund.view', 'report.view', 'receivable.view', 'receivable.create'])) {
             return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat detail program.');
         }
 

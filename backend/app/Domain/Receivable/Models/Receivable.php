@@ -7,6 +7,7 @@ use App\Domain\Accounting\Models\JournalEntry;
 use App\Domain\Bank\Models\BankAccount;
 use App\Domain\Counterparty\Models\Counterparty;
 use App\Domain\Organization\Models\Organization;
+use App\Domain\Program\Models\Program;
 use App\Domain\Receivable\Enums\InvoiceStatus;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Builder;
@@ -26,6 +27,7 @@ class Receivable extends Model
         'fiscal_period_id',
         'counterparty_id',
         'bank_account_id',
+        'program_id',
         'receivable_number',
         'receivable_type',
         'billing_period',
@@ -50,6 +52,7 @@ class Receivable extends Model
         'fiscal_period_id' => 'integer',
         'counterparty_id' => 'integer',
         'bank_account_id' => 'integer',
+        'program_id' => 'integer',
         'subtotal_amount' => 'decimal:2',
         'discount_amount' => 'decimal:2',
         'original_amount' => 'decimal:2',
@@ -80,6 +83,11 @@ class Receivable extends Model
     public function bankAccount(): BelongsTo
     {
         return $this->belongsTo(BankAccount::class);
+    }
+
+    public function program(): BelongsTo
+    {
+        return $this->belongsTo(Program::class, 'program_id');
     }
 
     public function items(): HasMany

@@ -76,7 +76,7 @@ class ReceivableController extends Controller
 
         $invoice = Receivable::withoutGlobalScopes()
             ->where('organization_id', $tenantId)
-            ->with(['items.billingType', 'items.tariffVersion', 'counterparty', 'creator', 'approver', 'postedJournalEntry', 'ledgerEntries'])
+            ->with(['items.billingType', 'items.tariffVersion', 'items.catalogProduct', 'items.program', 'program', 'counterparty', 'creator', 'approver', 'postedJournalEntry', 'ledgerEntries'])
             ->findOrFail($id);
 
         return response()->json(['data' => $invoice]);
@@ -96,6 +96,7 @@ class ReceivableController extends Controller
         $validated = $request->validate([
             'counterparty_id' => ['required', 'integer', 'exists:counterparties,id'],
             'bank_account_id' => ['nullable', 'integer', 'exists:bank_accounts,id'],
+            'program_id' => ['nullable', 'integer'],
             'receivable_type' => ['nullable', 'string', 'in:'.implode(',', ReceivableType::values())],
             'billing_period' => ['nullable', 'string', 'max:20'],
             'issue_date' => ['required', 'date_format:Y-m-d'],
@@ -105,6 +106,8 @@ class ReceivableController extends Controller
             'items' => ['required', 'array', 'min:1'],
             'items.*.billing_type_id' => ['required', 'integer', 'exists:billing_types,id'],
             'items.*.tariff_version_id' => ['nullable', 'integer', 'exists:tariff_versions,id'],
+            'items.*.catalog_product_id' => ['nullable', 'integer'],
+            'items.*.program_id' => ['nullable', 'integer'],
             'items.*.item_name' => ['required', 'string', 'max:150'],
             'items.*.quantity' => ['required', 'integer', 'min:1'],
             'items.*.unit_price' => ['nullable', 'numeric', 'min:0'],
@@ -145,10 +148,13 @@ class ReceivableController extends Controller
             'due_date' => ['nullable', 'date_format:Y-m-d'],
             'description' => ['nullable', 'string'],
             'billing_period' => ['nullable', 'string', 'max:20'],
+            'program_id' => ['nullable', 'integer'],
             'discount_amount' => ['nullable', 'numeric', 'min:0'],
             'items' => ['nullable', 'array', 'min:1'],
             'items.*.billing_type_id' => ['required', 'integer', 'exists:billing_types,id'],
             'items.*.tariff_version_id' => ['nullable', 'integer', 'exists:tariff_versions,id'],
+            'items.*.catalog_product_id' => ['nullable', 'integer'],
+            'items.*.program_id' => ['nullable', 'integer'],
             'items.*.item_name' => ['required', 'string', 'max:150'],
             'items.*.quantity' => ['required', 'integer', 'min:1'],
             'items.*.unit_price' => ['nullable', 'numeric', 'min:0'],
@@ -162,7 +168,7 @@ class ReceivableController extends Controller
                 'message' => 'Draf invoice berhasil diperbarui.',
                 'data' => $updated,
             ]);
-        } catch (ImmutableInvoiceException|InvalidInvoiceStatusTransitionException|InvalidInvoiceItemQuantityException|InvalidTariffAmountException $e) {
+        } catch (ImmutableInvoiceException|InvalidInvoiceStatusTransitionException|InvalidInvoiceItemQuantityException|InvalidTariffAmountException|InvalidArgumentException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         } catch (CrossTenantViolationException $e) {
             return response()->json(['message' => $e->getMessage()], 403);

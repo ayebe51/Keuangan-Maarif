@@ -20,7 +20,8 @@ class CreateInvoiceDTO
         public readonly string $dueDate,
         public readonly ?string $description = null,
         public readonly array $items = [],
-        public readonly string $discountAmount = '0.00'
+        public readonly string $discountAmount = '0.00',
+        public readonly ?int $programId = null
     ) {}
 
     public static function fromArray(array $data, int $organizationId): self
@@ -44,7 +45,8 @@ class CreateInvoiceDTO
             dueDate: (string) ($data['due_date'] ?? now()->addDays(30)->format('Y-m-d')),
             description: isset($data['description']) ? (string) $data['description'] : null,
             items: $items,
-            discountAmount: $discount
+            discountAmount: $discount,
+            programId: ! empty($data['program_id']) ? (int) $data['program_id'] : null
         );
     }
 }

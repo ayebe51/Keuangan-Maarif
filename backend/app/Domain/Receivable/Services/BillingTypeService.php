@@ -8,6 +8,7 @@ use App\Domain\Accounting\Models\Account;
 use App\Domain\Audit\Services\AuditService;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
+use App\Domain\Program\Models\Program;
 use App\Domain\Receivable\DTOs\BillingTypeDTO;
 use App\Domain\Receivable\Exceptions\DuplicateBillingTypeCodeException;
 use App\Domain\Receivable\Exceptions\InvalidBillingTypeAccountException;
@@ -48,9 +49,12 @@ class BillingTypeService
                 throw new DuplicateBillingTypeCodeException($dto->code, $orgId);
             }
 
-            // 2. Validate Accounts
+            // 2. Validate Accounts & optional Program
             $this->validateTargetAccount($dto->targetAccountId, $orgId);
             $this->validateReceivableAccount($dto->receivableAccountId, $orgId);
+            if ($dto->defaultProgramId !== null) {
+                $this->validateProgram($dto->defaultProgramId, $orgId);
+            }
 
             // 3. Create record
             $billingType = BillingType::create([
@@ -61,6 +65,7 @@ class BillingTypeService
                 'billing_cycle' => $dto->billingCycle,
                 'target_account_id' => $dto->targetAccountId,
                 'receivable_account_id' => $dto->receivableAccountId,
+                'default_program_id' => $dto->defaultProgramId,
                 'revenue_recognition_mode' => $dto->revenueRecognitionMode,
                 'description' => $dto->description,
                 'is_active' => $dto->isActive,
@@ -78,7 +83,7 @@ class BillingTypeService
                 organizationId: $orgId
             );
 
-            return $billingType->fresh(['targetAccount', 'receivableAccount', 'creator']);
+            return $billingType->fresh(['targetAccount', 'receivableAccount', 'defaultProgram', 'creator']);
         });
     }
 
@@ -135,6 +140,12 @@ class BillingTypeService
                 $billingType->receivable_account_id = (int) $data['receivable_account_id'];
             }
 
+            if (array_key_exists('default_program_id', $data)) {
+                $billingType->default_program_id = ! empty($data['default_program_id'])
+                    ? $this->validateProgram((int) $data['default_program_id'], $orgId)->id
+                    : null;
+            }
+
             if (isset($data['revenue_recognition_mode'])) {
                 $billingType->revenue_recognition_mode = $data['revenue_recognition_mode'];
             }
@@ -161,7 +172,7 @@ class BillingTypeService
                 organizationId: $orgId
             );
 
-            return $billingType->fresh(['targetAccount', 'receivableAccount', 'updater']);
+            return $billingType->fresh(['targetAccount', 'receivableAccount', 'defaultProgram', 'updater']);
         });
     }
 
@@ -278,5 +289,20 @@ class BillingTypeService
         }
 
         return $account;
+    }
+
+    private function validateProgram(int $programId, int $organizationId): Program
+    {
+        $program = Program::withoutGlobalScopes()->find($programId);
+        if (! $program) {
+            throw new \InvalidArgumentException("Program #{$programId} tidak ditemukan.");
+        }
+        if ((int) $program->organization_id !== $organizationId) {
+            throw new CrossTenantViolationException(
+                "Program #{$programId} milik organisasi #{$program->organization_id}, bukan tenant #{$organizationId}."
+            );
+        }
+
+        return $program;
     }
 }

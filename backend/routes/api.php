@@ -10,6 +10,7 @@ use App\Http\Controllers\Api\BankTransactionController;
 use App\Http\Controllers\Api\BillingTypeController;
 use App\Http\Controllers\Api\BusinessTransactionController;
 use App\Http\Controllers\Api\BusinessTransactionPostingController;
+use App\Http\Controllers\Api\CatalogProductController;
 use App\Http\Controllers\Api\ClassificationRuleController;
 use App\Http\Controllers\Api\CounterpartyController;
 use App\Http\Controllers\Api\CreditBalanceController;
@@ -230,6 +231,10 @@ Route::prefix('v1')->group(function () {
             // Phase 8: Master Data - Billing Types (P8.1)
             Route::post('/billing-types/{id}/toggle-active', [BillingTypeController::class, 'toggleActive'])->name('billing-types.toggle-active');
             Route::apiResource('billing-types', BillingTypeController::class);
+
+            // Phase 22.2: Katalog Produk & Layanan (P1-02)
+            Route::post('/catalog-products/{id}/toggle-active', [CatalogProductController::class, 'toggleActive'])->name('catalog-products.toggle-active');
+            Route::apiResource('catalog-products', CatalogProductController::class)->except(['destroy']);
 
             // Phase 8: Billing Rules & Tariff Management (P8.2)
             Route::get('/tariffs/resolve', [TariffController::class, 'resolve'])->name('tariffs.resolve');

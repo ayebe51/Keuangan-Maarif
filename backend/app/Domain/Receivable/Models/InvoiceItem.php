@@ -3,6 +3,7 @@
 namespace App\Domain\Receivable\Models;
 
 use App\Domain\Organization\Models\Organization;
+use App\Domain\Program\Models\Program;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -18,6 +19,8 @@ class InvoiceItem extends Model
         'receivable_id',
         'billing_type_id',
         'tariff_version_id',
+        'catalog_product_id',
+        'program_id',
         'item_name',
         'quantity',
         'unit_price',
@@ -30,6 +33,8 @@ class InvoiceItem extends Model
         'receivable_id' => 'integer',
         'billing_type_id' => 'integer',
         'tariff_version_id' => 'integer',
+        'catalog_product_id' => 'integer',
+        'program_id' => 'integer',
         'quantity' => 'integer',
         'unit_price' => 'decimal:2',
         'amount' => 'decimal:2',
@@ -53,5 +58,15 @@ class InvoiceItem extends Model
     public function tariffVersion(): BelongsTo
     {
         return $this->belongsTo(TariffVersion::class, 'tariff_version_id');
+    }
+
+    public function catalogProduct(): BelongsTo
+    {
+        return $this->belongsTo(CatalogProduct::class, 'catalog_product_id');
+    }
+
+    public function program(): BelongsTo
+    {
+        return $this->belongsTo(Program::class, 'program_id');
     }
 }
