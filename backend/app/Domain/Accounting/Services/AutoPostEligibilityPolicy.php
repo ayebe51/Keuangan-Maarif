@@ -12,6 +12,10 @@ use App\Domain\Classification\Enums\ClassificationStatus;
 use App\Domain\Classification\Models\BusinessTransaction;
 use App\Domain\Classification\Models\ClassificationRule;
 use App\Domain\Counterparty\Models\Counterparty;
+use App\Domain\Fund\Enums\FundMatchStatus;
+use App\Domain\Fund\Models\Fund;
+use App\Domain\Fund\Models\FundAllocation;
+use App\Domain\Fund\Models\FundRealization;
 use App\Domain\Receivable\Enums\InvoiceStatus;
 use App\Domain\Receivable\Enums\ReceivableMatchStatus;
 use App\Domain\Receivable\Models\PaymentReceipt;
@@ -72,6 +76,13 @@ class AutoPostEligibilityPolicy
             $receivableFailure = $this->evaluateReceivablePaymentGate($transaction, $orgId);
             if ($receivableFailure !== null) {
                 return $receivableFailure;
+            }
+        }
+
+        if ($transaction->transaction_type === 'ALLOCATION_DISBURSEMENT') {
+            $fundFailure = $this->evaluateAllocationDisbursementGate($transaction, $orgId);
+            if ($fundFailure !== null) {
+                return $fundFailure;
             }
         }
 
@@ -381,6 +392,14 @@ class AutoPostEligibilityPolicy
                     });
             })
             ->where(function (Builder $query) {
+                // ALLOCATION_DISBURSEMENT is only a candidate after deterministic EXACT_MATCH verification (P9.6)
+                $query->where('transaction_type', '!=', 'ALLOCATION_DISBURSEMENT')
+                    ->orWhere(function (Builder $fundQuery) {
+                        $fundQuery->where('fund_match_status', FundMatchStatus::EXACT_MATCH->value)
+                            ->whereNotNull('matched_fund_allocation_id');
+                    });
+            })
+            ->where(function (Builder $query) {
                 // If bank transfer, only allow already paired ones
                 $query->where('transaction_type', '!=', 'BANK_TRANSFER')
                     ->orWhere('transfer_pairing_status', 'PAIRED');
@@ -589,6 +608,174 @@ class AutoPostEligibilityPolicy
                     $transaction->id,
                     'RECEIVABLE_DRAFT_LINE_MISMATCH',
                     "Draft journal credit line for Receivable #{$receivable->id} ({$matchedCreditSum}) does not match transaction amount ({$txAmount->getAmount()})."
+                );
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Evaluates deterministic P9.6 Fund Subledger eligibility for ALLOCATION_DISBURSEMENT.
+     * Closes baseline GAP-03 / RSK-F06: prohibits automated posting without deterministic
+     * EXACT_MATCH to an active FundAllocation with sufficient available_amount.
+     */
+    private function evaluateAllocationDisbursementGate(BusinessTransaction $transaction, int $orgId): ?AutoPostEvaluationResult
+    {
+        if (strtoupper((string) $transaction->direction) !== 'OUT') {
+            return AutoPostEvaluationResult::blocked(
+                $transaction->id,
+                'FUND_DISBURSEMENT_INVALID_DIRECTION',
+                "ALLOCATION_DISBURSEMENT must have direction 'OUT', received '{$transaction->direction}'."
+            );
+        }
+
+        $matchStatus = $transaction->fund_match_status;
+
+        if ($transaction->matched_fund_allocation_id === null) {
+            return match ($matchStatus) {
+                FundMatchStatus::INSUFFICIENT_BALANCE->value => AutoPostEvaluationResult::blocked(
+                    $transaction->id,
+                    'NEGATIVE_FUND_BALANCE',
+                    'Fund allocation available balance is insufficient for automated disbursement.'
+                ),
+                FundMatchStatus::AMBIGUOUS->value => AutoPostEvaluationResult::requiresHumanReview(
+                    $transaction->id,
+                    'FUND_MATCH_AMBIGUOUS',
+                    'Fund allocation match is ambiguous and requires human review.'
+                ),
+                FundMatchStatus::UNMATCHED->value => AutoPostEvaluationResult::requiresHumanReview(
+                    $transaction->id,
+                    'FUND_UNMATCHED',
+                    'Fund disbursement has no matched allocation and requires human review.'
+                ),
+                default => AutoPostEvaluationResult::blocked(
+                    $transaction->id,
+                    'ALLOCATION_DISBURSEMENT_UNMATCHED',
+                    'Automated posting for ALLOCATION_DISBURSEMENT is strictly blocked without verified deterministic FundAllocation EXACT_MATCH.'
+                ),
+            };
+        }
+
+        if ($matchStatus !== FundMatchStatus::EXACT_MATCH->value) {
+            if ($matchStatus === FundMatchStatus::INSUFFICIENT_BALANCE->value) {
+                return AutoPostEvaluationResult::blocked(
+                    $transaction->id,
+                    'NEGATIVE_FUND_BALANCE',
+                    'Fund allocation available balance is insufficient for automated disbursement.'
+                );
+            }
+
+            return AutoPostEvaluationResult::requiresHumanReview(
+                $transaction->id,
+                'FUND_MATCH_NOT_EXACT',
+                "Fund allocation match status is '{$matchStatus}' (must be EXACT_MATCH for automated posting)."
+            );
+        }
+
+        $allocation = FundAllocation::withoutGlobalScopes()
+            ->with(['fund.account'])
+            ->find($transaction->matched_fund_allocation_id);
+
+        if (! $allocation) {
+            return AutoPostEvaluationResult::permanentFailure(
+                $transaction->id,
+                'FUND_ALLOCATION_NOT_FOUND',
+                "Matched FundAllocation #{$transaction->matched_fund_allocation_id} does not exist."
+            );
+        }
+
+        if ((int) $allocation->organization_id !== $orgId) {
+            return AutoPostEvaluationResult::permanentFailure(
+                $transaction->id,
+                'TENANT_MISMATCH',
+                "Matched FundAllocation #{$allocation->id} belongs to organization {$allocation->organization_id}, expected {$orgId}."
+            );
+        }
+
+        if (! $allocation->isActive()) {
+            return AutoPostEvaluationResult::blocked(
+                $transaction->id,
+                'FUND_ALLOCATION_NOT_ACTIVE',
+                "Matched FundAllocation {$allocation->allocation_number} has status '{$allocation->status}' and is not active."
+            );
+        }
+
+        $fund = $allocation->fund ?? Fund::withoutGlobalScopes()->with('account')->find($allocation->fund_id);
+        if (! $fund || (int) $fund->organization_id !== $orgId || ! $fund->isActive()) {
+            return AutoPostEvaluationResult::blocked(
+                $transaction->id,
+                'FUND_NOT_ACTIVE',
+                "Matched Fund #{$allocation->fund_id} is missing, cross-tenant, or inactive."
+            );
+        }
+
+        if ($transaction->fund_id !== null && (int) $transaction->fund_id !== (int) $fund->id) {
+            return AutoPostEvaluationResult::requiresHumanReview(
+                $transaction->id,
+                'FUND_ID_MISMATCH',
+                "Transaction fund_id #{$transaction->fund_id} does not match allocation fund_id #{$fund->id}."
+            );
+        }
+
+        if (! $fund->account_id) {
+            return AutoPostEvaluationResult::blocked(
+                $transaction->id,
+                'FUND_CONTROL_ACCOUNT_MISSING',
+                "Fund '{$fund->code}' does not have a configured GL control account (account_id)."
+            );
+        }
+
+        $txAmount = Money::of($transaction->amount);
+        $available = Money::of($allocation->available_amount);
+
+        if ($txAmount->isGreaterThan($available)) {
+            return AutoPostEvaluationResult::blocked(
+                $transaction->id,
+                'NEGATIVE_FUND_BALANCE',
+                "Insufficient available fund balance on {$allocation->allocation_number}: available Rp {$available->getAmount()}, attempted Rp {$txAmount->getAmount()}."
+            );
+        }
+
+        // Guard against duplicate posted FundRealization for the same BusinessTransaction (RSK-F15)
+        $alreadyRealized = FundRealization::withoutGlobalScopes()
+            ->where('organization_id', $orgId)
+            ->where('business_transaction_id', $transaction->id)
+            ->where('status', FundRealization::STATUS_POSTED)
+            ->exists();
+
+        if ($alreadyRealized) {
+            return AutoPostEvaluationResult::blocked(
+                $transaction->id,
+                'FUND_REALIZATION_ALREADY_POSTED',
+                "BusinessTransaction #{$transaction->id} already has a posted FundRealization."
+            );
+        }
+
+        // If a draft journal already exists, verify debit line hits Fund control account with matching fund_id
+        $draft = $this->findLinkedDraft($transaction);
+        if ($draft && ! $draft->isPosted()) {
+            $lines = DB::table('journal_lines')
+                ->where('journal_entry_id', $draft->id)
+                ->select('account_id', 'debit', 'fund_id')
+                ->get();
+
+            $matchedDebitSum = '0.00';
+            foreach ($lines as $l) {
+                if (
+                    (int) $l->account_id === (int) $fund->account_id
+                    && (int) $l->fund_id === (int) $fund->id
+                    && bccomp((string) $l->debit, '0.00', 2) > 0
+                ) {
+                    $matchedDebitSum = bcadd($matchedDebitSum, (string) $l->debit, 2);
+                }
+            }
+
+            if (bccomp($matchedDebitSum, $txAmount->getAmount(), 2) !== 0) {
+                return AutoPostEvaluationResult::blocked(
+                    $transaction->id,
+                    'FUND_DRAFT_LINE_MISMATCH',
+                    "Draft journal debit line for Fund '{$fund->code}' (account #{$fund->account_id}) sum ({$matchedDebitSum}) does not match transaction amount ({$txAmount->getAmount()})."
                 );
             }
         }

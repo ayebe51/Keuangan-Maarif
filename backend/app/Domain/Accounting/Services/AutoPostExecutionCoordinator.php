@@ -7,6 +7,7 @@ use App\Domain\Accounting\Enums\AutoPostDecisionOutcome;
 use App\Domain\Accounting\Models\JournalEntry;
 use App\Domain\Classification\Models\BusinessTransaction;
 use App\Domain\Classification\Models\ClassificationRule;
+use App\Domain\Fund\Services\FundRealizationService;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\Services\PaymentAllocationEngine;
@@ -20,7 +21,8 @@ class AutoPostExecutionCoordinator
         protected JournalPostingService $journalPostingService,
         protected AutoPostEligibilityPolicy $eligibilityPolicy,
         protected JournalDraftGenerator $draftGenerator,
-        protected ?PaymentAllocationEngine $allocationEngine = null
+        protected ?PaymentAllocationEngine $allocationEngine = null,
+        protected ?FundRealizationService $fundRealizationService = null
     ) {}
 
     /**
@@ -144,6 +146,15 @@ class AutoPostExecutionCoordinator
                 $allocation = $engine->recordAutomatedAllocation($tx, $postedJournal, (int) $rule->id, $receiptMaker);
             }
 
+            // Atomically settle Fund Subledger in the same DB transaction for ALLOCATION_DISBURSEMENT (P9.6)
+            $fundRealization = null;
+            if ($tx->transaction_type === 'ALLOCATION_DISBURSEMENT') {
+                $tx->refresh();
+                $realizationMaker = $maker ?? ($draft->created_by ? User::withoutGlobalScopes()->find($draft->created_by) : null);
+                $fundService = $this->fundRealizationService ?? app(FundRealizationService::class);
+                $fundRealization = $fundService->recordAutomatedRealization($tx, $postedJournal, (int) $rule->id, $realizationMaker);
+            }
+
             return [
                 'success' => true,
                 'outcome' => AutoPostDecisionOutcome::ELIGIBLE->value,
@@ -157,10 +168,13 @@ class AutoPostExecutionCoordinator
                     'rule_id' => $rule->id,
                     'allocation_id' => $allocation?->id,
                     'receivable_id' => $allocation?->receivable_id,
+                    'fund_realization_id' => $fundRealization?->id,
+                    'fund_allocation_id' => $fundRealization?->fund_allocation_id,
                 ],
-                'transaction' => $tx->fresh(['postedJournalEntry', 'bankTransaction', 'matchedReceivable']),
+                'transaction' => $tx->fresh(['postedJournalEntry', 'bankTransaction', 'matchedReceivable', 'matchedFundAllocation']),
                 'journal_entry' => $postedJournal,
                 'allocation' => $allocation,
+                'fund_realization' => $fundRealization,
             ];
         });
     }

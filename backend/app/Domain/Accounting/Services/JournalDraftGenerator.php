@@ -275,7 +275,7 @@ class JournalDraftGenerator
             bankAccountId: $category === PostingCategory::BANK_TRANSFER
                 ? $resolvedAccounts->destinationBankAccount?->id
                 : ($debitAcc->account_type === Account::TYPE_ASSET ? $resolvedAccounts->bankAccount?->id : null),
-            counterpartyId: $debitAcc->account_type === Account::TYPE_EXPENSE ? $tx->counterparty_id : null,
+            counterpartyId: ($debitAcc->account_type === Account::TYPE_EXPENSE || $category === PostingCategory::ALLOCATION_DISBURSEMENT) ? $tx->counterparty_id : null,
             fundId: $category === PostingCategory::ALLOCATION_DISBURSEMENT ? $tx->fund_id : null
         );
 
