@@ -10,6 +10,8 @@ use App\Domain\Fund\Exceptions\FundGlDiscrepancyException;
 use App\Domain\Fund\Services\FundGlReconciliationService;
 use App\Domain\Receivable\Exceptions\SubledgerGlDiscrepancyException;
 use App\Domain\Receivable\Services\SubledgerGlReconciliationService;
+use App\Domain\Reconciliation\Exceptions\BankReconciliationPeriodCloseException;
+use App\Domain\Reconciliation\Services\ReconciliationPeriodCloseGuard;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -60,8 +62,9 @@ class FiscalPeriodService
     {
         $discrepancyReport = null;
         $fundDiscrepancyReport = null;
+        $bankReconBlockingReport = null;
 
-        $closedPeriod = DB::transaction(function () use ($period, $user, &$discrepancyReport, &$fundDiscrepancyReport) {
+        $closedPeriod = DB::transaction(function () use ($period, $user, &$discrepancyReport, &$fundDiscrepancyReport, &$bankReconBlockingReport) {
             $lockedPeriod = FiscalPeriod::withoutGlobalScopes()
                 ->where('id', $period->id)
                 ->lockForUpdate()
@@ -111,6 +114,16 @@ class FiscalPeriodService
 
             if (! ($fundRecon['summary']['is_balanced'] ?? true) || ! empty($fundBlockingExceptions)) {
                 $fundDiscrepancyReport = $fundRecon;
+
+                return null;
+            }
+
+            // P10.7 RSK-R12 / GAP-R06 Gate: Block fiscal period close if Bank Reconciliation has open/unbalanced/pending items
+            $bankReconGuard = app(ReconciliationPeriodCloseGuard::class);
+            $bankReconEval = $bankReconGuard->evaluatePeriod($lockedPeriod);
+
+            if (! ($bankReconEval['is_ready'] ?? true)) {
+                $bankReconBlockingReport = $bankReconEval;
 
                 return null;
             }
@@ -195,6 +208,29 @@ class FiscalPeriodService
             throw new FundGlDiscrepancyException(
                 "Penutupan periode fiskal '{$period->code}' diblokir: ditemukan selisih rekonsiliasi GL Akun 21xx terhadap Fund Subledger sebesar Rp {$variance}.",
                 $fundDiscrepancyReport
+            );
+        }
+
+        if ($bankReconBlockingReport !== null) {
+            AuditService::log(
+                action: 'PERIOD_CLOSE_BLOCKED_BANK_RECONCILIATION',
+                modelType: FiscalPeriod::class,
+                modelId: $period->id,
+                newValues: [
+                    'period_code' => $period->code,
+                    'as_of_date' => $period->end_date->format('Y-m-d'),
+                    'blocking_reasons' => $bankReconBlockingReport['blocking_reasons'] ?? [],
+                    'sessions' => $bankReconBlockingReport['sessions'] ?? [],
+                    'unreconciled_bank_accounts' => $bankReconBlockingReport['unreconciled_bank_accounts'] ?? [],
+                ],
+                notes: "Penutupan periode fiskal {$period->code} diblokir karena rekonsiliasi bank belum selesai atau masih memiliki selisih/exception tertunda.",
+                userId: $user->id,
+                organizationId: $period->organization_id
+            );
+
+            throw new BankReconciliationPeriodCloseException(
+                $bankReconBlockingReport['message'] ?? "Penutupan periode fiskal '{$period->code}' diblokir oleh rekonsiliasi bank.",
+                $bankReconBlockingReport
             );
         }
 
