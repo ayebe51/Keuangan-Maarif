@@ -32,6 +32,9 @@ class BriTabunganMappingProfile implements StatementMappingProfileInterface
     public function mapRow(array $row, array $headers = []): array
     {
         $date = null;
+        $sender = null;
+        $uraian = null;
+        $code = null;
         $description = null;
         $debit = null;
         $credit = null;
@@ -45,7 +48,13 @@ class BriTabunganMappingProfile implements StatementMappingProfileInterface
 
                 if (str_contains($h, 'tgl') || str_contains($h, 'tanggal') || str_contains($h, 'date')) {
                     $date = $val;
-                } elseif (str_contains($h, 'ket') || str_contains($h, 'uraian') || str_contains($h, 'transaksi')) {
+                } elseif (str_contains($h, 'pengirim') || str_contains($h, 'penerima')) {
+                    $sender = trim((string) ($val ?? ''));
+                } elseif ($h === 'kode' || $h === 'code') {
+                    $code = trim((string) ($val ?? ''));
+                } elseif (str_contains($h, 'uraian')) {
+                    $uraian = trim((string) ($val ?? ''));
+                } elseif (str_contains($h, 'ket') || str_contains($h, 'transaksi')) {
                     $description = $val;
                 } elseif (str_contains($h, 'deb') || str_contains($h, 'pengeluaran') || str_contains($h, 'keluar')) {
                     $debit = $val;
@@ -56,6 +65,17 @@ class BriTabunganMappingProfile implements StatementMappingProfileInterface
                 } elseif (str_contains($h, 'ref') || str_contains($h, 'bukti')) {
                     $reference = $val;
                 }
+            }
+        }
+
+        if ($sender !== null || $uraian !== null || $code !== null) {
+            $bodyParts = array_values(array_filter([$sender, $uraian], fn ($p) => $p !== null && $p !== ''));
+            $body = implode(' — ', $bodyParts);
+            $description = ($code !== null && $code !== '')
+                ? "[{$code}]".($body !== '' ? " {$body}" : '')
+                : $body;
+            if (($reference === null || trim((string) $reference) === '') && $code !== null && $code !== '') {
+                $reference = $code;
             }
         }
 

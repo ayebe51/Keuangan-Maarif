@@ -2,6 +2,7 @@
 
 namespace App\Domain\Bank\Parsers;
 
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Bank\Exceptions\InvalidBankStatementFormatException;
 use App\Domain\Bank\Parsers\Contracts\BankStatementParserInterface;
 use App\Domain\Bank\Parsers\Contracts\StatementMappingProfileInterface;
@@ -70,13 +71,48 @@ class XlsxBankStatementParser implements BankStatementParserInterface
                 }
             }
 
-            $profile = $this->resolveProfile($headers, $sheetName, $options['mapping_version'] ?? null);
             $sourceFile = basename($filePath);
+
+            // Check if sheet is LP Ma'arif Cash Journal ("JURNAL UMUM & REKAPITULASI")
+            if ($headerRowIdx !== null && $this->isCashJournalHeader($headers, $rawRows[$headerRowIdx + 1] ?? null, $sheetName)) {
+                $vouchers = $this->parseJurnalUmumKasRows($rawRows, $headerRowIdx, $sheetName, $sourceFile, $options);
+                if (! empty($vouchers)) {
+                    return $vouchers;
+                }
+            }
+
+            // Detect 2-row merged LP Ma'arif REKAP REK headers & side-table boundary (columns A..G)
+            $headerEndRowIdx = $headerRowIdx;
+            $mainTableMaxCol = null;
+            if ($headerRowIdx !== null && isset($rawRows[$headerRowIdx + 1])) {
+                $nextCells = $rawRows[$headerRowIdx + 1];
+                if ($this->isDualRowBankSubHeader($nextCells)) {
+                    $saldoCol = $this->findSaldoColumn($headers);
+                    if ($saldoCol !== null && $saldoCol <= 6) {
+                        $mainTableMaxCol = $saldoCol;
+                    }
+                    $bound = $mainTableMaxCol ?? max(count($headers) - 1, count($nextCells) - 1);
+                    $mergedHeaders = [];
+                    for ($c = 0; $c <= $bound; $c++) {
+                        $top = trim((string) ($headers[$c] ?? ''));
+                        $sub = trim((string) ($nextCells[$c] ?? ''));
+                        $mergedHeaders[$c] = $sub !== '' ? $sub : $top;
+                    }
+                    $headers = $mergedHeaders;
+                    $headerEndRowIdx = $headerRowIdx + 1;
+                }
+            }
+
+            $profile = $this->resolveProfile($headers, $sheetName, $options['mapping_version'] ?? null);
             $result = [];
 
             foreach ($rawRows as $rIdx => $cells) {
-                if ($headerRowIdx !== null && $rIdx <= $headerRowIdx) {
+                if ($headerEndRowIdx !== null && $rIdx <= $headerEndRowIdx) {
                     continue;
+                }
+
+                if ($mainTableMaxCol !== null) {
+                    $cells = array_slice($cells, 0, $mainTableMaxCol + 1, true);
                 }
 
                 $nonEmpty = array_filter($cells, fn ($c) => trim((string) $c) !== '');
@@ -84,14 +120,30 @@ class XlsxBankStatementParser implements BankStatementParserInterface
                     continue;
                 }
 
+                // Skip opening balance & summary/total rows; stop main bank ledger at TOTAL footer when side-table exists
+                $firstCell = strtolower(trim((string) ($cells[0] ?? '')));
+                $secondCell = strtolower(trim((string) ($cells[1] ?? '')));
+                $thirdCell = strtolower(trim((string) ($cells[2] ?? '')));
+                if ($thirdCell === 'saldo awal' || $secondCell === 'saldo awal' || $firstCell === 'saldo awal') {
+                    continue;
+                }
+                if ($mainTableMaxCol !== null && in_array($secondCell, ['total', 'jumlah'], true)) {
+                    break;
+                }
+
                 $mapped = $profile->mapRow($cells, $headers);
 
                 // Skip summary/total rows
-                $firstCell = strtolower(trim((string) ($cells[0] ?? '')));
                 $descCell = strtolower(trim((string) ($mapped['description'] ?? '')));
                 if (str_starts_with($firstCell, 'total') || str_starts_with($firstCell, 'jumlah') ||
                     str_starts_with($descCell, 'total') || str_starts_with($descCell, 'jumlah') ||
                     str_starts_with($firstCell, 'saldo akhir') || str_starts_with($descCell, 'saldo akhir')) {
+                    continue;
+                }
+
+                if ($mainTableMaxCol !== null && trim((string) ($mapped['date'] ?? '')) === ''
+                    && trim((string) ($mapped['debit'] ?? '')) === ''
+                    && trim((string) ($mapped['credit'] ?? '')) === '') {
                     continue;
                 }
 
@@ -100,7 +152,7 @@ class XlsxBankStatementParser implements BankStatementParserInterface
 
                 $rawAssoc = [];
                 foreach ($cells as $cIdx => $cVal) {
-                    $k = $headers[$cIdx] ?? "col_{$cIdx}";
+                    $k = ($headers[$cIdx] ?? '') !== '' ? $headers[$cIdx] : "col_{$cIdx}";
                     $rawAssoc[$k] = $cVal;
                 }
 
@@ -228,6 +280,11 @@ class XlsxBankStatementParser implements BankStatementParserInterface
 
         if (! empty($options['account_type']) && strtolower((string) $options['account_type']) === 'cash') {
             foreach ($sheets as $s) {
+                if (str_contains(strtolower($s['name']), 'jurnal umum')) {
+                    return $s;
+                }
+            }
+            foreach ($sheets as $s) {
                 if (str_contains(strtolower($s['name']), 'kas')) {
                     return $s;
                 }
@@ -296,9 +353,17 @@ class XlsxBankStatementParser implements BankStatementParserInterface
 
     protected function looksLikeHeader(array $cells): bool
     {
-        $normalized = array_map(fn ($c) => strtolower(trim((string) $c)), $cells);
+        $leftCols = array_slice($cells, 0, 7);
+        $normalized = array_map(fn ($c) => strtolower(trim((string) $c)), $leftCols);
+
         foreach ($normalized as $c) {
-            if (in_array($c, ['tanggal', 'tgl', 'date', 'keterangan', 'uraian', 'debet', 'kredit', 'penerimaan', 'pengeluaran', 'saldo'])) {
+            if (
+                str_contains($c, 'tanggal')
+                || str_contains($c, 'tgl')
+                || $c === 'date'
+                || str_contains($c, 'penerimaan')
+                || str_contains($c, 'pengeluaran')
+            ) {
                 return true;
             }
         }
@@ -354,5 +419,218 @@ class XlsxBankStatementParser implements BankStatementParserInterface
         }
 
         return new GenericCsvMappingProfile;
+    }
+
+    protected function isDualRowBankSubHeader(array $cells): bool
+    {
+        $normalized = array_map(fn ($c) => strtolower(trim((string) $c)), array_slice($cells, 0, 7));
+
+        return in_array('pengirim/penerima', $normalized, true)
+            || in_array('uraian transaksi', $normalized, true)
+            || in_array('kode', $normalized, true);
+    }
+
+    protected function findSaldoColumn(array $headers): ?int
+    {
+        foreach ($headers as $idx => $h) {
+            $norm = strtolower(trim((string) $h));
+            if (str_contains($norm, 'saldo') || str_contains($norm, 'balance')) {
+                return (int) $idx;
+            }
+        }
+
+        return null;
+    }
+
+    protected function isCashJournalHeader(array $headers, ?array $nextCells, string $sheetName): bool
+    {
+        if (str_contains(strtolower($sheetName), 'jurnal umum')) {
+            return true;
+        }
+
+        if ($nextCells === null) {
+            return false;
+        }
+
+        $hNorm = array_map(fn ($c) => strtolower(trim((string) $c)), array_slice($headers, 0, 8));
+        $nNorm = array_map(fn ($c) => strtolower(trim((string) $c)), array_slice($nextCells, 0, 8));
+
+        return in_array('tanggal', $hNorm, true)
+            && in_array('kode', $hNorm, true)
+            && in_array('d', $nNorm, true)
+            && in_array('k', $nNorm, true);
+    }
+
+    /**
+     * Parses LP Ma'arif multi-line cash journal vouchers (columns A..G) from
+     * "JURNAL UMUM & REKAPITULASI" into contra-aligned KAS-TUNAI-01 statement rows.
+     *
+     * @return list<array<string, mixed>>
+     */
+    protected function parseJurnalUmumKasRows(
+        array $rawRows,
+        int $headerRowIdx,
+        string $sheetName,
+        string $sourceFile,
+        array $options = []
+    ): array {
+        $months = [
+            'januari' => 1, 'jan' => 1,
+            'februari' => 2, 'feb' => 2,
+            'maret' => 3, 'mar' => 3,
+            'april' => 4, 'apr' => 4,
+            'mei' => 5,
+            'juni' => 6, 'jun' => 6,
+            'juli' => 7, 'jul' => 7,
+            'agustus' => 8, 'agu' => 8, 'agt' => 8,
+            'september' => 9, 'sep' => 9,
+            'oktober' => 10, 'okt' => 10,
+            'november' => 11, 'nov' => 11,
+            'desember' => 12, 'des' => 12,
+        ];
+
+        $year = (int) ($options['fiscal_year'] ?? 2026);
+        $month = (int) ($options['fiscal_month'] ?? 7);
+        $day = 1;
+
+        $result = [];
+        $pendingLines = [];
+        $voucherIndex = 0;
+
+        $flushVoucher = function (string $memo) use (&$pendingLines, &$result, &$voucherIndex, $sheetName, $sourceFile): void {
+            if (empty($pendingLines)) {
+                return;
+            }
+
+            $first = $pendingLines[0];
+            $dateStr = sprintf('%04d-%02d-%02d', $first['year'], $first['month'], $first['day']);
+            $memoClean = trim($memo, "() \t\n\r");
+            $voucherIndex++;
+
+            foreach ($pendingLines as $line) {
+                if ($line['code'] === '1101') {
+                    continue;
+                }
+
+                // Contra line credit => Cash 1101 Debit (IN)
+                // Contra line debit  => Cash 1101 Credit (OUT)
+                $cashIn = $line['credit'];
+                $cashOut = $line['debit'];
+                $desc = "[{$line['code']}] ".($memoClean !== '' ? "{$memoClean} — {$line['label']}" : $line['label']);
+
+                $result[] = [
+                    'source_file' => $sourceFile,
+                    'source_sheet' => $sheetName,
+                    'source_row' => $line['row'],
+                    'raw_cells' => [
+                        'Tanggal' => $dateStr,
+                        'Voucher_Index' => $voucherIndex,
+                        'Kode' => $line['code'],
+                        'Keterangan' => $line['label'],
+                        'Memo' => $memoClean,
+                        'Debit_Kas' => $cashIn,
+                        'Kredit_Kas' => $cashOut,
+                    ],
+                    'date_raw' => $dateStr,
+                    'desc_raw' => $desc,
+                    'debit_raw' => $cashOut,
+                    'credit_raw' => $cashIn,
+                    'balance_raw' => null,
+                    'ref_raw' => $line['code'],
+                ];
+            }
+
+            $pendingLines = [];
+        };
+
+        // Skip sub-header row if row right after header has D / K
+        $startRowIdx = $headerRowIdx + 1;
+        if (isset($rawRows[$startRowIdx])) {
+            $subNorm = array_map(fn ($v) => strtolower(trim((string) $v)), array_slice($rawRows[$startRowIdx], 0, 8));
+            if (in_array('d', $subNorm, true) && in_array('k', $subNorm, true)) {
+                $startRowIdx++;
+            }
+        }
+
+        foreach ($rawRows as $rIdx => $cells) {
+            if ($rIdx < $startRowIdx) {
+                continue;
+            }
+
+            $a = trim((string) ($cells[0] ?? ''));
+            $b = trim((string) ($cells[1] ?? ''));
+            $c = trim((string) ($cells[2] ?? ''));
+            $d = trim((string) ($cells[3] ?? ''));
+            $e = trim((string) ($cells[4] ?? ''));
+            $fRaw = trim((string) ($cells[5] ?? ''));
+            $gRaw = trim((string) ($cells[6] ?? ''));
+
+            // Stop when hitting Rekap Buku Rekening Koran section (banks 1105/1104/1103)
+            if (str_contains(strtolower($c), 'rekap buku rekening') || in_array($e, ['1105', '1104', '1103'], true)) {
+                $flushVoucher('');
+                break;
+            }
+
+            if ($a !== '') {
+                if (is_numeric($a) && (int) $a >= 2000 && (int) $a <= 2099) {
+                    $year = (int) $a;
+                } else {
+                    $aLower = strtolower($a);
+                    if (isset($months[$aLower])) {
+                        $month = $months[$aLower];
+                    }
+                }
+            }
+
+            if ($b !== '' && is_numeric($b) && (int) $b >= 1 && (int) $b <= 31) {
+                $day = (int) $b;
+            }
+
+            $hasCodeAndAmount = $e !== '' && ($fRaw !== '' || $gRaw !== '');
+
+            if (! $hasCodeAndAmount && $c !== '') {
+                $flushVoucher($c);
+
+                continue;
+            }
+
+            if ($hasCodeAndAmount) {
+                if (! empty($pendingLines)) {
+                    $hasCash1101 = false;
+                    $hasContra = false;
+                    $sumD = '0.00';
+                    $sumC = '0.00';
+                    foreach ($pendingLines as $pl) {
+                        if ($pl['code'] === '1101') {
+                            $hasCash1101 = true;
+                        } else {
+                            $hasContra = true;
+                        }
+                        $sumD = bcadd($sumD, $pl['debit'], 2);
+                        $sumC = bcadd($sumC, $pl['credit'], 2);
+                    }
+                    $isNewDay = $b !== '';
+                    $startsSecondCash = $e === '1101' && $hasCash1101;
+                    if ($hasCash1101 && $hasContra && bccomp($sumD, $sumC, 2) === 0 && ($isNewDay || $startsSecondCash)) {
+                        $flushVoucher('');
+                    }
+                }
+
+                $pendingLines[] = [
+                    'row' => $rIdx,
+                    'label' => $c !== '' ? $c : $d,
+                    'code' => $e,
+                    'debit' => $fRaw !== '' ? Money::of($fRaw)->getAmount() : '0.00',
+                    'credit' => $gRaw !== '' ? Money::of($gRaw)->getAmount() : '0.00',
+                    'day' => $day,
+                    'month' => $month,
+                    'year' => $year,
+                ];
+            }
+        }
+
+        $flushVoucher('');
+
+        return $result;
     }
 }

@@ -42,6 +42,9 @@ class BriGiroMappingProfile implements StatementMappingProfileInterface
         // Default column indices for typical BRI Giro:
         // Col 0: Tanggal | Col 1: Keterangan | Col 2: Debet | Col 3: Kredit | Col 4: Saldo | Col 5: Ref
         $date = null;
+        $sender = null;
+        $uraian = null;
+        $code = null;
         $description = null;
         $debit = null;
         $credit = null;
@@ -56,9 +59,15 @@ class BriGiroMappingProfile implements StatementMappingProfileInterface
 
                 if (str_contains($h, 'tgl') || str_contains($h, 'tanggal') || str_contains($h, 'date')) {
                     $date = $val;
+                } elseif (str_contains($h, 'pengirim') || str_contains($h, 'penerima')) {
+                    $sender = trim((string) ($val ?? ''));
+                } elseif ($h === 'kode' || $h === 'code') {
+                    $code = trim((string) ($val ?? ''));
                 } elseif (str_contains($h, 'ref') || str_contains($h, 'bukti') || str_contains($h, 'no_rek')) {
                     $reference = $val;
-                } elseif (str_contains($h, 'ket') || str_contains($h, 'uraian') || str_contains($h, 'transaksi') || str_contains($h, 'deskripsi')) {
+                } elseif (str_contains($h, 'uraian')) {
+                    $uraian = trim((string) ($val ?? ''));
+                } elseif (str_contains($h, 'ket') || str_contains($h, 'transaksi') || str_contains($h, 'deskripsi')) {
                     $description = $val;
                 } elseif (str_contains($h, 'deb') || str_contains($h, 'pengeluaran') || str_contains($h, 'keluar')) {
                     $debit = $val;
@@ -70,7 +79,19 @@ class BriGiroMappingProfile implements StatementMappingProfileInterface
             }
         }
 
-        // Positional fallback if indices are numeric:
+        // Compose canonical LP Ma'arif description ([kode] Pengirim/Penerima — Uraian Transaksi) when merged columns are present
+        if ($sender !== null || $uraian !== null || $code !== null) {
+            $bodyParts = array_values(array_filter([$sender, $uraian], fn ($p) => $p !== null && $p !== ''));
+            $body = implode(' — ', $bodyParts);
+            $description = ($code !== null && $code !== '')
+                ? "[{$code}]".($body !== '' ? " {$body}" : '')
+                : $body;
+            if (($reference === null || trim((string) $reference) === '') && $code !== null && $code !== '') {
+                $reference = $code;
+            }
+        }
+
+        // Positional fallback ONLY for simple 5-column layouts (when neither header matches)
         $indexed = array_values($row);
         if ($date === null && isset($indexed[0])) {
             $date = $indexed[0];
