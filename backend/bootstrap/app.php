@@ -27,6 +27,10 @@ use App\Domain\Fund\Exceptions\InvalidFundControlAccountException;
 use App\Domain\Fund\Exceptions\InvalidFundWorkflowStateException;
 use App\Domain\Fund\Exceptions\NegativeFundBalanceException;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
+use App\Domain\Payroll\Exceptions\ImmutablePayrollStateException;
+use App\Domain\Payroll\Exceptions\InvalidPayrollWorkflowException;
+use App\Domain\Payroll\Exceptions\PayrollGlDiscrepancyException;
+use App\Domain\Payroll\Exceptions\PayrollSelfApprovalException;
 use App\Domain\Reconciliation\Exceptions\AggregateMatchImbalanceException;
 use App\Domain\Reconciliation\Exceptions\AlreadyReconciledTransactionException;
 use App\Domain\Reconciliation\Exceptions\BankReconciliationPeriodCloseException;
@@ -387,6 +391,35 @@ return Application::configure(basePath: dirname(__DIR__))
                 'message' => $e->getMessage(),
                 'error' => 'UNSUPPORTED_EXPORT_FORMAT',
                 'format' => $e->format,
+            ], 422);
+        });
+
+        $exceptions->render(function (PayrollSelfApprovalException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'PAYROLL_SELF_APPROVAL_PROHIBITED',
+            ], 403);
+        });
+
+        $exceptions->render(function (ImmutablePayrollStateException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'IMMUTABLE_PAYROLL_STATE',
+            ], 403);
+        });
+
+        $exceptions->render(function (InvalidPayrollWorkflowException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'INVALID_PAYROLL_WORKFLOW',
+            ], 422);
+        });
+
+        $exceptions->render(function (PayrollGlDiscrepancyException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'PAYROLL_GL_DISCREPANCY_PERIOD_CLOSE_BLOCKED',
+                'reconciliation' => $e->reconciliationReport,
             ], 422);
         });
     })->create();
