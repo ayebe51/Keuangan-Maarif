@@ -31,6 +31,23 @@ export const API_ENDPOINTS = {
     resolve: '/counterparties/resolve',
     aliases: (id: number) => `/counterparties/${id}/aliases`,
   },
+  masterData: {
+    schools: {
+      index: '/master-data/schools',
+      checkDuplicates: '/master-data/schools/check-duplicates',
+      store: '/master-data/schools',
+      update: (counterpartyId: number) => `/master-data/schools/${counterpartyId}`,
+      aliases: (counterpartyId: number) => `/master-data/schools/${counterpartyId}/aliases`,
+      removeAlias: (counterpartyId: number, aliasId: number) =>
+        `/master-data/schools/${counterpartyId}/aliases/${aliasId}`,
+    },
+    academicYears: {
+      index: '/master-data/academic-years',
+      store: '/master-data/academic-years',
+      activate: (id: number) => `/master-data/academic-years/${id}/activate`,
+      close: (id: number) => `/master-data/academic-years/${id}/close`,
+    },
+  },
   transactionCategories: '/transaction-categories',
   programs: '/programs',
   openingBalances: '/opening-balances',
@@ -254,13 +271,17 @@ export const API_ENDPOINTS = {
   tuition: {
     schools: {
       index: '/tuition/schools',
+      checkDuplicates: '/tuition/schools/check-duplicates',
       store: '/tuition/schools',
       update: (counterpartyId: number) => `/tuition/schools/${counterpartyId}`,
       exportBriva: '/tuition/schools/export-briva',
+      aliases: (counterpartyId: number) => `/tuition/schools/${counterpartyId}/aliases`,
     },
     academicYears: {
       index: '/tuition/academic-years',
       store: '/tuition/academic-years',
+      activate: (id: number) => `/tuition/academic-years/${id}/activate`,
+      close: (id: number) => `/tuition/academic-years/${id}/close`,
     },
     enrollments: {
       index: '/tuition/enrollments',

@@ -45,11 +45,13 @@ const cpQuery = useQuery({
 
 const roleLabels: Record<CounterpartyRole, string> = {
   school: 'Madrasah / Sekolah',
+  payer: 'Pembayar (Payer)',
+  payee: 'Penerima (Payee)',
   donor: 'Donatur / Instansi',
-  vendor: 'Vendor / Rekanan',
+  vendor: 'Vendor / Percetakan',
   bank: 'Bank',
+  government: 'Pemerintah / Kemenag',
   internal: 'Internal',
-  other: 'Lainnya',
 };
 
 const columns: TableColumn[] = [
@@ -338,11 +340,13 @@ const resolveMutation = useMutation({
             <template #default="{ id }">
               <select :id="id" v-model="form.role" class="maarif-input">
                 <option value="school">Madrasah / Sekolah</option>
+                <option value="payer">Pembayar (Payer)</option>
+                <option value="payee">Penerima (Payee)</option>
+                <option value="vendor">Vendor / Percetakan</option>
                 <option value="donor">Donatur / Instansi</option>
-                <option value="vendor">Vendor / Rekanan</option>
                 <option value="bank">Bank</option>
+                <option value="government">Pemerintah / Kemenag</option>
                 <option value="internal">Internal</option>
-                <option value="other">Lainnya</option>
               </select>
             </template>
           </AppField>

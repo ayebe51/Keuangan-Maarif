@@ -1,6 +1,12 @@
 import { apiClient } from '@/services/api';
 import { API_ENDPOINTS } from '@/services/endpoints';
 import type {
+  AcademicYearRecord,
+  SchoolAliasRef,
+  SchoolProfileRecord,
+  SimilarSchoolCandidate,
+} from '@/types/tuition';
+import type {
   AccountMappingRecord,
   AccountRecord,
   AccountTreeNode,
@@ -309,4 +315,120 @@ export async function processOpeningBalance(
     data: { source: OpeningBalanceSourceRecord; journal: { id: number; entry_number: string } };
   }>(`${API_ENDPOINTS.openingBalances}/${id}/process`, accountId ? { account_id: accountId } : {});
   return data.data;
+}
+
+export async function fetchMasterSchools(params?: {
+  school_level?: string;
+  affiliation_status?: string;
+  district_name?: string;
+  has_briva?: string;
+  search?: string;
+}): Promise<SchoolProfileRecord[]> {
+  const { data } = await apiClient.get<{ data: SchoolProfileRecord[] }>(API_ENDPOINTS.masterData.schools.index, {
+    params,
+  });
+  return data.data ?? [];
+}
+
+export async function checkMasterSchoolDuplicates(
+  name: string,
+  excludeCounterpartyId?: number
+): Promise<SimilarSchoolCandidate[]> {
+  const { data } = await apiClient.get<{ data: SimilarSchoolCandidate[] }>(
+    API_ENDPOINTS.masterData.schools.checkDuplicates,
+    {
+      params: { name, exclude_counterparty_id: excludeCounterpartyId },
+    }
+  );
+  return data.data ?? [];
+}
+
+export async function upsertMasterSchool(
+  payload: Partial<SchoolProfileRecord> & {
+    name?: string | null;
+    code?: string | null;
+    npwp?: string | null;
+    phone?: string | null;
+    email?: string | null;
+    address?: string | null;
+    school_level: string;
+    affiliation_status: string;
+    confirm_similar_name?: boolean;
+    aliases?: string[];
+  },
+  counterpartyId?: number
+): Promise<{ message: string; data: SchoolProfileRecord }> {
+  if (counterpartyId) {
+    const { data } = await apiClient.put<{ message: string; data: SchoolProfileRecord }>(
+      API_ENDPOINTS.masterData.schools.update(counterpartyId),
+      payload
+    );
+    return data;
+  }
+  const { data } = await apiClient.post<{ message: string; data: SchoolProfileRecord }>(
+    API_ENDPOINTS.masterData.schools.store,
+    payload
+  );
+  return data;
+}
+
+export async function addMasterSchoolAlias(
+  counterpartyId: number,
+  aliasName: string
+): Promise<{ message: string; data: SchoolAliasRef }> {
+  const { data } = await apiClient.post<{ message: string; data: SchoolAliasRef }>(
+    API_ENDPOINTS.masterData.schools.aliases(counterpartyId),
+    { alias_name: aliasName }
+  );
+  return data;
+}
+
+export async function removeMasterSchoolAlias(
+  counterpartyId: number,
+  aliasId: number
+): Promise<{ message: string }> {
+  const { data } = await apiClient.delete<{ message: string }>(
+    API_ENDPOINTS.masterData.schools.removeAlias(counterpartyId, aliasId)
+  );
+  return data;
+}
+
+export async function fetchMasterAcademicYears(): Promise<AcademicYearRecord[]> {
+  const { data } = await apiClient.get<{ data: AcademicYearRecord[] }>(API_ENDPOINTS.masterData.academicYears.index);
+  return data.data ?? [];
+}
+
+export async function createMasterAcademicYear(payload: {
+  code: string;
+  name: string;
+  start_date: string;
+  end_date: string;
+  is_active?: boolean;
+}): Promise<{ message: string; data: AcademicYearRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: AcademicYearRecord }>(
+    API_ENDPOINTS.masterData.academicYears.store,
+    payload
+  );
+  return data;
+}
+
+export async function activateMasterAcademicYear(
+  id: number
+): Promise<{ message: string; data: AcademicYearRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: AcademicYearRecord }>(
+    API_ENDPOINTS.masterData.academicYears.activate(id),
+    {}
+  );
+  return data;
+}
+
+export async function closeMasterAcademicYear(
+  id: number,
+  reason: string
+): Promise<{ message: string; data: AcademicYearRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: AcademicYearRecord }>(
+    API_ENDPOINTS.masterData.academicYears.close(id),
+    { reason }
+  );
+  return data;
 }

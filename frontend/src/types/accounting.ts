@@ -46,7 +46,15 @@ export interface BankAccountRecord {
   account?: AccountRecord | null;
 }
 
-export type CounterpartyRole = 'school' | 'donor' | 'vendor' | 'bank' | 'internal' | 'other';
+export type CounterpartyRole =
+  | 'school'
+  | 'payer'
+  | 'payee'
+  | 'bank'
+  | 'vendor'
+  | 'donor'
+  | 'government'
+  | 'internal';
 
 export interface CounterpartyAliasRecord {
   id: number;
@@ -60,6 +68,8 @@ export interface SchoolProfileSummary {
   id: number;
   school_level?: string | null;
   district_name?: string | null;
+  headmaster_name?: string | null;
+  headmaster_phone?: string | null;
   briva_customer_id?: string | null;
   briva_number?: string | null;
   affiliation_status?: string | null;

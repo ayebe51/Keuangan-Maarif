@@ -121,11 +121,11 @@ export const NAV_ITEMS: NavItem[] = [
   {
     id: 'master-data',
     label: 'Master Data',
-    subtitle: 'COA Tree, rekening bank, kamus madrasah & program',
+    subtitle: 'COA Tree, rekening bank, kamus madrasah, tahun ajaran & program',
     group: 'Administrasi',
     to: '/master-data',
     icon: Database,
-    permissions: ['coa.manage', 'master_data.view', 'master_data.manage', 'bank.manage'],
+    permissions: ['coa.manage', 'master_data.view', 'master_data.manage', 'bank.manage', 'tuition.view', 'tuition.manage_master'],
   },
   {
     id: 'periods',

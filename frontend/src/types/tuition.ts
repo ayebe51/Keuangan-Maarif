@@ -5,13 +5,34 @@ export type TuitionBillingBatchStatusCode = 'draft' | 'pending_approval' | 'issu
 export type TuitionImportTypeCode = 'briva_customers' | 'school_enrollments';
 export type TuitionImportStatusCode = 'previewed' | 'committed' | 'failed';
 
+export interface SchoolAliasRef {
+  id: number;
+  organization_id: number;
+  counterparty_id: number;
+  alias_name: string;
+  source: string;
+}
+
 export interface SchoolCounterpartyRef {
   id: number;
   code: string | null;
   name: string;
+  npwp?: string | null;
   phone?: string | null;
   email?: string | null;
   address?: string | null;
+  is_active: boolean;
+  aliases?: SchoolAliasRef[];
+}
+
+export interface SimilarSchoolCandidate {
+  counterparty_id: number;
+  code: string | null;
+  name: string;
+  school_level: string | null;
+  affiliation_status: string | null;
+  district_name: string | null;
+  briva_number: string | null;
   is_active: boolean;
 }
 
@@ -45,7 +66,12 @@ export interface AcademicYearRecord {
   start_date: string;
   end_date: string;
   is_active: boolean;
+  is_closed: boolean;
+  closed_at?: string | null;
+  closed_by?: number | null;
   created_by: number | null;
+  creator?: { id: number; name: string } | null;
+  closer?: { id: number; name: string } | null;
 }
 
 export interface StudentEnrollmentRecord {

@@ -27,13 +27,16 @@ export async function fetchTuitionSchools(params?: {
 
 export async function upsertTuitionSchool(
   payload: Partial<SchoolProfileRecord> & {
-    name?: string;
-    code?: string;
+    name?: string | null;
+    code?: string | null;
+    npwp?: string | null;
     phone?: string | null;
     email?: string | null;
     address?: string | null;
     school_level: string;
     affiliation_status: string;
+    confirm_similar_name?: boolean;
+    aliases?: string[];
   },
   counterpartyId?: number
 ): Promise<{ message: string; data: SchoolProfileRecord }> {

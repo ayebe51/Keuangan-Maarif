@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
-import { CalendarPlus, CheckCircle2, Pencil, Plus, RefreshCw, Upload } from 'lucide-vue-next';
+import { useRouter } from 'vue-router';
+import { CalendarPlus, CheckCircle2, ExternalLink, Pencil, Plus, RefreshCw, Upload } from 'lucide-vue-next';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppField from '@/components/ui/AppField.vue';
@@ -31,6 +32,7 @@ import type {
 
 const emit = defineEmits<{ changed: [] }>();
 
+const router = useRouter();
 const { hasPermission, hasAnyPermission } = usePermission();
 const notify = useNotificationStore();
 
@@ -120,7 +122,7 @@ async function loadData() {
     schools.value = schoolList;
     academicYears.value = ayList;
     if (!importForm.academic_year_id && ayList.length > 0) {
-      const active = ayList.find((a) => a.is_active) ?? ayList[0];
+      const active = ayList.find((a) => a.is_active && !a.is_closed) ?? ayList.find((a) => !a.is_closed) ?? ayList[0];
       importForm.academic_year_id = active.id;
     }
   } catch (err) {
@@ -304,6 +306,14 @@ onMounted(loadData);
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
+          <AppButton variant="ghost" size="sm" @click="router.push({ path: '/master-data', query: { tab: 'schools' } })">
+            <ExternalLink :size="14" />
+            Master Madrasah Terpadu
+          </AppButton>
+          <AppButton variant="ghost" size="sm" @click="router.push({ path: '/master-data', query: { tab: 'academic-years' } })">
+            <ExternalLink :size="14" />
+            Kelola Tahun Ajaran
+          </AppButton>
           <AppButton v-if="canManageMaster" variant="primary" size="sm" @click="openCreateSchool">
             <Plus :size="15" />
             Tambah Madrasah
@@ -396,7 +406,9 @@ onMounted(loadData);
             v-slot="{ id }"
           >
             <select :id="id" v-model="importForm.academic_year_id" class="maarif-input">
-              <option v-for="ay in academicYears" :key="ay.id" :value="ay.id">{{ ay.code }}</option>
+              <option v-for="ay in academicYears" :key="ay.id" :value="ay.id" :disabled="ay.is_closed">
+                {{ ay.code }}{{ ay.is_closed ? ' (Ditutup)' : '' }}
+              </option>
             </select>
           </AppField>
 

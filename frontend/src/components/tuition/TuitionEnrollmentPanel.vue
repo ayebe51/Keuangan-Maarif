@@ -439,8 +439,8 @@ onMounted(loadData);
 
           <AppField label="Tahun Pelajaran" required v-slot="{ id }">
             <select :id="id" v-model="editForm.academic_year_id" class="maarif-input">
-              <option v-for="ay in academicYears" :key="ay.id" :value="ay.id">
-                {{ ay.code }}
+              <option v-for="ay in academicYears" :key="ay.id" :value="ay.id" :disabled="ay.is_closed">
+                {{ ay.code }}{{ ay.is_closed ? ' (Ditutup)' : '' }}
               </option>
             </select>
           </AppField>
