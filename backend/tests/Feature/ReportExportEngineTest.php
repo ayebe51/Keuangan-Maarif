@@ -102,8 +102,8 @@ class ReportExportEngineTest extends TestCase
         $this->acc4100 = $this->account('4100');
         $this->acc5100 = $this->account('5100');
 
-        $this->giro308 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('account_number', '0106-01-000308-30-8')->firstOrFail();
-        $this->giro304 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('account_number', '0106-01-000304-30-0')->firstOrFail();
+        $this->giro308 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('account_number', '010601003863308')->firstOrFail();
+        $this->giro304 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('account_number', '010601002332304')->firstOrFail();
         $this->fundAbadi = Fund::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('code', 'DANA-ABADI')->firstOrFail();
         $this->periodMar = FiscalPeriod::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('code', '2026-03')->firstOrFail();
 
@@ -230,12 +230,12 @@ class ReportExportEngineTest extends TestCase
             gc_collect_cycles();
         }
 
-        // Verify 24 REPORT_EXPORTED audit logs recorded
+        // Verify 2 * ReportType::cases() (26) REPORT_EXPORTED audit logs recorded
         $auditCount = AuditLog::where('organization_id', $this->orgA->id)
             ->where('action', 'REPORT_EXPORTED')
             ->where('user_id', $this->viewerA->id)
             ->count();
-        $this->assertSame(24, $auditCount);
+        $this->assertSame(count(ReportType::cases()) * 2, $auditCount);
     }
 
     public function test_excel_formula_injection_xss_escaping_and_beyond_float64_precision_are_preserved(): void

@@ -28,7 +28,7 @@ function makeQueryPlugin() {
   return [VueQueryPlugin, { queryClient: client }] as const;
 }
 
-describe('P12.6 Rekonsiliasi Bank & Portal 12 Laporan Keuangan', () => {
+describe('P12.6 Rekonsiliasi Bank & Portal 13 Laporan Keuangan', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
   });
@@ -235,8 +235,9 @@ describe('P12.6 Rekonsiliasi Bank & Portal 12 Laporan Keuangan', () => {
     });
     await flushPromises();
 
-    // All 12 reports exist in catalog
-    expect(OFFICIAL_REPORTS_CATALOG).toHaveLength(12);
+    // All 13 reports exist in catalog (incl. ISAK 35 Activity Statement)
+    expect(OFFICIAL_REPORTS_CATALOG).toHaveLength(13);
+    expect(wrapper.text()).toContain('Laporan Aktivitas Yayasan (ISAK 35)');
     expect(wrapper.text()).toContain('Neraca Saldo (Trial Balance)');
     expect(wrapper.text()).toContain('Rp 15.000.000,00');
 

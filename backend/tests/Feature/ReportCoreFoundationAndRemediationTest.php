@@ -92,7 +92,7 @@ class ReportCoreFoundationAndRemediationTest extends TestCase
         $this->acc1120 = Account::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('code', '1120')->firstOrFail();
         $this->acc4100 = Account::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('code', '4100')->firstOrFail();
         $this->periodMar = FiscalPeriod::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('code', '2026-03')->firstOrFail();
-        $this->giro308 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('account_number', '0106-01-000308-30-8')->firstOrFail();
+        $this->giro308 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('account_number', '010601003863308')->firstOrFail();
 
         $this->bankB = BankAccount::create([
             'organization_id' => $this->orgB->id,
@@ -141,7 +141,7 @@ class ReportCoreFoundationAndRemediationTest extends TestCase
         $this->assertSame('PENDAPATAN_UTAMA', $this->acc4100->fresh()->report_group);
         $this->assertSame(CashFlowSection::OPERATING_IN->value, $cat->fresh()->cash_flow_section);
 
-        $this->assertCount(12, ReportType::cases());
+        $this->assertCount(13, ReportType::cases());
         $this->assertSame(ExportFormat::PDF, ExportFormat::fromExportInput('pdf'));
         $this->assertSame(ExportFormat::XLSX, ExportFormat::fromExportInput('excel'));
         $this->assertNull(ExportFormat::fromExportInput('csv'));
