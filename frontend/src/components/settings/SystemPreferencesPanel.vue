@@ -35,6 +35,15 @@ const canViewPeriods = computed(() =>
   hasAnyPermission(['period.manage', 'period.close', 'period.reopen'])
 );
 
+const periodStatusMeta = computed<{ tone: 'good' | 'warn' | 'bad' | 'neutral'; label: string }>(() => {
+  const status = tenant.activePeriod?.status;
+  if (status === 'open') return { tone: 'good', label: 'OPEN' };
+  if (status === 'soft_close') return { tone: 'warn', label: 'SOFT CLOSE' };
+  if (status === 'closed') return { tone: 'bad', label: 'CLOSED' };
+  if (status === 'locked') return { tone: 'bad', label: 'LOCKED' };
+  return { tone: 'neutral', label: 'BELUM AKTIF' };
+});
+
 function handleLandingChange(event: Event) {
   const val = (event.target as HTMLSelectElement).value;
   setDefaultLandingRoute(val);
@@ -94,8 +103,8 @@ function toggleCompactMode() {
         </small>
       </span>
       <div class="flex items-center gap-3 shrink-0">
-        <StatusPill :tone="tenant.activePeriod?.status === 'OPEN' ? 'good' : 'warn'">
-          {{ tenant.activePeriod?.status ?? 'OPEN' }}
+        <StatusPill :tone="periodStatusMeta.tone">
+          {{ periodStatusMeta.label }}
         </StatusPill>
         <RouterLink
           v-if="canViewPeriods"

@@ -17,7 +17,9 @@ import {
 } from 'lucide-vue-next';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppCard from '@/components/ui/AppCard.vue';
+import AppField from '@/components/ui/AppField.vue';
 import AppModal from '@/components/ui/AppModal.vue';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import DataTable, { type TableColumn } from '@/components/ui/DataTable.vue';
 import StatusPill from '@/components/ui/StatusPill.vue';
 import { usePermission } from '@/composables/usePermission';
@@ -125,6 +127,102 @@ const issuedDeviceName = ref('');
 const snapshotModalOpen = ref(false);
 const snapshotBlobUrl = ref<string | null>(null);
 const snapshotCaption = ref('');
+
+// Mandatory ConfirmDialog for deactivate location, revoke QR badge, and revoke PWA device (min 10 trimmed chars, ZERO window.prompt)
+type PwaDestructiveTarget =
+  | { kind: 'deactivate-location'; location: AttendanceLocationRecord }
+  | { kind: 'revoke-badge'; badge: StaffBadgeRecord }
+  | { kind: 'revoke-device'; device: AttendanceDeviceRecord };
+
+const destructiveOpen = ref(false);
+const destructiveTarget = ref<PwaDestructiveTarget | null>(null);
+const destructiveReason = ref('');
+const destructiveError = ref<string | null>(null);
+const destructiveSubmitting = ref(false);
+
+const destructiveTrimmedLength = computed(() => destructiveReason.value.trim().length);
+const destructiveReasonValid = computed(() => destructiveTrimmedLength.value >= 10);
+
+const destructiveTitle = computed(() => {
+  const t = destructiveTarget.value;
+  if (!t) return 'Konfirmasi Tindakan Admin PWA';
+  if (t.kind === 'deactivate-location') return 'Konfirmasi Nonaktifkan Titik Lokasi Absensi';
+  if (t.kind === 'revoke-badge') return 'Konfirmasi Pencabutan Kartu ID QR Staff';
+  return 'Konfirmasi Pencabutan Token Perangkat HP PWA';
+});
+
+const destructiveMessage = computed(() => {
+  const t = destructiveTarget.value;
+  if (!t) return '';
+  if (t.kind === 'deactivate-location') {
+    return `Anda akan menonaktifkan titik lokasi absensi ${t.location.code} (${t.location.name}). Lokasi ini tidak lagi dapat digunakan untuk verifikasi geofencing scan QR absensi.`;
+  }
+  if (t.kind === 'revoke-badge') {
+    const staffName = t.badge.staff_profile?.full_name ?? 'Pegawai';
+    return `Anda akan mencabut kartu ID QR ${t.badge.badge_uid} milik ${staffName}. Kartu QR ini akan langsung ditolak oleh scanner absensi PWA.`;
+  }
+  return `Anda akan mencabut token akses perangkat ${t.device.device_code} (${t.device.device_name}). Perangkat tidak lagi dapat melakukan scan QR absensi hingga didaftarkan dan disahkan ulang.`;
+});
+
+const destructiveConfirmLabel = computed(() => {
+  const t = destructiveTarget.value;
+  if (!t) return 'Konfirmasi';
+  if (t.kind === 'deactivate-location') return 'Ya, Nonaktifkan Lokasi';
+  if (t.kind === 'revoke-badge') return 'Ya, Cabut Kartu QR';
+  return 'Ya, Cabut Token Perangkat';
+});
+
+function openDestructiveDialog(target: PwaDestructiveTarget) {
+  destructiveTarget.value = target;
+  destructiveReason.value = '';
+  destructiveError.value = null;
+  destructiveOpen.value = true;
+}
+
+function closeDestructiveDialog() {
+  destructiveOpen.value = false;
+  destructiveTarget.value = null;
+  destructiveReason.value = '';
+  destructiveError.value = null;
+}
+
+async function confirmDestructiveAction(): Promise<void> {
+  if (!destructiveTarget.value || destructiveSubmitting.value) return;
+  const trimmed = destructiveReason.value.trim();
+  if (trimmed.length < 10) {
+    destructiveError.value = 'Alasan tindakan wajib diisi minimal 10 karakter (tidak termasuk spasi kosong).';
+    return;
+  }
+  destructiveError.value = null;
+  destructiveSubmitting.value = true;
+  saving.value = true;
+  const t = destructiveTarget.value;
+  try {
+    if (t.kind === 'deactivate-location') {
+      const res = await deactivateAttendanceLocation(t.location.id, trimmed);
+      notify.push(res.message, 'warn');
+      closeDestructiveDialog();
+      await refreshLocations();
+    } else if (t.kind === 'revoke-badge') {
+      const res = await revokeStaffBadge(t.badge.id, trimmed);
+      notify.push(res.message, 'warn');
+      closeDestructiveDialog();
+      await refreshBadges();
+    } else {
+      const res = await revokeAttendanceDevice(t.device.id, trimmed);
+      notify.push(res.message, 'warn');
+      closeDestructiveDialog();
+      await refreshDevices();
+    }
+  } catch (err) {
+    const msg = extractApiError(err).message;
+    destructiveError.value = msg;
+    notify.push(msg, 'bad');
+  } finally {
+    destructiveSubmitting.value = false;
+    saving.value = false;
+  }
+}
 
 const locationColumns: TableColumn[] = [
   { key: 'code', label: 'Kode', mono: true },
@@ -336,17 +434,8 @@ async function handleApproveLocation(id: number): Promise<void> {
   }
 }
 
-async function handleDeactivateLocation(id: number): Promise<void> {
-  saving.value = true;
-  try {
-    const res = await deactivateAttendanceLocation(id);
-    notify.push(res.message, 'warn');
-    await refreshLocations();
-  } catch (err) {
-    notify.push(extractApiError(err).message, 'bad');
-  } finally {
-    saving.value = false;
-  }
+function handleDeactivateLocation(loc: AttendanceLocationRecord): void {
+  openDestructiveDialog({ kind: 'deactivate-location', location: loc });
 }
 
 function openEditShift(shift?: AttendanceShiftRecord): void {
@@ -405,19 +494,8 @@ async function handleIssueBadge(): Promise<void> {
   }
 }
 
-async function handleRevokeBadge(badge: StaffBadgeRecord): Promise<void> {
-  const reason = window.prompt(`Masukkan alasan pencabutan kartu QR ${badge.badge_uid}:`, 'Kartu rusak / hilang');
-  if (!reason || !reason.trim()) return;
-  saving.value = true;
-  try {
-    const res = await revokeStaffBadge(badge.id, reason.trim());
-    notify.push(res.message, 'warn');
-    await refreshBadges();
-  } catch (err) {
-    notify.push(extractApiError(err).message, 'bad');
-  } finally {
-    saving.value = false;
-  }
+function handleRevokeBadge(badge: StaffBadgeRecord): void {
+  openDestructiveDialog({ kind: 'revoke-badge', badge });
 }
 
 async function handleDownloadBadgePdf(badge: StaffBadgeRecord): Promise<void> {
@@ -470,19 +548,8 @@ async function handleApproveDevice(dev: AttendanceDeviceRecord): Promise<void> {
   }
 }
 
-async function handleRevokeDevice(dev: AttendanceDeviceRecord): Promise<void> {
-  const reason = window.prompt(`Alasan mencabut token perangkat ${dev.device_code}:`, 'Ganti HP / perangkat hilang');
-  if (!reason || !reason.trim()) return;
-  saving.value = true;
-  try {
-    const res = await revokeAttendanceDevice(dev.id, reason.trim());
-    notify.push(res.message, 'warn');
-    await refreshDevices();
-  } catch (err) {
-    notify.push(extractApiError(err).message, 'bad');
-  } finally {
-    saving.value = false;
-  }
+function handleRevokeDevice(dev: AttendanceDeviceRecord): void {
+  openDestructiveDialog({ kind: 'revoke-device', device: dev });
 }
 
 async function copyIssuedToken(): Promise<void> {
@@ -627,7 +694,7 @@ onBeforeUnmount(() => {
               v-if="canManageDevices && asLocation(row).status === 'active'"
               size="sm"
               variant="ghost"
-              @click="handleDeactivateLocation(asLocation(row).id)"
+              @click="handleDeactivateLocation(asLocation(row))"
             >
               Nonaktifkan
             </AppButton>
@@ -1031,5 +1098,43 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </AppModal>
+
+    <ConfirmDialog
+      :open="destructiveOpen"
+      :title="destructiveTitle"
+      :message="destructiveMessage"
+      :confirm-label="destructiveConfirmLabel"
+      variant="danger"
+      :loading="destructiveSubmitting"
+      :confirm-disabled="!destructiveReasonValid"
+      @update:open="(v) => { if (!v) closeDestructiveDialog(); }"
+      @cancel="closeDestructiveDialog"
+      @confirm="confirmDestructiveAction"
+    >
+      <div class="mt-3 space-y-2">
+        <div
+          v-if="destructiveError"
+          role="alert"
+          class="rounded-xl bg-[var(--bad-soft)] p-2.5 text-xs text-[var(--bad)]"
+        >
+          {{ destructiveError }}
+        </div>
+        <AppField v-slot="{ id }" label="Alasan Audit (wajib minimal 10 karakter)" required>
+          <textarea
+            :id="id"
+            v-model="destructiveReason"
+            rows="3"
+            class="maarif-input"
+            placeholder="Jelaskan alasan penonaktifan lokasi atau pencabutan kartu/perangkat..."
+          />
+        </AppField>
+        <p class="text-[11px] text-[var(--muted)]">
+          Jumlah karakter terisi (setelah trim):
+          <span :class="destructiveReasonValid ? 'font-semibold text-[var(--good)]' : 'font-semibold text-[var(--warn)]'">
+            {{ destructiveTrimmedLength }}/10
+          </span>
+        </p>
+      </div>
+    </ConfirmDialog>
   </div>
 </template>

@@ -5,6 +5,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppField from '@/components/ui/AppField.vue';
 import AppModal from '@/components/ui/AppModal.vue';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import DataTable, { type TableColumn } from '@/components/ui/DataTable.vue';
 import StatusPill from '@/components/ui/StatusPill.vue';
 import { useMoney } from '@/composables/useMoney';
@@ -52,6 +53,97 @@ const canAllocate = computed(() => hasPermission('fund.allocate'));
 const canApprove = computed(() => hasPermission('fund.approve'));
 const canReverse = computed(() => hasPermission('fund.reverse'));
 
+// Mandatory ConfirmDialog for destructive actions (reject, cancel, reverse — min 10 trimmed chars)
+const destructiveOpen = ref(false);
+const destructiveAction = ref<'reject' | 'cancel' | 'reverse' | null>(null);
+const destructiveTarget = ref<FundAllocationRecord | null>(null);
+const destructiveReason = ref('');
+const destructiveError = ref<string | null>(null);
+const destructiveSubmitting = ref(false);
+
+const destructiveTrimmedLength = computed(() => destructiveReason.value.trim().length);
+const destructiveReasonValid = computed(() => destructiveTrimmedLength.value >= 10);
+
+const destructiveTitle = computed(() => {
+  switch (destructiveAction.value) {
+    case 'reject':
+      return 'Konfirmasi Penolakan Alokasi Dana';
+    case 'reverse':
+      return 'Konfirmasi Reversal Alokasi Dana (GL 21xx)';
+    case 'cancel':
+      return 'Konfirmasi Pembatalan Draf Alokasi Dana';
+    default:
+      return 'Konfirmasi Tindakan Alokasi Dana';
+  }
+});
+
+const destructiveMessage = computed(() => {
+  const row = destructiveTarget.value;
+  if (!row || !destructiveAction.value) return '';
+  const fundName = row.fund?.name ?? `Fund #${row.fund_id}`;
+  const amt = formatRupiah(row.allocated_amount);
+  if (destructiveAction.value === 'reject') {
+    return `Anda akan menolak pengajuan alokasi ${row.allocation_number} (${fundName}) sebesar ${amt}. Alokasi tidak akan diposting ke General Ledger 21xx.`;
+  }
+  if (destructiveAction.value === 'reverse') {
+    return `Anda akan melakukan pembalikan (reversal) alokasi ${row.allocation_number} (${fundName}) sebesar ${amt}. Jurnal pembalik otomatis akan diposting pada GL 21xx dan saldo tersedia dana akan berkurang.`;
+  }
+  return `Anda akan membatalkan draf alokasi ${row.allocation_number} (${fundName}) sebesar ${amt}. Draf yang dibatalkan tidak dapat diajukan kembali.`;
+});
+
+const destructiveConfirmLabel = computed(() => {
+  switch (destructiveAction.value) {
+    case 'reject':
+      return 'Ya, Tolak Alokasi';
+    case 'reverse':
+      return 'Ya, Reverse Alokasi';
+    default:
+      return 'Ya, Batalkan Draf';
+  }
+});
+
+function openDestructiveDialog(row: FundAllocationRecord, action: 'reject' | 'cancel' | 'reverse') {
+  destructiveTarget.value = row;
+  destructiveAction.value = action;
+  destructiveReason.value = '';
+  destructiveError.value = null;
+  destructiveOpen.value = true;
+}
+
+function closeDestructiveDialog() {
+  destructiveOpen.value = false;
+  destructiveTarget.value = null;
+  destructiveAction.value = null;
+  destructiveReason.value = '';
+  destructiveError.value = null;
+}
+
+async function confirmDestructiveAction() {
+  if (!destructiveTarget.value || !destructiveAction.value || destructiveSubmitting.value) return;
+  const trimmed = destructiveReason.value.trim();
+  if (trimmed.length < 10) {
+    destructiveError.value = 'Alasan tindakan wajib diisi minimal 10 karakter (tidak termasuk spasi kosong).';
+    return;
+  }
+  destructiveError.value = null;
+  destructiveSubmitting.value = true;
+  const target = destructiveTarget.value;
+  const action = destructiveAction.value;
+  try {
+    const res = await transitionFundAllocation(target.id, action, { reason: trimmed });
+    notify.push(res.message, 'good');
+    closeDestructiveDialog();
+    await loadData();
+    emit('changed');
+  } catch (err) {
+    const msg = extractApiError(err).message;
+    destructiveError.value = msg;
+    notify.push(msg, 'bad');
+  } finally {
+    destructiveSubmitting.value = false;
+  }
+}
+
 const columns: TableColumn[] = [
   { key: 'allocation_date', label: 'Tanggal' },
   { key: 'allocation_number', label: 'Nomor & Dana' },
@@ -66,10 +158,10 @@ function asAlloc(row: Record<string, unknown>): FundAllocationRecord {
 
 function statusTone(status: string): 'good' | 'warn' | 'bad' | 'info' | 'neutral' {
   switch (status) {
-    case 'approved':
     case 'active':
+    case 'completed':
       return 'good';
-    case 'submitted':
+    case 'pending_approval':
       return 'warn';
     case 'rejected':
     case 'cancelled':
@@ -131,13 +223,13 @@ async function runAction(
   row: FundAllocationRecord,
   action: 'submit' | 'approve' | 'reject' | 'cancel' | 'reverse'
 ) {
+  if (action === 'reject' || action === 'cancel' || action === 'reverse') {
+    openDestructiveDialog(row, action);
+    return;
+  }
   busyId.value = row.id;
   try {
-    const body =
-      action === 'reject' || action === 'reverse'
-        ? { reason: 'Penyesuaian / pembatalan alokasi dana' }
-        : undefined;
-    const res = await transitionFundAllocation(row.id, action, body);
+    const res = await transitionFundAllocation(row.id, action);
     notify.push(res.message, 'good');
     await loadData();
     emit('changed');
@@ -198,7 +290,7 @@ onMounted(() => {
             <StatusPill :tone="statusTone(asAlloc(row).status)">{{ asAlloc(row).status }}</StatusPill>
             <p
               v-if="
-                asAlloc(row).status === 'submitted' &&
+                asAlloc(row).status === 'pending_approval' &&
                 canApprove &&
                 !canApproveRecord('fund.approve', asAlloc(row).created_by).allowed
               "
@@ -222,7 +314,7 @@ onMounted(() => {
               Ajukan
             </AppButton>
             <AppButton
-              v-if="canApprove && asAlloc(row).status === 'submitted'"
+              v-if="canApprove && asAlloc(row).status === 'pending_approval'"
               variant="primary"
               size="sm"
               :disabled="!canApproveRecord('fund.approve', asAlloc(row).created_by).allowed"
@@ -233,7 +325,7 @@ onMounted(() => {
               Setujui
             </AppButton>
             <AppButton
-              v-if="canApprove && asAlloc(row).status === 'submitted'"
+              v-if="canApprove && asAlloc(row).status === 'pending_approval'"
               variant="danger"
               size="sm"
               @click="runAction(asAlloc(row), 'reject')"
@@ -242,7 +334,7 @@ onMounted(() => {
               Tolak
             </AppButton>
             <AppButton
-              v-if="canReverse && asAlloc(row).status === 'approved'"
+              v-if="canReverse && asAlloc(row).status === 'active'"
               variant="ghost"
               size="sm"
               @click="runAction(asAlloc(row), 'reverse')"
@@ -300,5 +392,43 @@ onMounted(() => {
         </AppButton>
       </template>
     </AppModal>
+
+    <ConfirmDialog
+      :open="destructiveOpen"
+      :title="destructiveTitle"
+      :message="destructiveMessage"
+      :confirm-label="destructiveConfirmLabel"
+      variant="danger"
+      :loading="destructiveSubmitting"
+      :confirm-disabled="!destructiveReasonValid"
+      @update:open="(v) => { if (!v) closeDestructiveDialog(); }"
+      @cancel="closeDestructiveDialog"
+      @confirm="confirmDestructiveAction"
+    >
+      <div class="mt-3 space-y-2">
+        <div
+          v-if="destructiveError"
+          role="alert"
+          class="rounded-xl bg-[var(--bad-soft)] p-2.5 text-xs text-[var(--bad)]"
+        >
+          {{ destructiveError }}
+        </div>
+        <AppField v-slot="{ id }" label="Alasan Audit (wajib minimal 10 karakter)" required>
+          <textarea
+            :id="id"
+            v-model="destructiveReason"
+            rows="3"
+            class="maarif-input"
+            placeholder="Jelaskan alasan penolakan atau pembalikan alokasi dana..."
+          />
+        </AppField>
+        <p class="text-[11px] text-[var(--muted)]">
+          Jumlah karakter terisi (setelah trim):
+          <span :class="destructiveReasonValid ? 'font-semibold text-[var(--good)]' : 'font-semibold text-[var(--warn)]'">
+            {{ destructiveTrimmedLength }}/10
+          </span>
+        </p>
+      </div>
+    </ConfirmDialog>
   </div>
 </template>

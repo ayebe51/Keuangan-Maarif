@@ -56,7 +56,7 @@ export const CANONICAL_ROLE_OPTIONS: RoleOption[] = [
   {
     name: 'KETUA',
     label: 'Ketua',
-    description: 'Monitoring eksekutif (Dashboard, 12 Laporan + PDF/XLSX, Audit Trail) & approval cadangan (Checker).',
+    description: 'Monitoring eksekutif (Dashboard, 13 Laporan + PDF/XLSX, Audit Trail) & approval cadangan (Checker).',
     category: 'operational',
   },
   {
@@ -111,7 +111,7 @@ export const CANONICAL_ROLE_OPTIONS: RoleOption[] = [
   {
     name: 'REPORT_VIEWER',
     label: 'Pembaca Laporan (Legacy)',
-    description: 'Peran teknis lama: akses read-only dashboard, 12 laporan resmi, dan ekspor PDF/XLSX.',
+    description: 'Peran teknis lama: akses read-only dashboard, 13 laporan resmi, dan ekspor PDF/XLSX.',
     category: 'legacy',
   },
   {

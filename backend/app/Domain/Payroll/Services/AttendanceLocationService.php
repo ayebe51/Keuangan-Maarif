@@ -265,12 +265,14 @@ class AttendanceLocationService
         });
     }
 
-    public function deactivate(AttendanceLocation $location, User $actor): AttendanceLocation
+    public function deactivate(AttendanceLocation $location, User $actor, ?string $reason = null): AttendanceLocation
     {
         $orgId = (int) $location->organization_id;
         $this->ensureTenantAccess($orgId, $actor);
 
-        return DB::transaction(function () use ($location, $orgId, $actor): AttendanceLocation {
+        $cleanReason = $reason !== null ? trim($reason) : null;
+
+        return DB::transaction(function () use ($location, $orgId, $actor, $cleanReason): AttendanceLocation {
             $locked = AttendanceLocation::withoutGlobalScopes()
                 ->where('id', $location->id)
                 ->where('organization_id', $orgId)
@@ -283,13 +285,20 @@ class AttendanceLocationService
                 'is_default' => false,
             ]);
 
+            $newValues = ['status' => AttendanceLocationStatus::INACTIVE->value];
+            $notes = "Penonaktifan lokasi absensi {$locked->code}";
+            if ($cleanReason !== null && $cleanReason !== '') {
+                $newValues['reason'] = $cleanReason;
+                $notes .= ": {$cleanReason}";
+            }
+
             AuditService::log(
                 action: 'payroll.location.deactivated',
                 modelType: AttendanceLocation::class,
                 modelId: $locked->id,
                 oldValues: ['status' => $oldStatus],
-                newValues: ['status' => AttendanceLocationStatus::INACTIVE->value],
-                notes: "Penonaktifan lokasi absensi {$locked->code}",
+                newValues: $newValues,
+                notes: $notes,
                 userId: $actor->id,
                 organizationId: $orgId
             );

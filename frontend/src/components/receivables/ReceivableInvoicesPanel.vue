@@ -15,6 +15,7 @@ import AppCard from '@/components/ui/AppCard.vue';
 import AppDrawer from '@/components/ui/AppDrawer.vue';
 import AppField from '@/components/ui/AppField.vue';
 import AppModal from '@/components/ui/AppModal.vue';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import DataTable, { type TableColumn } from '@/components/ui/DataTable.vue';
 import StatusPill from '@/components/ui/StatusPill.vue';
 import { useMoney } from '@/composables/useMoney';
@@ -35,6 +36,7 @@ import { useNotificationStore } from '@/stores/notificationStore';
 import type { CounterpartyRecord } from '@/types/accounting';
 import type { BillingTypeRecord, ReceivableRecord, ReceivableWaiverRecord } from '@/types/receivables';
 import { formatDateId } from '@/utils/date';
+import { resolveInvoiceStatusBadge } from '@/utils/invoiceStatus';
 
 const emit = defineEmits<{
   changed: [];
@@ -87,6 +89,91 @@ const waiverForm = reactive({
 const waiverSubmitting = ref(false);
 const waiverError = ref<string | null>(null);
 
+// Mandatory ConfirmDialog for destructive actions (cancel invoice & reject waiver, min 10 trimmed chars)
+type DestructiveDialogTarget =
+  | { kind: 'cancel-invoice'; invoice: ReceivableRecord }
+  | { kind: 'reject-waiver'; waiver: ReceivableWaiverRecord };
+
+const destructiveOpen = ref(false);
+const destructiveTarget = ref<DestructiveDialogTarget | null>(null);
+const destructiveReason = ref('');
+const destructiveError = ref<string | null>(null);
+const destructiveSubmitting = ref(false);
+
+const destructiveTrimmedLength = computed(() => destructiveReason.value.trim().length);
+const destructiveReasonValid = computed(() => destructiveTrimmedLength.value >= 10);
+
+const destructiveTitle = computed(() => {
+  if (!destructiveTarget.value) return 'Konfirmasi Tindakan';
+  return destructiveTarget.value.kind === 'cancel-invoice'
+    ? 'Konfirmasi Pembatalan Tagihan Piutang'
+    : 'Konfirmasi Penolakan Usulan Waiver';
+});
+
+const destructiveMessage = computed(() => {
+  const t = destructiveTarget.value;
+  if (!t) return '';
+  if (t.kind === 'cancel-invoice') {
+    const school = t.invoice.counterparty?.name ?? `Madrasah #${t.invoice.counterparty_id}`;
+    return `Anda akan membatalkan tagihan ${t.invoice.receivable_number} (${school}) senilai ${formatRupiah(t.invoice.original_amount)}. Tagihan yang dibatalkan tidak dapat diterbitkan atau dialokasikan kembali.`;
+  }
+  return `Anda akan menolak usulan pembebasan piutang ${t.waiver.waiver_number} sebesar ${formatRupiah(t.waiver.waiver_amount)}. Saldo piutang tagihan terkait tidak akan dikurangi dan keputusan ini dicatat dalam audit trail.`;
+});
+
+const destructiveConfirmLabel = computed(() =>
+  destructiveTarget.value?.kind === 'reject-waiver' ? 'Ya, Tolak Waiver' : 'Ya, Batalkan Tagihan'
+);
+
+function openDestructiveDialog(target: DestructiveDialogTarget) {
+  destructiveTarget.value = target;
+  destructiveReason.value = '';
+  destructiveError.value = null;
+  destructiveOpen.value = true;
+}
+
+function closeDestructiveDialog() {
+  destructiveOpen.value = false;
+  destructiveTarget.value = null;
+  destructiveReason.value = '';
+  destructiveError.value = null;
+}
+
+async function confirmDestructiveAction() {
+  if (!destructiveTarget.value || destructiveSubmitting.value) return;
+  const trimmed = destructiveReason.value.trim();
+  if (trimmed.length < 10) {
+    destructiveError.value = 'Alasan tindakan wajib diisi minimal 10 karakter (tidak termasuk spasi kosong).';
+    return;
+  }
+  destructiveError.value = null;
+  destructiveSubmitting.value = true;
+  const target = destructiveTarget.value;
+  try {
+    if (target.kind === 'cancel-invoice') {
+      const res = await transitionReceivable(target.invoice.id, 'cancel', { reason: trimmed });
+      notify.push(res.message, 'good');
+      closeDestructiveDialog();
+      await loadInvoices(page.value);
+      emit('changed');
+    } else {
+      const res = await approveOrRejectWaiver(target.waiver.id, 'reject', { rejection_reason: trimmed });
+      notify.push(res.message, 'good');
+      closeDestructiveDialog();
+      if (detailInvoice.value) {
+        await openInvoiceDetail(detailInvoice.value);
+      }
+      await loadInvoices(page.value);
+      emit('changed');
+    }
+  } catch (err) {
+    const msg = extractApiError(err).message;
+    destructiveError.value = msg;
+    notify.push(msg, 'bad');
+  } finally {
+    destructiveSubmitting.value = false;
+  }
+}
+
 const canCreate = computed(() => hasPermission('receivable.create'));
 const canApproveInvoice = computed(() =>
   hasAnyPermission(['journal.approve', 'journal.post', 'receivable.approve'])
@@ -115,21 +202,8 @@ function asInv(row: Record<string, unknown>): ReceivableRecord {
   return row as unknown as ReceivableRecord;
 }
 
-function statusTone(status: string): 'good' | 'warn' | 'bad' | 'info' | 'neutral' {
-  switch (status) {
-    case 'paid':
-    case 'issued':
-      return 'good';
-    case 'partially_paid':
-    case 'approved':
-      return 'info';
-    case 'pending_approval':
-      return 'warn';
-    case 'cancelled':
-      return 'bad';
-    default:
-      return 'neutral';
-  }
+function statusBadge(inv: ReceivableRecord) {
+  return resolveInvoiceStatusBadge(inv);
 }
 
 async function loadInvoices(targetPage = page.value) {
@@ -208,10 +282,13 @@ async function runInvoiceAction(
   inv: ReceivableRecord,
   action: 'submit' | 'approve' | 'issue' | 'cancel'
 ) {
+  if (action === 'cancel') {
+    openDestructiveDialog({ kind: 'cancel-invoice', invoice: inv });
+    return;
+  }
   busyId.value = inv.id;
   try {
-    const body = action === 'cancel' ? { reason: 'Dibatalkan melalui modul piutang' } : undefined;
-    const res = await transitionReceivable(inv.id, action, body);
+    const res = await transitionReceivable(inv.id, action);
     notify.push(res.message, 'good');
     await loadInvoices(page.value);
     emit('changed');
@@ -268,10 +345,12 @@ async function submitWaiverProposal() {
 }
 
 async function handleWaiverDecision(waiver: ReceivableWaiverRecord, decision: 'approve' | 'reject') {
+  if (decision === 'reject') {
+    openDestructiveDialog({ kind: 'reject-waiver', waiver });
+    return;
+  }
   try {
-    const body =
-      decision === 'reject' ? { rejection_reason: 'Tidak memenuhi syarat pembebasan' } : undefined;
-    const res = await approveOrRejectWaiver(waiver.id, decision, body);
+    const res = await approveOrRejectWaiver(waiver.id, decision);
     notify.push(res.message, 'good');
     if (detailInvoice.value) {
       await openInvoiceDetail(detailInvoice.value);
@@ -366,7 +445,7 @@ onMounted(() => {
 
         <template #cell-status="{ row }">
           <div class="space-y-1">
-            <StatusPill :tone="statusTone(asInv(row).status)">{{ asInv(row).status }}</StatusPill>
+            <StatusPill :tone="statusBadge(asInv(row)).tone">{{ statusBadge(asInv(row)).label }}</StatusPill>
             <p
               v-if="
                 asInv(row).status === 'pending_approval' &&
@@ -620,5 +699,43 @@ onMounted(() => {
         <AppButton variant="ghost" @click="close()">Tutup</AppButton>
       </template>
     </AppDrawer>
+
+    <ConfirmDialog
+      :open="destructiveOpen"
+      :title="destructiveTitle"
+      :message="destructiveMessage"
+      :confirm-label="destructiveConfirmLabel"
+      variant="danger"
+      :loading="destructiveSubmitting"
+      :confirm-disabled="!destructiveReasonValid"
+      @update:open="(v) => { if (!v) closeDestructiveDialog(); }"
+      @cancel="closeDestructiveDialog"
+      @confirm="confirmDestructiveAction"
+    >
+      <div class="mt-3 space-y-2">
+        <div
+          v-if="destructiveError"
+          role="alert"
+          class="rounded-xl bg-[var(--bad-soft)] p-2.5 text-xs text-[var(--bad)]"
+        >
+          {{ destructiveError }}
+        </div>
+        <AppField v-slot="{ id }" label="Alasan Tindakan (wajib minimal 10 karakter)" required>
+          <textarea
+            :id="id"
+            v-model="destructiveReason"
+            rows="3"
+            class="maarif-input"
+            placeholder="Jelaskan alasan pembatalan/penolakan secara jelas untuk jejak audit..."
+          />
+        </AppField>
+        <p class="text-[11px] text-[var(--muted)]">
+          Jumlah karakter terisi (setelah trim):
+          <span :class="destructiveReasonValid ? 'font-semibold text-[var(--good)]' : 'font-semibold text-[var(--warn)]'">
+            {{ destructiveTrimmedLength }}/10
+          </span>
+        </p>
+      </div>
+    </ConfirmDialog>
   </div>
 </template>

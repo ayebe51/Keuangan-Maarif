@@ -2,7 +2,7 @@
 import AppModal from '@/components/ui/AppModal.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     open: boolean;
     title: string;
@@ -11,12 +11,14 @@ withDefaults(
     cancelLabel?: string;
     variant?: 'primary' | 'danger' | 'gold';
     loading?: boolean;
+    confirmDisabled?: boolean;
   }>(),
   {
     confirmLabel: 'Konfirmasi',
     cancelLabel: 'Batal',
     variant: 'primary',
     loading: false,
+    confirmDisabled: false,
   }
 );
 
@@ -25,6 +27,11 @@ const emit = defineEmits<{
   confirm: [];
   cancel: [];
 }>();
+
+function handleConfirmClick() {
+  if (props.confirmDisabled || props.loading) return;
+  emit('confirm');
+}
 </script>
 
 <template>
@@ -42,6 +49,7 @@ const emit = defineEmits<{
         type="button"
         variant="secondary"
         autofocus
+        :disabled="loading"
         @click="
           close('cancel');
           emit('cancel');
@@ -53,7 +61,8 @@ const emit = defineEmits<{
         type="button"
         :variant="variant"
         :loading="loading"
-        @click="emit('confirm')"
+        :disabled="confirmDisabled"
+        @click="handleConfirmClick"
       >
         {{ confirmLabel }}
       </AppButton>

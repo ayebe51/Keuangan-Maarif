@@ -112,7 +112,7 @@ export const NAV_ITEMS: NavItem[] = [
   {
     id: 'reports',
     label: 'Laporan Keuangan',
-    subtitle: '12 laporan resmi, drill-down 4 level & ekspor PDF/XLSX',
+    subtitle: '13 laporan resmi, drill-down 4 level & ekspor PDF/XLSX',
     group: 'Pelaporan',
     to: '/reports',
     icon: BarChart3,

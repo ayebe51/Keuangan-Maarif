@@ -35,6 +35,15 @@ const roleLabelsText = computed(() =>
   auth.roles.length > 0 ? auth.roles.map((r) => formatRoleLabel(r)).join(', ') : 'Pengguna'
 );
 
+const periodStatusMeta = computed<{ tone: 'good' | 'warn' | 'bad' | 'neutral'; label: string }>(() => {
+  const status = tenant.activePeriod?.status;
+  if (status === 'open') return { tone: 'good', label: 'OPEN' };
+  if (status === 'soft_close') return { tone: 'warn', label: 'SOFT CLOSE' };
+  if (status === 'closed') return { tone: 'bad', label: 'CLOSED' };
+  if (status === 'locked') return { tone: 'bad', label: 'LOCKED' };
+  return { tone: 'neutral', label: 'BELUM AKTIF' };
+});
+
 const passwordForm = reactive({
   current_password: '',
   password: '',
@@ -204,9 +213,9 @@ async function handleLogout() {
             {{ tenant.activePeriod?.name ?? 'Belum ada periode aktif terpilih' }}
           </small>
         </span>
-        <StatusPill :tone="tenant.activePeriod?.status === 'OPEN' ? 'good' : 'warn'">
+        <StatusPill :tone="periodStatusMeta.tone">
           <Calendar class="w-3.5 h-3.5" aria-hidden="true" />
-          {{ tenant.activePeriod?.status ?? 'OPEN' }}
+          {{ periodStatusMeta.label }}
         </StatusPill>
       </div>
 

@@ -16,6 +16,7 @@ import AppButton from '@/components/ui/AppButton.vue';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppField from '@/components/ui/AppField.vue';
 import AppModal from '@/components/ui/AppModal.vue';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import DataTable, { type TableColumn } from '@/components/ui/DataTable.vue';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import StatusPill from '@/components/ui/StatusPill.vue';
@@ -82,6 +83,55 @@ const previewResult = ref<AllocationCalculationPreview | null>(null);
 const previewLoading = ref(false);
 const accrueSubmitting = ref(false);
 const calcError = ref<string | null>(null);
+
+// Mandatory ConfirmDialog for rejecting allocation policy (min 10 trimmed chars)
+const rejectDialogOpen = ref(false);
+const rejectTarget = ref<AllocationPolicyRecord | null>(null);
+const rejectReason = ref('');
+const rejectError = ref<string | null>(null);
+const rejectSubmitting = ref(false);
+
+const rejectTrimmedLength = computed(() => rejectReason.value.trim().length);
+const rejectReasonValid = computed(() => rejectTrimmedLength.value >= 10);
+
+function openRejectPolicyDialog(row: AllocationPolicyRecord) {
+  rejectTarget.value = row;
+  rejectReason.value = '';
+  rejectError.value = null;
+  rejectDialogOpen.value = true;
+}
+
+function closeRejectPolicyDialog() {
+  rejectDialogOpen.value = false;
+  rejectTarget.value = null;
+  rejectReason.value = '';
+  rejectError.value = null;
+}
+
+async function confirmRejectPolicy() {
+  if (!rejectTarget.value || rejectSubmitting.value) return;
+  const trimmed = rejectReason.value.trim();
+  if (trimmed.length < 10) {
+    rejectError.value = 'Alasan penolakan kebijakan wajib diisi minimal 10 karakter (tidak termasuk spasi kosong).';
+    return;
+  }
+  rejectError.value = null;
+  rejectSubmitting.value = true;
+  const target = rejectTarget.value;
+  try {
+    const res = await transitionAllocationPolicy(target.id, 'reject', { reason: trimmed });
+    notify.push(res.message, 'good');
+    closeRejectPolicyDialog();
+    await loadAll();
+    emit('changed');
+  } catch (err) {
+    const msg = extractApiError(err).message;
+    rejectError.value = msg;
+    notify.push(msg, 'bad');
+  } finally {
+    rejectSubmitting.value = false;
+  }
+}
 
 const MODEL_OPTIONS: Array<{ value: AllocationModelCode; label: string; basis: string; rateMode: 'FIXED_PER_UNIT' | 'PERCENTAGE' }> = [
   { value: 'per_unit_tariff', label: 'Model A — Tarif Per Siswa / Unit', basis: 'UNIT_QUANTITY', rateMode: 'FIXED_PER_UNIT' },
@@ -298,10 +348,13 @@ async function submitNewPolicy() {
 }
 
 async function runPolicyAction(row: AllocationPolicyRecord, action: 'submit' | 'approve' | 'reject') {
+  if (action === 'reject') {
+    openRejectPolicyDialog(row);
+    return;
+  }
   busyId.value = row.id;
   try {
-    const body = action === 'reject' ? { reason: 'Perlu penyesuaian tarif atau penerima kebijakan alokasi.' } : undefined;
-    const res = await transitionAllocationPolicy(row.id, action, body);
+    const res = await transitionAllocationPolicy(row.id, action);
     notify.push(res.message, 'good');
     await loadAll();
     emit('changed');
@@ -783,5 +836,43 @@ onMounted(() => {
         </AppButton>
       </template>
     </AppModal>
+
+    <ConfirmDialog
+      :open="rejectDialogOpen"
+      title="Konfirmasi Penolakan Kebijakan Alokasi"
+      :message="rejectTarget ? `Anda akan menolak kebijakan alokasi ${rejectTarget.policy_code} (${rejectTarget.name}) untuk TP ${rejectTarget.academic_year}. Kebijakan akan dikembalikan dan tidak dapat dipakai untuk perhitungan hak alokasi.` : ''"
+      confirm-label="Ya, Tolak Kebijakan"
+      variant="danger"
+      :loading="rejectSubmitting"
+      :confirm-disabled="!rejectReasonValid"
+      @update:open="(v) => { if (!v) closeRejectPolicyDialog(); }"
+      @cancel="closeRejectPolicyDialog"
+      @confirm="confirmRejectPolicy"
+    >
+      <div class="mt-3 space-y-2">
+        <div
+          v-if="rejectError"
+          role="alert"
+          class="rounded-xl bg-[var(--bad-soft)] p-2.5 text-xs text-[var(--bad)]"
+        >
+          {{ rejectError }}
+        </div>
+        <AppField v-slot="{ id }" label="Alasan Penolakan (wajib minimal 10 karakter)" required>
+          <textarea
+            :id="id"
+            v-model="rejectReason"
+            rows="3"
+            class="maarif-input"
+            placeholder="Jelaskan alasan penolakan tarif atau penerima kebijakan alokasi..."
+          />
+        </AppField>
+        <p class="text-[11px] text-[var(--muted)]">
+          Jumlah karakter terisi (setelah trim):
+          <span :class="rejectReasonValid ? 'font-semibold text-[var(--good)]' : 'font-semibold text-[var(--warn)]'">
+            {{ rejectTrimmedLength }}/10
+          </span>
+        </p>
+      </div>
+    </ConfirmDialog>
   </div>
 </template>

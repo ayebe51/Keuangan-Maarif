@@ -150,7 +150,25 @@ class PayrollDeviceAndLocationController extends Controller
         try {
             $tenantId = (int) TenantContext::getTenantId();
             $location = AttendanceLocation::withoutGlobalScopes()->where('organization_id', $tenantId)->findOrFail($locationId);
-            $deactivated = $this->locationService->deactivate($location, $request->user());
+        } catch (Throwable $e) {
+            return $this->renderPayrollException($e);
+        }
+
+        $validated = $request->validate([
+            'reason' => [
+                'required',
+                'string',
+                'max:255',
+                function (string $attribute, mixed $value, \Closure $fail): void {
+                    if (mb_strlen(trim((string) $value)) < 10) {
+                        $fail('Alasan penonaktifan lokasi absensi wajib minimal 10 karakter.');
+                    }
+                },
+            ],
+        ]);
+
+        try {
+            $deactivated = $this->locationService->deactivate($location, $request->user(), trim((string) $validated['reason']));
 
             return response()->json(['message' => 'Lokasi absensi dinonaktifkan.', 'data' => $deactivated]);
         } catch (Throwable $e) {

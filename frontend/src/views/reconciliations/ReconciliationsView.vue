@@ -19,6 +19,7 @@ import AppCard from '@/components/ui/AppCard.vue';
 import AppField from '@/components/ui/AppField.vue';
 import AppModal from '@/components/ui/AppModal.vue';
 import AnimatedMoney from '@/components/ui/AnimatedMoney.vue';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import DataTable, { type TableColumn } from '@/components/ui/DataTable.vue';
 import StatusPill from '@/components/ui/StatusPill.vue';
 import { useMoney } from '@/composables/useMoney';
@@ -101,6 +102,120 @@ const exceptionForm = reactive({
 const canExecute = computed(() => hasPermission('reconciliation.execute'));
 const canApprove = computed(() => hasPermission('reconciliation.approve_exception'));
 
+// Mandatory ConfirmDialog for destructive reconciliation actions (reopen, reject, cancel, rejectException, unmatch — min 10 trimmed chars)
+type ReconDestructiveTarget =
+  | { kind: 'session'; action: 'reject' | 'reopen' | 'cancel'; session: ReconciliationRecord }
+  | { kind: 'reject-exception'; sessionId: number; item: ReconciliationItemRecord }
+  | { kind: 'unmatch-item'; sessionId: number; item: ReconciliationItemRecord };
+
+const destructiveOpen = ref(false);
+const destructiveTarget = ref<ReconDestructiveTarget | null>(null);
+const destructiveReason = ref('');
+const destructiveError = ref<string | null>(null);
+const destructiveSubmitting = ref(false);
+
+const destructiveTrimmedLength = computed(() => destructiveReason.value.trim().length);
+const destructiveReasonValid = computed(() => destructiveTrimmedLength.value >= 10);
+
+const destructiveTitle = computed(() => {
+  const t = destructiveTarget.value;
+  if (!t) return 'Konfirmasi Tindakan Rekonsiliasi';
+  if (t.kind === 'reject-exception') return 'Konfirmasi Penolakan Exception Rekonsiliasi';
+  if (t.kind === 'unmatch-item') return 'Konfirmasi Pelepasan Pasangan (Unmatch)';
+  switch (t.action) {
+    case 'reopen':
+      return 'Konfirmasi Buka Kembali (Reopen) Sesi Rekonsiliasi';
+    case 'reject':
+      return 'Konfirmasi Penolakan Sesi Rekonsiliasi';
+    default:
+      return 'Konfirmasi Pembatalan Sesi Rekonsiliasi';
+  }
+});
+
+const destructiveMessage = computed(() => {
+  const t = destructiveTarget.value;
+  if (!t) return '';
+  if (t.kind === 'reject-exception') {
+    return `Anda akan menolak exception ${t.item.item_type} (#${t.item.id}) senilai ${formatRupiah(t.item.statement_amount ?? t.item.amount)}. Item ini tidak akan diposting sebagai jurnal penyesuaian.`;
+  }
+  if (t.kind === 'unmatch-item') {
+    return `Anda akan melepas pasangan (unmatch) item rekonsiliasi ${t.item.item_type} (#${t.item.id}). Mutasi bank dan baris jurnal terkait akan kembali berstatus belum cocok (unmatched).`;
+  }
+  const bankLabel = t.session.bank_account?.account_name ?? `Sesi #${t.session.id}`;
+  if (t.action === 'reopen') {
+    return `Anda akan membuka kembali sesi rekonsiliasi #${t.session.id} (${bankLabel}) yang sudah final (completed). Status mutasi bank akan diturunkan agar dapat direvisi kembali.`;
+  }
+  if (t.action === 'reject') {
+    return `Anda akan menolak pengajuan finalisasi sesi rekonsiliasi #${t.session.id} (${bankLabel}) dan mengembalikannya untuk revisi.`;
+  }
+  return `Anda akan membatalkan sesi rekonsiliasi #${t.session.id} (${bankLabel}) dan melepas seluruh kunci mutasi bank yang terkait dengan sesi ini.`;
+});
+
+const destructiveConfirmLabel = computed(() => {
+  const t = destructiveTarget.value;
+  if (!t) return 'Konfirmasi';
+  if (t.kind === 'reject-exception') return 'Ya, Tolak Exception';
+  if (t.kind === 'unmatch-item') return 'Ya, Lepas Pasangan';
+  if (t.action === 'reopen') return 'Ya, Reopen Sesi';
+  if (t.action === 'reject') return 'Ya, Tolak Sesi';
+  return 'Ya, Batalkan Sesi';
+});
+
+function openDestructiveDialog(target: ReconDestructiveTarget) {
+  destructiveTarget.value = target;
+  destructiveReason.value = '';
+  destructiveError.value = null;
+  destructiveOpen.value = true;
+}
+
+function closeDestructiveDialog() {
+  destructiveOpen.value = false;
+  destructiveTarget.value = null;
+  destructiveReason.value = '';
+  destructiveError.value = null;
+}
+
+async function confirmDestructiveAction() {
+  if (!destructiveTarget.value || destructiveSubmitting.value) return;
+  const trimmed = destructiveReason.value.trim();
+  if (trimmed.length < 10) {
+    destructiveError.value = 'Alasan tindakan wajib diisi minimal 10 karakter (tidak termasuk spasi kosong).';
+    return;
+  }
+  destructiveError.value = null;
+  destructiveSubmitting.value = true;
+  busy.value = true;
+  const t = destructiveTarget.value;
+  try {
+    if (t.kind === 'reject-exception') {
+      const res = await transitionReconciliationException(t.sessionId, t.item.id, 'rejectException', {
+        reason: trimmed,
+      });
+      notify.push(res.message, 'good');
+      closeDestructiveDialog();
+      await openSession(t.sessionId);
+    } else if (t.kind === 'unmatch-item') {
+      const res = await unmatchReconciliationItem(t.sessionId, t.item.id, trimmed);
+      notify.push(res.message, 'good');
+      closeDestructiveDialog();
+      await openSession(t.sessionId);
+    } else {
+      const res = await transitionReconciliationSession(t.session.id, t.action, { reason: trimmed });
+      notify.push(res.message, 'good');
+      closeDestructiveDialog();
+      await loadSessions();
+      await openSession(t.session.id);
+    }
+  } catch (err) {
+    const msg = extractApiError(err).message;
+    destructiveError.value = msg;
+    notify.push(msg, 'bad');
+  } finally {
+    destructiveSubmitting.value = false;
+    busy.value = false;
+  }
+}
+
 const sessionColumns: TableColumn[] = [
   { key: 'reconciliation_date', label: 'Tanggal & Periode' },
   { key: 'bank_account', label: 'Rekening Bank' },
@@ -146,7 +261,6 @@ function statusTone(status: string): 'good' | 'warn' | 'bad' | 'info' | 'neutral
       return 'good';
     case 'pending_approval':
     case 'in_progress':
-    case 'pending_exception':
       return 'warn';
     case 'rejected':
     case 'cancelled':
@@ -308,18 +422,13 @@ async function handleAggregateMatch() {
   }
 }
 
-async function handleUnmatch(item: ReconciliationItemRecord) {
+function handleUnmatch(item: ReconciliationItemRecord) {
   if (!activeSession.value) return;
-  busy.value = true;
-  try {
-    const res = await unmatchReconciliationItem(activeSession.value.id, item.id);
-    notify.push(res.message, 'good');
-    await openSession(activeSession.value.id);
-  } catch (err) {
-    notify.push(extractApiError(err).message, 'bad');
-  } finally {
-    busy.value = false;
-  }
+  openDestructiveDialog({
+    kind: 'unmatch-item',
+    sessionId: activeSession.value.id,
+    item,
+  });
 }
 
 async function submitException() {
@@ -353,10 +462,17 @@ async function handleExceptionAction(
   action: 'approveException' | 'rejectException' | 'postAdjustment'
 ) {
   if (!activeSession.value) return;
+  if (action === 'rejectException') {
+    openDestructiveDialog({
+      kind: 'reject-exception',
+      sessionId: activeSession.value.id,
+      item,
+    });
+    return;
+  }
   busy.value = true;
   try {
-    const body = action === 'rejectException' ? { reason: 'Exception tidak valid' } : undefined;
-    const res = await transitionReconciliationException(activeSession.value.id, item.id, action, body);
+    const res = await transitionReconciliationException(activeSession.value.id, item.id, action);
     notify.push(res.message, 'good');
     await openSession(activeSession.value.id);
   } catch (err) {
@@ -368,13 +484,17 @@ async function handleExceptionAction(
 
 async function handleSessionLifecycle(action: 'submit' | 'approve' | 'reject' | 'reopen' | 'cancel') {
   if (!activeSession.value) return;
+  if (action === 'reject' || action === 'reopen' || action === 'cancel') {
+    openDestructiveDialog({
+      kind: 'session',
+      action,
+      session: activeSession.value,
+    });
+    return;
+  }
   busy.value = true;
   try {
-    const body =
-      action === 'reject' || action === 'reopen' || action === 'cancel'
-        ? { reason: `Proses ${action} oleh reviewer rekonsiliasi` }
-        : undefined;
-    const res = await transitionReconciliationSession(activeSession.value.id, action, body);
+    const res = await transitionReconciliationSession(activeSession.value.id, action);
     notify.push(res.message, 'good');
     await loadSessions();
     await openSession(activeSession.value.id);
@@ -679,7 +799,7 @@ onMounted(() => {
           <template #cell-actions="{ row }">
             <div class="flex justify-end gap-1.5">
               <AppButton
-                v-if="canApprove && asItem(row).match_status === 'pending_exception'"
+                v-if="canApprove && asItem(row).match_status === 'pending_approval'"
                 variant="primary"
                 size="sm"
                 :disabled="!canApproveRecord('reconciliation.approve_exception', asItem(row).created_by).allowed"
@@ -689,7 +809,7 @@ onMounted(() => {
                 Setujui
               </AppButton>
               <AppButton
-                v-if="canApprove && asItem(row).match_status === 'pending_exception'"
+                v-if="canApprove && asItem(row).match_status === 'pending_approval'"
                 variant="danger"
                 size="sm"
                 @click="handleExceptionAction(asItem(row), 'rejectException')"
@@ -794,5 +914,43 @@ onMounted(() => {
         </AppButton>
       </template>
     </AppModal>
+
+    <ConfirmDialog
+      :open="destructiveOpen"
+      :title="destructiveTitle"
+      :message="destructiveMessage"
+      :confirm-label="destructiveConfirmLabel"
+      variant="danger"
+      :loading="destructiveSubmitting"
+      :confirm-disabled="!destructiveReasonValid"
+      @update:open="(v) => { if (!v) closeDestructiveDialog(); }"
+      @cancel="closeDestructiveDialog"
+      @confirm="confirmDestructiveAction"
+    >
+      <div class="mt-3 space-y-2">
+        <div
+          v-if="destructiveError"
+          role="alert"
+          class="rounded-xl bg-[var(--bad-soft)] p-2.5 text-xs text-[var(--bad)]"
+        >
+          {{ destructiveError }}
+        </div>
+        <AppField v-slot="{ id }" label="Alasan Audit (wajib minimal 10 karakter)" required>
+          <textarea
+            :id="id"
+            v-model="destructiveReason"
+            rows="3"
+            class="maarif-input"
+            placeholder="Jelaskan alasan audit untuk pembukaan kembali, penolakan, pembatalan, atau unmatch..."
+          />
+        </AppField>
+        <p class="text-[11px] text-[var(--muted)]">
+          Jumlah karakter terisi (setelah trim):
+          <span :class="destructiveReasonValid ? 'font-semibold text-[var(--good)]' : 'font-semibold text-[var(--warn)]'">
+            {{ destructiveTrimmedLength }}/10
+          </span>
+        </p>
+      </div>
+    </ConfirmDialog>
   </section>
 </template>

@@ -343,9 +343,13 @@ export async function approveAttendanceLocation(id: number): Promise<{ message: 
   return data;
 }
 
-export async function deactivateAttendanceLocation(id: number): Promise<{ message: string; data: AttendanceLocationRecord }> {
+export async function deactivateAttendanceLocation(
+  id: number,
+  reason: string
+): Promise<{ message: string; data: AttendanceLocationRecord }> {
   const { data } = await apiClient.post<{ message: string; data: AttendanceLocationRecord }>(
-    API_ENDPOINTS.payroll.locations.deactivate(id)
+    API_ENDPOINTS.payroll.locations.deactivate(id),
+    { reason }
   );
   return data;
 }

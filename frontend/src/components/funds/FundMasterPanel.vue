@@ -335,35 +335,6 @@ onMounted(() => {
 
     <AppCard>
       <h2 class="text-base font-semibold text-[var(--ink)] mb-3">Daftar Master Dana (Funds)</h2>
-      <div v-if="positionRows.length > 0" class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
-        <div
-          data-animate="tile"
-          class="rounded-xl border border-[var(--line)] bg-[var(--card-2)] p-3.5 transition-[transform,background-color] duration-200 ease-[var(--ease)] hover:-translate-y-0.5 hover:bg-[var(--well)]"
-        >
-          <p class="text-xs text-[var(--muted)]">Total Dana Dialokasikan</p>
-          <p class="font-mono-num text-base font-bold text-[var(--ink)] mt-1">
-            <AnimatedMoney :value="fundTotals.allocated" />
-          </p>
-        </div>
-        <div
-          data-animate="tile"
-          class="rounded-xl border border-[var(--line)] bg-[var(--card-2)] p-3.5 transition-[transform,background-color] duration-200 ease-[var(--ease)] hover:-translate-y-0.5 hover:bg-[var(--well)]"
-        >
-          <p class="text-xs text-[var(--muted)]">Total Dicairkan (Realisasi)</p>
-          <p class="font-mono-num text-base font-bold text-[var(--warn)] mt-1">
-            <AnimatedMoney :value="fundTotals.disbursed" />
-          </p>
-        </div>
-        <div
-          data-animate="tile"
-          class="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)] p-3.5 transition-[transform] duration-200 ease-[var(--ease)] hover:-translate-y-0.5"
-        >
-          <p class="text-xs text-[var(--accent-text)] font-semibold">Saldo Tersedia (Zero Deficit)</p>
-          <p class="font-mono-num text-base font-bold text-[var(--ink)] mt-1">
-            <AnimatedMoney :value="fundTotals.available" />
-          </p>
-        </div>
-      </div>
 
       <DataTable
         :columns="masterColumns"

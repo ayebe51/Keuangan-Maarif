@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue';
-import { CheckCircle2, Plus, RefreshCw, RotateCcw, Send, ShieldAlert, Sparkles } from 'lucide-vue-next';
+import { CheckCircle2, Plus, RefreshCw, RotateCcw, Send, ShieldAlert, Sparkles, XCircle } from 'lucide-vue-next';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppField from '@/components/ui/AppField.vue';
 import AppModal from '@/components/ui/AppModal.vue';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import DataTable, { type TableColumn } from '@/components/ui/DataTable.vue';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import StatusPill from '@/components/ui/StatusPill.vue';
@@ -96,11 +97,116 @@ const canReturn = computed(() => hasPermission('fund.return'));
 const canApprove = computed(() => hasPermission('fund.approve'));
 const canReverse = computed(() => hasPermission('fund.reverse'));
 
+// Mandatory ConfirmDialog for destructive operations (commitment release/cancel, realization reject/reverse, return reject/reverse — min 10 trimmed chars)
+type FundOpsDestructiveTarget =
+  | { kind: 'commitment'; action: 'release' | 'cancel'; row: FundCommitmentRecord }
+  | { kind: 'realization'; action: 'reject' | 'reverse'; row: FundRealizationRecord }
+  | { kind: 'return'; action: 'reject' | 'reverse'; row: FundReturnRecord };
+
+const destructiveOpen = ref(false);
+const destructiveTarget = ref<FundOpsDestructiveTarget | null>(null);
+const destructiveReason = ref('');
+const destructiveError = ref<string | null>(null);
+const destructiveSubmitting = ref(false);
+
+const destructiveTrimmedLength = computed(() => destructiveReason.value.trim().length);
+const destructiveReasonValid = computed(() => destructiveTrimmedLength.value >= 10);
+
+const destructiveTitle = computed(() => {
+  const t = destructiveTarget.value;
+  if (!t) return 'Konfirmasi Tindakan Operasional Dana';
+  if (t.kind === 'commitment') {
+    return t.action === 'release'
+      ? 'Konfirmasi Pelepasan Komitmen Dana'
+      : 'Konfirmasi Pembatalan Komitmen Dana';
+  }
+  if (t.kind === 'realization') {
+    return t.action === 'reject'
+      ? 'Konfirmasi Penolakan Realisasi Pencairan'
+      : 'Konfirmasi Reversal Realisasi Pencairan (GL 21xx)';
+  }
+  return t.action === 'reject'
+    ? 'Konfirmasi Penolakan Pengembalian Sisa Dana'
+    : 'Konfirmasi Reversal Pengembalian Sisa Dana (GL 21xx)';
+});
+
+const destructiveMessage = computed(() => {
+  const t = destructiveTarget.value;
+  if (!t) return '';
+  if (t.kind === 'commitment') {
+    return t.action === 'release'
+      ? `Anda akan melepaskan komitmen ${t.row.commitment_number} sebesar ${formatRupiah(t.row.committed_amount)}. Saldo dana yang sebelumnya dikunci akan dikembalikan ke saldo tersedia.`
+      : `Anda akan membatalkan draf komitmen ${t.row.commitment_number} sebesar ${formatRupiah(t.row.committed_amount)}.`;
+  }
+  if (t.kind === 'realization') {
+    return t.action === 'reject'
+      ? `Anda akan menolak pengajuan realisasi pencairan ${t.row.realization_number} sebesar ${formatRupiah(t.row.amount)}. Tidak ada jurnal GL yang diposting.`
+      : `Anda akan melakukan reversal atas realisasi pencairan ${t.row.realization_number} sebesar ${formatRupiah(t.row.amount)}. Jurnal pembalik akan diposting ke GL 21xx dan hak alokasi (entitlement) terkait akan dipulihkan.`;
+  }
+  return t.action === 'reject'
+    ? `Anda akan menolak pengajuan pengembalian sisa dana ${t.row.return_number} sebesar ${formatRupiah(t.row.amount)}.`
+    : `Anda akan melakukan reversal atas pengembalian sisa dana ${t.row.return_number} sebesar ${formatRupiah(t.row.amount)}. Jurnal pembalik akan diposting ke GL 21xx.`;
+});
+
+const destructiveConfirmLabel = computed(() => {
+  const t = destructiveTarget.value;
+  if (!t) return 'Konfirmasi';
+  if (t.kind === 'commitment') return t.action === 'release' ? 'Ya, Lepaskan Komitmen' : 'Ya, Batalkan Komitmen';
+  if (t.action === 'reject') return 'Ya, Tolak Pengajuan';
+  return 'Ya, Konfirmasi Reversal';
+});
+
+function openDestructiveDialog(target: FundOpsDestructiveTarget) {
+  destructiveTarget.value = target;
+  destructiveReason.value = '';
+  destructiveError.value = null;
+  destructiveOpen.value = true;
+}
+
+function closeDestructiveDialog() {
+  destructiveOpen.value = false;
+  destructiveTarget.value = null;
+  destructiveReason.value = '';
+  destructiveError.value = null;
+}
+
+async function confirmDestructiveAction() {
+  if (!destructiveTarget.value || destructiveSubmitting.value) return;
+  const trimmed = destructiveReason.value.trim();
+  if (trimmed.length < 10) {
+    destructiveError.value = 'Alasan tindakan wajib diisi minimal 10 karakter (tidak termasuk spasi kosong).';
+    return;
+  }
+  destructiveError.value = null;
+  destructiveSubmitting.value = true;
+  const t = destructiveTarget.value;
+  try {
+    let res: { message: string };
+    if (t.kind === 'commitment') {
+      res = await transitionFundCommitment(t.row.id, t.action, { reason: trimmed });
+    } else if (t.kind === 'realization') {
+      res = await transitionFundRealization(t.row.id, t.action, { reason: trimmed });
+    } else {
+      res = await transitionFundReturn(t.row.id, t.action, { reason: trimmed });
+    }
+    notify.push(res.message, 'good');
+    closeDestructiveDialog();
+    await loadAll();
+    emit('changed');
+  } catch (err) {
+    const msg = extractApiError(err).message;
+    destructiveError.value = msg;
+    notify.push(msg, 'bad');
+  } finally {
+    destructiveSubmitting.value = false;
+  }
+}
+
 const approvedAllocations = computed(() =>
-  allocations.value.filter((a) => a.status === 'approved' || a.status === 'active')
+  allocations.value.filter((a) => a.status === 'active')
 );
 const approvedRealizations = computed(() =>
-  realizations.value.filter((r) => r.status === 'approved')
+  realizations.value.filter((r) => r.status === 'posted')
 );
 
 const columns: TableColumn[] = [
@@ -129,10 +235,12 @@ function asRet(row: Record<string, unknown>): FundReturnRecord {
 
 function statusTone(status: string): 'good' | 'warn' | 'bad' | 'neutral' {
   switch (status) {
-    case 'approved':
+    case 'posted':
     case 'active':
+    case 'partially_realized':
+    case 'realized':
       return 'good';
-    case 'submitted':
+    case 'pending_approval':
     case 'draft':
       return 'warn';
     case 'rejected':
@@ -284,6 +392,10 @@ async function submitCreate() {
 }
 
 async function runCommitmentAction(row: FundCommitmentRecord, action: 'approve' | 'release' | 'cancel') {
+  if (action === 'release' || action === 'cancel') {
+    openDestructiveDialog({ kind: 'commitment', action, row });
+    return;
+  }
   busyId.value = row.id;
   try {
     const res = await transitionFundCommitment(row.id, action);
@@ -298,10 +410,13 @@ async function runCommitmentAction(row: FundCommitmentRecord, action: 'approve' 
 }
 
 async function runRealizationAction(row: FundRealizationRecord, action: 'submit' | 'approve' | 'reject' | 'reverse') {
+  if (action === 'reject' || action === 'reverse') {
+    openDestructiveDialog({ kind: 'realization', action, row });
+    return;
+  }
   busyId.value = row.id;
   try {
-    const body = action === 'reject' || action === 'reverse' ? { reason: 'Penyesuaian pencairan dana' } : undefined;
-    const res = await transitionFundRealization(row.id, action, body);
+    const res = await transitionFundRealization(row.id, action);
     notify.push(res.message, 'good');
     await loadAll();
     emit('changed');
@@ -313,10 +428,13 @@ async function runRealizationAction(row: FundRealizationRecord, action: 'submit'
 }
 
 async function runReturnAction(row: FundReturnRecord, action: 'submit' | 'approve' | 'reject' | 'reverse') {
+  if (action === 'reject' || action === 'reverse') {
+    openDestructiveDialog({ kind: 'return', action, row });
+    return;
+  }
   busyId.value = row.id;
   try {
-    const body = action === 'reject' || action === 'reverse' ? { reason: 'Penyesuaian pengembalian dana' } : undefined;
-    const res = await transitionFundReturn(row.id, action, body);
+    const res = await transitionFundReturn(row.id, action);
     notify.push(res.message, 'good');
     await loadAll();
     emit('changed');
@@ -392,7 +510,7 @@ onMounted(() => {
           <div class="space-y-1">
             <StatusPill :tone="statusTone(asReal(row).status)">{{ asReal(row).status }}</StatusPill>
             <p
-              v-if="asReal(row).status === 'submitted' && canApprove && !canApproveRecord('fund.approve', asReal(row).created_by).allowed"
+              v-if="asReal(row).status === 'pending_approval' && canApprove && !canApproveRecord('fund.approve', asReal(row).created_by).allowed"
               class="text-xs text-[var(--warn)] flex items-center gap-1"
             >
               <ShieldAlert :size="13" />
@@ -412,7 +530,7 @@ onMounted(() => {
               Ajukan
             </AppButton>
             <AppButton
-              v-if="canApprove && asReal(row).status === 'submitted'"
+              v-if="canApprove && asReal(row).status === 'pending_approval'"
               variant="primary"
               size="sm"
               :disabled="!canApproveRecord('fund.approve', asReal(row).created_by).allowed"
@@ -422,7 +540,17 @@ onMounted(() => {
               Setujui
             </AppButton>
             <AppButton
-              v-if="canReverse && asReal(row).status === 'approved'"
+              v-if="canApprove && asReal(row).status === 'pending_approval'"
+              variant="danger"
+              size="sm"
+              :disabled="!canApproveRecord('fund.approve', asReal(row).created_by).allowed"
+              @click="runRealizationAction(asReal(row), 'reject')"
+            >
+              <XCircle :size="14" />
+              Tolak
+            </AppButton>
+            <AppButton
+              v-if="canReverse && asReal(row).status === 'posted'"
               variant="ghost"
               size="sm"
               @click="runRealizationAction(asReal(row), 'reverse')"
@@ -506,7 +634,7 @@ onMounted(() => {
               Ajukan
             </AppButton>
             <AppButton
-              v-if="canApprove && asRet(row).status === 'submitted'"
+              v-if="canApprove && asRet(row).status === 'pending_approval'"
               variant="primary"
               size="sm"
               :disabled="!canApproveRecord('fund.approve', asRet(row).created_by).allowed"
@@ -514,6 +642,25 @@ onMounted(() => {
             >
               <CheckCircle2 :size="14" />
               Setujui
+            </AppButton>
+            <AppButton
+              v-if="canApprove && asRet(row).status === 'pending_approval'"
+              variant="danger"
+              size="sm"
+              :disabled="!canApproveRecord('fund.approve', asRet(row).created_by).allowed"
+              @click="runReturnAction(asRet(row), 'reject')"
+            >
+              <XCircle :size="14" />
+              Tolak
+            </AppButton>
+            <AppButton
+              v-if="canReverse && asRet(row).status === 'posted'"
+              variant="ghost"
+              size="sm"
+              @click="runReturnAction(asRet(row), 'reverse')"
+            >
+              <RotateCcw :size="14" />
+              Reverse
             </AppButton>
           </div>
         </template>
@@ -621,5 +768,43 @@ onMounted(() => {
         </AppButton>
       </template>
     </AppModal>
+
+    <ConfirmDialog
+      :open="destructiveOpen"
+      :title="destructiveTitle"
+      :message="destructiveMessage"
+      :confirm-label="destructiveConfirmLabel"
+      variant="danger"
+      :loading="destructiveSubmitting"
+      :confirm-disabled="!destructiveReasonValid"
+      @update:open="(v) => { if (!v) closeDestructiveDialog(); }"
+      @cancel="closeDestructiveDialog"
+      @confirm="confirmDestructiveAction"
+    >
+      <div class="mt-3 space-y-2">
+        <div
+          v-if="destructiveError"
+          role="alert"
+          class="rounded-xl bg-[var(--bad-soft)] p-2.5 text-xs text-[var(--bad)]"
+        >
+          {{ destructiveError }}
+        </div>
+        <AppField v-slot="{ id }" label="Alasan Audit (wajib minimal 10 karakter)" required>
+          <textarea
+            :id="id"
+            v-model="destructiveReason"
+            rows="3"
+            class="maarif-input"
+            placeholder="Jelaskan alasan operasional atau audit untuk tindakan ini..."
+          />
+        </AppField>
+        <p class="text-[11px] text-[var(--muted)]">
+          Jumlah karakter terisi (setelah trim):
+          <span :class="destructiveReasonValid ? 'font-semibold text-[var(--good)]' : 'font-semibold text-[var(--warn)]'">
+            {{ destructiveTrimmedLength }}/10
+          </span>
+        </p>
+      </div>
+    </ConfirmDialog>
   </div>
 </template>
