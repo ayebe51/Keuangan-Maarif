@@ -278,3 +278,283 @@ class PaymentAllocationEngineTest extends TestCase
             'unallocated_amount' => '1000000.00',
             'status' => PaymentReceiptStatus::IDENTIFIED,
             'created_by' => $this->maker->id,
+        ]);
+
+        $allocDto = new AllocatePaymentDTO(
+            paymentReceiptId: $receipt->id,
+            invoiceId: $invoice->id,
+            allocationDate: '2026-03-10',
+            notes: 'Resolusi unapplied cash titipan kas'
+        );
+
+        $allocation = $this->allocationEngine->allocate($allocDto, $this->checker);
+
+        $journal = $allocation->journalEntry;
+        $this->assertNotNull($journal);
+        $this->assertEquals(JournalEntry::STATUS_POSTED, $journal->status);
+
+        $debitLine = $journal->lines->first(fn ($l) => bccomp((string) $l->debit, '0.00', 2) > 0);
+        $creditLine = $journal->lines->first(fn ($l) => bccomp((string) $l->credit, '0.00', 2) > 0);
+
+        // Must debit 2200 Unapplied Cash and credit 1210 Receivable
+        $this->assertEquals('2200', $debitLine->account->code);
+        $this->assertEquals('1000000.00', (string) $debitLine->debit);
+
+        $this->assertEquals('1210', $creditLine->account->code);
+        $this->assertEquals('1000000.00', (string) $creditLine->credit);
+
+        // STRICT INVARIANT: ZERO DEBIT TO BANK!
+        $bankDebit = $journal->lines->first(fn ($l) => (int) $l->account_id === (int) $this->bankAccount->account_id && bccomp((string) $l->debit, '0.00', 2) > 0);
+        $this->assertNull($bankDebit, 'TIDAK BOLEH ADA DEBIT KEDUA KE AKUN BANK UNTUK UNAPPLIED CASH!');
+    }
+
+    public function test_cannot_allocate_to_unissued_invoice(): void
+    {
+        $dto = new CreateInvoiceDTO(
+            organizationId: $this->orgA->id,
+            counterpartyId: $this->school->id,
+            receivableType: 'school_fee',
+            issueDate: '2026-03-05',
+            dueDate: '2026-03-25',
+            billingPeriod: '2026-03',
+            items: [
+                new InvoiceItemDTO(
+                    billingTypeId: $this->billingType->id,
+                    tariffVersionId: null,
+                    itemName: 'Iuran Rutin',
+                    quantity: 1,
+                    unitPrice: '500000.00'
+                ),
+            ],
+            bankAccountId: $this->bankAccount->id
+        );
+
+        // Draft invoice
+        $draftInvoice = $this->invoiceService->createDraft($dto, $this->maker);
+
+        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
+            'organization_id' => $this->orgA->id,
+            'bank_account_id' => $this->bankAccount->id,
+            'receipt_date' => '2026-03-10',
+            'amount' => '500000.00',
+            'counterparty_id' => $this->school->id,
+        ]);
+        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+
+        $allocDto = new AllocatePaymentDTO(
+            paymentReceiptId: $receipt->id,
+            invoiceId: $draftInvoice->id,
+            allocationDate: '2026-03-10'
+        );
+
+        $this->expectException(InvoiceNotEligibleForPaymentException::class);
+        $this->allocationEngine->allocate($allocDto, $this->checker);
+    }
+
+    public function test_cannot_allocate_with_amount_mismatch_boundary_p84(): void
+    {
+        $invoice = $this->createIssuedInvoice('850000.00');
+
+        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
+            'organization_id' => $this->orgA->id,
+            'bank_account_id' => $this->bankAccount->id,
+            'receipt_date' => '2026-03-10',
+            'amount' => '500000.00', // Mismatch!
+            'counterparty_id' => $this->school->id,
+        ]);
+        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+
+        $allocDto = new AllocatePaymentDTO(
+            paymentReceiptId: $receipt->id,
+            invoiceId: $invoice->id,
+            allocationDate: '2026-03-10'
+        );
+
+        try {
+            $this->allocationEngine->allocate($allocDto, $this->checker);
+            $this->fail('Harus gagal karena nominal pembayaran tidak pas 100% pada P8.4');
+        } catch (PaymentAmountMismatchException $e) {
+            $receipt->refresh();
+            $this->assertEquals(PaymentReceiptStatus::REQUIRES_REVIEW, $receipt->status);
+            $this->assertStringContainsString('AMOUNT_MISMATCH', $receipt->review_reason);
+        }
+    }
+
+    public function test_cannot_allocate_already_allocated_payment(): void
+    {
+        $invoice = $this->createIssuedInvoice('850000.00');
+
+        $receipt = PaymentReceipt::create([
+            'organization_id' => $this->orgA->id,
+            'receipt_number' => 'REC/LPM/1/2026/03/0010',
+            'bank_account_id' => $this->bankAccount->id,
+            'counterparty_id' => $this->school->id,
+            'receipt_date' => '2026-03-10',
+            'amount' => '850000.00',
+            'unallocated_amount' => '0.00', // Already 0
+            'status' => PaymentReceiptStatus::ALLOCATED,
+            'created_by' => $this->maker->id,
+        ]);
+
+        $allocDto = new AllocatePaymentDTO(
+            paymentReceiptId: $receipt->id,
+            invoiceId: $invoice->id,
+            allocationDate: '2026-03-10'
+        );
+
+        $this->expectException(PaymentAlreadyAllocatedException::class);
+        $this->allocationEngine->allocate($allocDto, $this->checker);
+    }
+
+    public function test_maker_checker_enforcement_creator_cannot_self_allocate(): void
+    {
+        $invoice = $this->createIssuedInvoice('850000.00');
+
+        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
+            'organization_id' => $this->orgA->id,
+            'bank_account_id' => $this->bankAccount->id,
+            'receipt_date' => '2026-03-10',
+            'amount' => '850000.00',
+            'counterparty_id' => $this->school->id,
+        ]);
+        // Maker creates receipt
+        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+
+        $allocDto = new AllocatePaymentDTO(
+            paymentReceiptId: $receipt->id,
+            invoiceId: $invoice->id,
+            allocationDate: '2026-03-10'
+        );
+
+        // Maker attempts self-allocation!
+        $this->expectException(PaymentReceiptSelfApprovalException::class);
+        $this->allocationEngine->allocate($allocDto, $this->maker);
+    }
+
+    public function test_cross_tenant_allocation_rejected(): void
+    {
+        TenantContext::setTenantId($this->orgB->id);
+        $invoiceB = Receivable::create([
+            'organization_id' => $this->orgB->id,
+            'fiscal_period_id' => $this->fiscalPeriod->id,
+            'counterparty_id' => $this->school->id,
+            'receivable_number' => 'INV/ORG-B/2026/03/001',
+            'receivable_type' => 'school_fee',
+            'issue_date' => '2026-03-05',
+            'due_date' => '2026-03-25',
+            'original_amount' => '850000.00',
+            'outstanding_amount' => '850000.00',
+            'status' => InvoiceStatus::ISSUED,
+        ]);
+
+        TenantContext::setTenantId($this->orgA->id);
+        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
+            'organization_id' => $this->orgA->id,
+            'bank_account_id' => $this->bankAccount->id,
+            'receipt_date' => '2026-03-10',
+            'amount' => '850000.00',
+            'counterparty_id' => $this->school->id,
+        ]);
+        $receiptA = $this->receiptService->registerManual($receiptDto, $this->maker);
+
+        $allocDto = new AllocatePaymentDTO(
+            paymentReceiptId: $receiptA->id,
+            invoiceId: $invoiceB->id,
+            allocationDate: '2026-03-10'
+        );
+
+        $this->expectException(CrossTenantPaymentAllocationException::class);
+        $this->allocationEngine->allocate($allocDto, $this->checker);
+    }
+
+    public function test_can_reverse_payment_allocation(): void
+    {
+        $invoice = $this->createIssuedInvoice('850000.00');
+
+        $receiptDto = RegisterPaymentReceiptDTO::fromArray([
+            'organization_id' => $this->orgA->id,
+            'bank_account_id' => $this->bankAccount->id,
+            'receipt_date' => '2026-03-10',
+            'amount' => '850000.00',
+            'counterparty_id' => $this->school->id,
+        ]);
+        $receipt = $this->receiptService->registerManual($receiptDto, $this->maker);
+
+        $allocDto = new AllocatePaymentDTO(
+            paymentReceiptId: $receipt->id,
+            invoiceId: $invoice->id,
+            allocationDate: '2026-03-10'
+        );
+        $allocation = $this->allocationEngine->allocate($allocDto, $this->checker);
+
+        // Reverse allocation
+        $reversed = $this->allocationEngine->reverse($allocation->id, 'Koreksi salah alokasi', $this->checker);
+
+        $this->assertEquals(AllocationStatus::REVERSED, $reversed->status);
+        $this->assertNotNull($reversed->reversal_journal_entry_id);
+
+        // Invoice balance restored
+        $invoice->refresh();
+        $this->assertEquals(InvoiceStatus::ISSUED, $invoice->status);
+        $this->assertEquals('850000.00', (string) $invoice->outstanding_amount);
+        $this->assertEquals('0.00', (string) $invoice->paid_amount);
+
+        // Receipt balance restored
+        $receipt->refresh();
+        $this->assertEquals(PaymentReceiptStatus::IDENTIFIED, $receipt->status);
+        $this->assertEquals('850000.00', (string) $receipt->unallocated_amount);
+
+        // Subledger reversal entry recorded
+        $reversalLedger = $invoice->ledgerEntries()->orderByDesc('id')->first();
+        $this->assertEquals(ReceivableLedgerEntryType::REVERSAL, $reversalLedger->entry_type);
+        $this->assertEquals('850000.00', (string) $reversalLedger->debit_amount);
+        $this->assertEquals('850000.00', (string) $reversalLedger->running_balance);
+    }
+
+    public function test_resolve_candidates_identifies_exact_match(): void
+    {
+        $invoice = $this->createIssuedInvoice('850000.00');
+
+        $receipt = PaymentReceipt::create([
+            'organization_id' => $this->orgA->id,
+            'receipt_number' => 'REC/LPM/1/2026/03/0011',
+            'bank_account_id' => $this->bankAccount->id,
+            'counterparty_id' => $this->school->id,
+            'receipt_date' => '2026-03-10',
+            'amount' => '850000.00',
+            'unallocated_amount' => '850000.00',
+            'status' => PaymentReceiptStatus::IDENTIFIED,
+            'created_by' => $this->maker->id,
+        ]);
+
+        $result = $this->allocationEngine->resolveCandidates($receipt);
+
+        $this->assertEquals('exact_match', $result['status']);
+        $this->assertEquals(1, $result['candidate_count']);
+        $this->assertEquals($invoice->id, $result['candidate']->id);
+    }
+
+    public function test_resolve_candidates_identifies_ambiguous_matches(): void
+    {
+        // Create 2 invoices with the same amount for the same school
+        $inv1 = $this->createIssuedInvoice('850000.00');
+        $inv2 = $this->createIssuedInvoice('850000.00');
+
+        $receipt = PaymentReceipt::create([
+            'organization_id' => $this->orgA->id,
+            'receipt_number' => 'REC/LPM/1/2026/03/0012',
+            'bank_account_id' => $this->bankAccount->id,
+            'counterparty_id' => $this->school->id,
+            'receipt_date' => '2026-03-10',
+            'amount' => '850000.00',
+            'unallocated_amount' => '850000.00',
+            'status' => PaymentReceiptStatus::IDENTIFIED,
+            'created_by' => $this->maker->id,
+        ]);
+
+        $result = $this->allocationEngine->resolveCandidates($receipt);
+
+        $this->assertEquals('ambiguous', $result['status']);
+        $this->assertEquals(2, $result['candidate_count']);
+    }
+}
