@@ -167,4 +167,236 @@ class CreditBalanceController extends Controller
             return response()->json(['message' => $e->getMessage()], 422);
         }
     }
+
+    /**
+     * Applies an authorized credit balance to an eligible invoice (Dr 2200 / Cr 1210, ZERO Bank debit).
+     */
+    public function apply(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (! $this->canApplyCredit($user)) {
+            return response()->json(['message' => 'Akses ditolak: Penggunaan saldo kredit memerlukan otorisasi resmi (journal.approve / approver).'], 403);
+        }
+
+        $validated = $request->validate([
+            'credit_balance_id' => 'required|integer',
+            'invoice_id' => 'required|integer',
+            'amount' => 'required|numeric|min:0.01',
+            'application_date' => 'nullable|date',
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        $validated['idempotency_key'] = $request->header('Idempotency-Key') ?? $request->input('idempotency_key');
+
+        try {
+            $dto = ApplyCreditBalanceDTO::fromArray($validated);
+            $allocation = $this->creditBalanceService->applyToInvoice($dto, $user);
+
+            return response()->json([
+                'message' => 'Saldo kredit berhasil diaplikasikan ke tagihan dan jurnal reklasifikasi (Dr 2200 / Cr 1210) telah diposting.',
+                'data' => $allocation,
+            ], 201);
+        } catch (CreditBalanceNotFoundException $e) {
+            return response()->json(['message' => $e->getMessage()], 404);
+        } catch (CreditBalanceSelfApplicationException|CrossTenantPaymentAllocationException|CrossTenantViolationException|InactiveActorException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        } catch (ClosedFiscalPeriodException $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        } catch (
+            InsufficientCreditBalanceException|
+            InsufficientOutstandingAmountException|
+            InvalidCreditBalanceUsageException|
+            InvoiceNotEligibleForPaymentException|
+            InvalidArgumentException $e
+        ) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+    }
+
+    /**
+     * Canonical PHASE_8_API_DESIGN endpoint: POST /api/v1/unapplied-cash/allocate-to-receivable
+     * Supports allocating either an existing CounterpartyCreditBalance or an unapplied PaymentReceipt to an invoice.
+     */
+    public function allocateUnappliedToReceivable(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (! $this->canApplyCredit($user)) {
+            return response()->json(['message' => 'Akses ditolak: Alokasi titipan kas ke piutang memerlukan otorisasi resmi.'], 403);
+        }
+
+        // Branch 1: Credit Balance application
+        if ($request->filled('credit_balance_id')) {
+            $validated = $request->validate([
+                'credit_balance_id' => 'required|integer',
+                'receivable_id' => 'required|integer',
+                'allocation_amount' => 'required|numeric|min:0.01',
+                'allocation_date' => 'nullable|date',
+                'notes' => 'nullable|string|max:500',
+            ]);
+
+            $dto = ApplyCreditBalanceDTO::fromArray([
+                'credit_balance_id' => $validated['credit_balance_id'],
+                'invoice_id' => $validated['receivable_id'],
+                'amount' => $validated['allocation_amount'],
+                'application_date' => $validated['allocation_date'] ?? null,
+                'notes' => $validated['notes'] ?? null,
+                'idempotency_key' => $request->header('Idempotency-Key') ?? $request->input('idempotency_key'),
+            ]);
+
+            try {
+                $allocation = $this->creditBalanceService->applyToInvoice($dto, $user);
+
+                return response()->json([
+                    'message' => 'Titipan kas / saldo kredit berhasil dialokasikan ke tagihan.',
+                    'data' => $allocation,
+                ], 200);
+            } catch (CreditBalanceNotFoundException $e) {
+                return response()->json(['message' => $e->getMessage()], 404);
+            } catch (CreditBalanceSelfApplicationException|CrossTenantPaymentAllocationException|CrossTenantViolationException|InactiveActorException $e) {
+                return response()->json(['message' => $e->getMessage()], 403);
+            } catch (ClosedFiscalPeriodException $e) {
+                return response()->json(['message' => $e->getMessage()], 409);
+            } catch (
+                InsufficientCreditBalanceException|
+                InsufficientOutstandingAmountException|
+                InvalidCreditBalanceUsageException|
+                InvoiceNotEligibleForPaymentException|
+                InvalidArgumentException $e
+            ) {
+                return response()->json(['message' => $e->getMessage()], 422);
+            }
+        }
+
+        // Branch 2: Unapplied PaymentReceipt resolution to invoice
+        $validated = $request->validate([
+            'payment_receipt_id' => 'required|integer',
+            'counterparty_id' => 'required|integer',
+            'receivable_id' => 'required|integer',
+            'allocation_amount' => 'nullable|numeric|min:0.01',
+            'allocation_date' => 'nullable|date',
+            'allow_partial' => 'nullable|boolean',
+            'allow_overpayment' => 'nullable|boolean',
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        return $this->executeUnappliedResolution([
+            'payment_receipt_id' => $validated['payment_receipt_id'],
+            'counterparty_id' => $validated['counterparty_id'],
+            'invoice_id' => $validated['receivable_id'],
+            'allocation_amount' => $validated['allocation_amount'] ?? null,
+            'resolution_date' => $validated['allocation_date'] ?? null,
+            'allow_partial' => $validated['allow_partial'] ?? true,
+            'allow_overpayment' => $validated['allow_overpayment'] ?? false,
+            'notes' => $validated['notes'] ?? null,
+            'idempotency_key' => $request->header('Idempotency-Key') ?? $request->input('idempotency_key'),
+        ], $user);
+    }
+
+    /**
+     * Resolves an unapplied / review-queued payment receipt explicitly after human review.
+     */
+    public function resolveUnappliedReceipt(Request $request, int $id): JsonResponse
+    {
+        $user = $request->user();
+        if (! $this->canApplyCredit($user)) {
+            return response()->json(['message' => 'Akses ditolak: Resolusi pembayaran belum teralokasi memerlukan otorisasi resmi.'], 403);
+        }
+
+        $validated = $request->validate([
+            'counterparty_id' => 'required|integer',
+            'invoice_id' => 'nullable|integer',
+            'allocation_amount' => 'nullable|numeric|min:0.01',
+            'resolution_date' => 'nullable|date',
+            'allow_partial' => 'nullable|boolean',
+            'allow_overpayment' => 'nullable|boolean',
+            'park_as_credit' => 'nullable|boolean',
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        $validated['payment_receipt_id'] = $id;
+        $validated['idempotency_key'] = $request->header('Idempotency-Key') ?? $request->input('idempotency_key');
+
+        return $this->executeUnappliedResolution($validated, $user);
+    }
+
+    /**
+     * Lists unapplied payment receipts with GL 2200 provenance breakdown.
+     */
+    public function unappliedSummary(Request $request): JsonResponse
+    {
+        if (! $this->canView($request->user())) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melihat daftar pembayaran belum teralokasi.'], 403);
+        }
+
+        $tenantId = TenantContext::getTenantId();
+        $summary = $this->unappliedResolutionService->getUnappliedSummary($tenantId);
+
+        return response()->json(['data' => $summary]);
+    }
+
+    private function executeUnappliedResolution(array $data, User $user): JsonResponse
+    {
+        try {
+            $dto = ResolveUnappliedPaymentDTO::fromArray($data);
+            $result = $this->unappliedResolutionService->resolve($dto, $user);
+
+            return response()->json([
+                'message' => 'Pembayaran belum teralokasi berhasil diselesaikan.',
+                'data' => $result,
+            ], 200);
+        } catch (PaymentReceiptNotFoundException $e) {
+            return response()->json(['message' => $e->getMessage()], 404);
+        } catch (PaymentReceiptSelfApprovalException|CrossTenantPaymentAllocationException|CrossTenantViolationException|InactiveActorException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        } catch (ClosedFiscalPeriodException $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        } catch (
+            InsufficientReceiptBalanceException|
+            InsufficientOutstandingAmountException|
+            InvoiceNotEligibleForPaymentException|
+            InvalidReceivableSubjectException|
+            InvalidCreditBalanceUsageException|
+            PaymentAmountMismatchException|
+            InvalidArgumentException $e
+        ) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+    }
+
+    private function canView(User $user): bool
+    {
+        return $this->hasAnyPermission($user, ['receivable.view', 'report.view', 'audit.view', 'journal.view']);
+    }
+
+    private function canApplyCredit(User $user): bool
+    {
+        return $this->hasAnyPermission($user, ['journal.approve', 'journal.post']);
+    }
+
+    private function canReverseCredit(User $user): bool
+    {
+        return $this->hasAnyPermission($user, ['journal.reverse', 'journal.approve']);
+    }
+
+    /**
+     * @param  list<string>  $permissions
+     */
+    private function hasAnyPermission(User $user, array $permissions): bool
+    {
+        if ($user->isSuperAdmin()) {
+            return true;
+        }
+
+        foreach ($permissions as $permission) {
+            try {
+                if ($user->hasPermissionTo($permission) || $user->can($permission)) {
+                    return true;
+                }
+            } catch (\Throwable) {
+                // Continue
+            }
+        }
+
+        return false;
+    }
 }

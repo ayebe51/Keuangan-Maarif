@@ -10,6 +10,7 @@ use App\Http\Controllers\Api\BusinessTransactionController;
 use App\Http\Controllers\Api\BusinessTransactionPostingController;
 use App\Http\Controllers\Api\ClassificationRuleController;
 use App\Http\Controllers\Api\CounterpartyController;
+use App\Http\Controllers\Api\CreditBalanceController;
 use App\Http\Controllers\Api\FiscalPeriodController;
 use App\Http\Controllers\Api\FundController;
 use App\Http\Controllers\Api\JournalEntryController;
@@ -119,12 +120,28 @@ Route::prefix('v1')->group(function () {
 
             // Phase 8: Payment Receipt & Allocation Engine (P8.4)
             Route::get('/payment-receipts/review-queue', [PaymentReceiptController::class, 'reviewQueue'])->name('payment-receipts.review-queue');
+            Route::get('/payment-receipts/unapplied-summary', [CreditBalanceController::class, 'unappliedSummary'])->name('payment-receipts.unapplied-summary');
             Route::post('/payment-receipts/{id}/mark-review', [PaymentReceiptController::class, 'markReview'])->name('payment-receipts.mark-review');
             Route::get('/payment-receipts/{id}/resolve-candidates', [PaymentReceiptController::class, 'resolveCandidates'])->name('payment-receipts.resolve-candidates');
+            Route::get('/payment-receipts/{id}/allocations', [PaymentAllocationController::class, 'receiptHistory'])->name('payment-receipts.allocations');
+            Route::post('/payment-receipts/{id}/resolve-unapplied', [CreditBalanceController::class, 'resolveUnappliedReceipt'])->name('payment-receipts.resolve-unapplied');
             Route::apiResource('payment-receipts', PaymentReceiptController::class)->only(['index', 'store', 'show']);
 
+            Route::post('/receivable-allocations/partial', [PaymentAllocationController::class, 'storePartial'])->name('receivable-allocations.partial');
+            Route::post('/receivable-allocations/overpayment', [PaymentAllocationController::class, 'storeOverpayment'])->name('receivable-allocations.overpayment');
             Route::post('/receivable-allocations/{id}/reverse', [PaymentAllocationController::class, 'reverse'])->name('receivable-allocations.reverse');
             Route::apiResource('receivable-allocations', PaymentAllocationController::class)->only(['index', 'store', 'show']);
+
+            Route::get('/receivables/{id}/allocations', [PaymentAllocationController::class, 'invoiceHistory'])->name('receivables.allocations');
+
+            // Phase 8: Credit Balances & Unapplied Cash Allocation (P8.5 — CR-P8-001; AR Aging & GL Reconciliation deferred to P8.7)
+            Route::post('/credit-balances/apply', [CreditBalanceController::class, 'apply'])->name('credit-balances.apply');
+            Route::post('/credit-balances/{id}/approve', [CreditBalanceController::class, 'approve'])->name('credit-balances.approve');
+            Route::post('/credit-balances/{id}/reverse', [CreditBalanceController::class, 'reverse'])->name('credit-balances.reverse');
+            Route::get('/credit-balances', [CreditBalanceController::class, 'index'])->name('credit-balances.index');
+            Route::get('/credit-balances/{id}', [CreditBalanceController::class, 'show'])->name('credit-balances.show');
+            Route::post('/unapplied-cash/allocate-to-receivable', [CreditBalanceController::class, 'allocateUnappliedToReceivable'])->name('unapplied-cash.allocate-to-receivable');
+            Route::get('/counterparties/{counterpartyId}/credit-balances', [CreditBalanceController::class, 'counterpartySummary'])->name('counterparties.credit-balances');
 
             // Phase 5: Bank Ingestion & Statement Import Engine
             Route::post('/bank-imports', [BankImportController::class, 'store'])->name('bank-imports.store');
