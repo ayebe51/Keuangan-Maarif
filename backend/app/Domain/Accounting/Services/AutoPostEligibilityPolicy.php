@@ -3,6 +3,7 @@
 namespace App\Domain\Accounting\Services;
 
 use App\Domain\Accounting\DTOs\AutoPostEvaluationResult;
+use App\Domain\Accounting\Models\Account;
 use App\Domain\Accounting\Models\FiscalPeriod;
 use App\Domain\Accounting\Models\JournalEntry;
 use App\Domain\Accounting\Models\JournalEntrySource;
@@ -10,6 +11,11 @@ use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Classification\Enums\ClassificationStatus;
 use App\Domain\Classification\Models\BusinessTransaction;
 use App\Domain\Classification\Models\ClassificationRule;
+use App\Domain\Counterparty\Models\Counterparty;
+use App\Domain\Receivable\Enums\InvoiceStatus;
+use App\Domain\Receivable\Enums\ReceivableMatchStatus;
+use App\Domain\Receivable\Models\PaymentReceipt;
+use App\Domain\Receivable\Models\Receivable;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
@@ -63,11 +69,10 @@ class AutoPostEligibilityPolicy
 
         // 3. Domain Boundary Guards
         if ($transaction->transaction_type === 'RECEIVABLE_PAYMENT') {
-            return AutoPostEvaluationResult::blocked(
-                $transaction->id,
-                'RECEIVABLE_PAYMENT_BLOCKED',
-                'Automated posting for RECEIVABLE_PAYMENT is strictly blocked pending Phase 8 subledger.'
-            );
+            $receivableFailure = $this->evaluateReceivablePaymentGate($transaction, $orgId);
+            if ($receivableFailure !== null) {
+                return $receivableFailure;
+            }
         }
 
         if ($transaction->transaction_type === 'UNAPPLIED_CASH') {
@@ -366,7 +371,15 @@ class AutoPostEligibilityPolicy
             ->whereIn('status', ['draft', 'approved'])
             ->where('auto_post_eligible', true)
             ->where('classification_status', 'classified')
-            ->whereNotIn('transaction_type', ['RECEIVABLE_PAYMENT', 'UNAPPLIED_CASH'])
+            ->where('transaction_type', '!=', 'UNAPPLIED_CASH')
+            ->where(function (Builder $query) {
+                // RECEIVABLE_PAYMENT is only a candidate after deterministic EXACT_MATCH verification (P8.6)
+                $query->where('transaction_type', '!=', 'RECEIVABLE_PAYMENT')
+                    ->orWhere(function (Builder $recQuery) {
+                        $recQuery->where('receivable_match_status', ReceivableMatchStatus::EXACT_MATCH->value)
+                            ->whereNotNull('matched_receivable_id');
+                    });
+            })
             ->where(function (Builder $query) {
                 // If bank transfer, only allow already paired ones
                 $query->where('transaction_type', '!=', 'BANK_TRANSFER')
@@ -402,5 +415,184 @@ class AutoPostEligibilityPolicy
             ->where('business_transaction_id', $transaction->id)
             ->where('status', JournalEntry::STATUS_DRAFT)
             ->first();
+    }
+
+    /**
+     * Evaluates deterministic P8.6 receivable subledger eligibility for RECEIVABLE_PAYMENT.
+     * Returns null when all receivable invariants pass, or a blocking/review AutoPostEvaluationResult.
+     */
+    private function evaluateReceivablePaymentGate(BusinessTransaction $transaction, int $orgId): ?AutoPostEvaluationResult
+    {
+        $matchStatus = $transaction->receivable_match_status;
+
+        if ($transaction->matched_receivable_id === null) {
+            return match ($matchStatus) {
+                ReceivableMatchStatus::AMBIGUOUS->value => AutoPostEvaluationResult::requiresHumanReview(
+                    $transaction->id,
+                    'RECEIVABLE_MATCH_AMBIGUOUS',
+                    'Receivable payment match is ambiguous and requires human review.'
+                ),
+                ReceivableMatchStatus::PARTIAL_REQUIRES_REVIEW->value => AutoPostEvaluationResult::requiresHumanReview(
+                    $transaction->id,
+                    'RECEIVABLE_PARTIAL_REQUIRES_REVIEW',
+                    'Partial receivable payment requires human review before allocation.'
+                ),
+                ReceivableMatchStatus::OVERPAYMENT_REQUIRES_REVIEW->value => AutoPostEvaluationResult::requiresHumanReview(
+                    $transaction->id,
+                    'RECEIVABLE_OVERPAYMENT_REQUIRES_REVIEW',
+                    'Overpayment exceeds invoice outstanding balance and requires human review.'
+                ),
+                ReceivableMatchStatus::UNMATCHED->value => AutoPostEvaluationResult::requiresHumanReview(
+                    $transaction->id,
+                    'RECEIVABLE_UNMATCHED',
+                    'Receivable payment has no matched invoice and requires human review.'
+                ),
+                default => AutoPostEvaluationResult::blocked(
+                    $transaction->id,
+                    'RECEIVABLE_PAYMENT_BLOCKED',
+                    'Automated posting for RECEIVABLE_PAYMENT is strictly blocked without verified deterministic receivable match.'
+                ),
+            };
+        }
+
+        if ($matchStatus !== ReceivableMatchStatus::EXACT_MATCH->value) {
+            return AutoPostEvaluationResult::requiresHumanReview(
+                $transaction->id,
+                'RECEIVABLE_MATCH_NOT_EXACT',
+                "Receivable payment match status is '{$matchStatus}' (must be EXACT_MATCH for automated posting)."
+            );
+        }
+
+        $receivable = Receivable::withoutGlobalScopes()
+            ->with(['counterparty'])
+            ->find($transaction->matched_receivable_id);
+
+        if (! $receivable) {
+            return AutoPostEvaluationResult::permanentFailure(
+                $transaction->id,
+                'RECEIVABLE_NOT_FOUND',
+                "Matched Receivable #{$transaction->matched_receivable_id} does not exist."
+            );
+        }
+
+        if ((int) $receivable->organization_id !== $orgId) {
+            return AutoPostEvaluationResult::permanentFailure(
+                $transaction->id,
+                'TENANT_MISMATCH',
+                "Matched Receivable #{$receivable->id} belongs to organization {$receivable->organization_id}, expected {$orgId}."
+            );
+        }
+
+        $eligibleStatuses = [
+            InvoiceStatus::ISSUED,
+            InvoiceStatus::PARTIALLY_PAID,
+            InvoiceStatus::OVERDUE,
+            InvoiceStatus::OUTSTANDING,
+        ];
+        if (! in_array($receivable->status, $eligibleStatuses, true)) {
+            return AutoPostEvaluationResult::blocked(
+                $transaction->id,
+                'RECEIVABLE_NOT_ELIGIBLE',
+                "Matched Receivable {$receivable->receivable_number} has status '{$receivable->status->value}' and is not eligible for payment."
+            );
+        }
+
+        if (! $receivable->counterparty || ! $receivable->counterparty->is_active || $receivable->counterparty->role !== Counterparty::ROLE_SCHOOL) {
+            return AutoPostEvaluationResult::blocked(
+                $transaction->id,
+                'RECEIVABLE_COUNTERPARTY_INVALID',
+                "Matched Receivable {$receivable->receivable_number} does not belong to an active school counterparty."
+            );
+        }
+
+        if ($transaction->counterparty_id !== null && (int) $transaction->counterparty_id !== (int) $receivable->counterparty_id) {
+            return AutoPostEvaluationResult::requiresHumanReview(
+                $transaction->id,
+                'RECEIVABLE_COUNTERPARTY_MISMATCH',
+                "Transaction counterparty #{$transaction->counterparty_id} does not match invoice counterparty #{$receivable->counterparty_id}."
+            );
+        }
+
+        $txAmount = Money::of($transaction->amount);
+        $outstanding = Money::of($receivable->outstanding_amount);
+
+        if (! $outstanding->isPositive()) {
+            return AutoPostEvaluationResult::blocked(
+                $transaction->id,
+                'RECEIVABLE_ALREADY_SETTLED',
+                "Matched Receivable {$receivable->receivable_number} already has zero outstanding balance."
+            );
+        }
+
+        if ($txAmount->isGreaterThan($outstanding)) {
+            return AutoPostEvaluationResult::requiresHumanReview(
+                $transaction->id,
+                'RECEIVABLE_OVERPAYMENT_REQUIRES_REVIEW',
+                "Transaction amount ({$txAmount->getAmount()}) exceeds invoice outstanding ({$outstanding->getAmount()})."
+            );
+        }
+
+        if ($txAmount->isLessThan($outstanding)) {
+            return AutoPostEvaluationResult::requiresHumanReview(
+                $transaction->id,
+                'RECEIVABLE_PARTIAL_REQUIRES_REVIEW',
+                "Transaction amount ({$txAmount->getAmount()}) is less than invoice outstanding ({$outstanding->getAmount()})."
+            );
+        }
+
+        // Guard against already-allocated PaymentReceipt
+        $linkedReceipt = PaymentReceipt::withoutGlobalScopes()
+            ->where('organization_id', $orgId)
+            ->where(function (Builder $q) use ($transaction) {
+                $q->where('business_transaction_id', $transaction->id);
+                if ($transaction->bank_transaction_id) {
+                    $q->orWhere('bank_transaction_id', $transaction->bank_transaction_id);
+                }
+            })
+            ->first();
+
+        if ($linkedReceipt && ($linkedReceipt->isFullyAllocated() || bccomp((string) $linkedReceipt->allocated_amount, '0.00', 2) > 0)) {
+            return AutoPostEvaluationResult::blocked(
+                $transaction->id,
+                'RECEIVABLE_RECEIPT_ALREADY_ALLOCATED',
+                "Linked PaymentReceipt {$linkedReceipt->receipt_number} already has allocations and cannot be auto-posted."
+            );
+        }
+
+        // If a draft journal already exists, verify Rule R06 (no revenue credit) and receivable_id linkage
+        $draft = $this->findLinkedDraft($transaction);
+        if ($draft && ! $draft->isPosted()) {
+            $lines = DB::table('journal_lines')
+                ->join('accounts', 'accounts.id', '=', 'journal_lines.account_id')
+                ->where('journal_lines.journal_entry_id', $draft->id)
+                ->select('journal_lines.credit', 'journal_lines.receivable_id', 'accounts.account_type')
+                ->get();
+
+            $hasRevenueCredit = $lines->contains(fn ($l) => $l->account_type === Account::TYPE_REVENUE && bccomp((string) $l->credit, '0.00', 2) > 0);
+            if ($hasRevenueCredit) {
+                return AutoPostEvaluationResult::blocked(
+                    $transaction->id,
+                    'RECEIVABLE_PAYMENT_REVENUE_VIOLATION',
+                    'Rule R06 violation: RECEIVABLE_PAYMENT draft journal must never credit a Revenue account.'
+                );
+            }
+
+            $matchedCreditSum = '0.00';
+            foreach ($lines as $l) {
+                if ($l->account_type === Account::TYPE_ASSET && (int) $l->receivable_id === (int) $receivable->id && bccomp((string) $l->credit, '0.00', 2) > 0) {
+                    $matchedCreditSum = bcadd($matchedCreditSum, (string) $l->credit, 2);
+                }
+            }
+
+            if (bccomp($matchedCreditSum, $txAmount->getAmount(), 2) !== 0) {
+                return AutoPostEvaluationResult::blocked(
+                    $transaction->id,
+                    'RECEIVABLE_DRAFT_LINE_MISMATCH',
+                    "Draft journal credit line for Receivable #{$receivable->id} ({$matchedCreditSum}) does not match transaction amount ({$txAmount->getAmount()})."
+                );
+            }
+        }
+
+        return null;
     }
 }
