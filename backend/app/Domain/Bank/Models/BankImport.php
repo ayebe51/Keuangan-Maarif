@@ -4,8 +4,8 @@ namespace App\Domain\Bank\Models;
 
 use App\Domain\Bank\Enums\BankImportStatus;
 use App\Domain\Organization\Models\Organization;
-use App\Domain\Organization\Models\User;
 use App\Domain\Organization\Traits\BelongsToTenant;
+use App\Models\User;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -33,6 +33,7 @@ class BankImport extends Model
         'status',
         'error_log',
         'has_discrepancies',
+        'allow_duplicate_override',
         'period_start',
         'period_end',
     ];
@@ -40,6 +41,7 @@ class BankImport extends Model
     protected $casts = [
         'status' => BankImportStatus::class,
         'has_discrepancies' => 'boolean',
+        'allow_duplicate_override' => 'boolean',
         'total_rows' => 'integer',
         'imported_rows' => 'integer',
         'skipped_rows' => 'integer',

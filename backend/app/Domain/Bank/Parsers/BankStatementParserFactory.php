@@ -14,10 +14,20 @@ class BankStatementParserFactory
     {
         $extension = strtolower(pathinfo($filePath, PATHINFO_EXTENSION));
 
-        return match ($extension) {
+        return self::createForExtension($extension);
+    }
+
+    /**
+     * Resolve appropriate parser directly from normalized extension.
+     */
+    public static function createForExtension(string $extension): BankStatementParserInterface
+    {
+        $normalized = strtolower(trim($extension));
+
+        return match ($normalized) {
             'csv', 'txt' => new CsvBankStatementParser,
             'xlsx' => new XlsxBankStatementParser,
-            default => throw new UnsupportedBankFormatException($extension),
+            default => throw new UnsupportedBankFormatException($normalized),
         };
     }
 }

@@ -50,7 +50,11 @@ class XlsxBankStatementParser implements BankStatementParserInterface
                 throw new InvalidBankStatementFormatException(basename($filePath), "Sheet XML '{$sheetFile}' not found in workbook.");
             }
 
+            $prevLibXml = libxml_use_internal_errors(true);
             $sheetXml = simplexml_load_string($sheetXmlContent);
+            libxml_clear_errors();
+            libxml_use_internal_errors($prevLibXml);
+
             if ($sheetXml === false || ! isset($sheetXml->sheetData)) {
                 throw new InvalidBankStatementFormatException(basename($filePath), 'Invalid worksheet XML structure.');
             }
@@ -206,11 +210,23 @@ class XlsxBankStatementParser implements BankStatementParserInterface
         return $strings;
     }
 
+    protected function isOutOfScopeSheet(string $sheetName): bool
+    {
+        return str_contains(strtolower(trim($sheetName)), 'rincian makmur');
+    }
+
     /**
      * Resolve target sheet filename in ZIP archive.
      */
     protected function resolveSheetFile(ZipArchive $zip, array $options): array
     {
+        if (! empty($options['sheet_name']) && $this->isOutOfScopeSheet((string) $options['sheet_name'])) {
+            throw new InvalidBankStatementFormatException(
+                'workbook.xlsx',
+                "Sheet 'RINCIAN MAKMUR' berstatus permanent out-of-scope (R14/L3) dan dilarang diimpor."
+            );
+        }
+
         $workbookXmlContent = $zip->getFromName('xl/workbook.xml');
         $relsXmlContent = $zip->getFromName('xl/_rels/workbook.xml.rels');
 
@@ -218,8 +234,15 @@ class XlsxBankStatementParser implements BankStatementParserInterface
             return ['file' => 'xl/worksheets/sheet1.xml', 'name' => 'Sheet1'];
         }
 
+        $prevLibXml = libxml_use_internal_errors(true);
         $workbookXml = simplexml_load_string($workbookXmlContent);
         $relsXml = $relsXmlContent !== false ? simplexml_load_string($relsXmlContent) : null;
+        libxml_clear_errors();
+        libxml_use_internal_errors($prevLibXml);
+
+        if ($workbookXml === false) {
+            throw new InvalidBankStatementFormatException('workbook.xlsx', 'Corrupt xl/workbook.xml OpenXML metadata.');
+        }
 
         $relMap = [];
         if ($relsXml && isset($relsXml->Relationship)) {
@@ -252,10 +275,23 @@ class XlsxBankStatementParser implements BankStatementParserInterface
             return ['file' => 'xl/worksheets/sheet1.xml', 'name' => 'Sheet1'];
         }
 
+        // Permanent out-of-scope exclusion (R14/L3): strip RINCIAN MAKMUR sheets unconditionally
+        $eligibleSheets = array_values(array_filter(
+            $sheets,
+            fn (array $s): bool => ! $this->isOutOfScopeSheet($s['name'])
+        ));
+
+        if (empty($eligibleSheets)) {
+            throw new InvalidBankStatementFormatException(
+                'workbook.xlsx',
+                "Workbook hanya berisi sheet out-of-scope 'RINCIAN MAKMUR' (R14/L3) dan ditolak mutlak."
+            );
+        }
+
         // 1. Check explicit sheet_name option
         if (! empty($options['sheet_name'])) {
             $targetName = strtolower(trim((string) $options['sheet_name']));
-            foreach ($sheets as $s) {
+            foreach ($eligibleSheets as $s) {
                 if (strtolower($s['name']) === $targetName || str_contains(strtolower($s['name']), $targetName)) {
                     return $s;
                 }
@@ -270,7 +306,7 @@ class XlsxBankStatementParser implements BankStatementParserInterface
             $keyDigits = $m[1] ?? '';
 
             if ($keyDigits !== '') {
-                foreach ($sheets as $s) {
+                foreach ($eligibleSheets as $s) {
                     if (str_contains($s['name'], $keyDigits)) {
                         return $s;
                     }
@@ -279,20 +315,20 @@ class XlsxBankStatementParser implements BankStatementParserInterface
         }
 
         if (! empty($options['account_type']) && strtolower((string) $options['account_type']) === 'cash') {
-            foreach ($sheets as $s) {
+            foreach ($eligibleSheets as $s) {
                 if (str_contains(strtolower($s['name']), 'jurnal umum')) {
                     return $s;
                 }
             }
-            foreach ($sheets as $s) {
+            foreach ($eligibleSheets as $s) {
                 if (str_contains(strtolower($s['name']), 'kas')) {
                     return $s;
                 }
             }
         }
 
-        // Fallback to first sheet
-        return $sheets[0];
+        // Fallback to first eligible sheet
+        return $eligibleSheets[0];
     }
 
     /**
