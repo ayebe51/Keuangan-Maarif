@@ -8,6 +8,7 @@ use App\Domain\Accounting\Services\JournalPostingService;
 use App\Domain\Fund\Exceptions\DirectFundControlAccountPostingException;
 use App\Domain\Fund\Models\Fund;
 use App\Domain\Organization\Services\TenantContext;
+use App\Domain\Payroll\Exceptions\InvalidPayrollWorkflowException;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -177,6 +178,12 @@ class JournalEntryController extends Controller
                 throw new DirectFundControlAccountPostingException(
                     accountId: (int) $account->id,
                     accountCode: (string) $account->code
+                );
+            }
+
+            if ((string) $account->code === '2300') {
+                throw new InvalidPayrollWorkflowException(
+                    "Akun kontrol '2300' (Utang Honor & Gaji Staff) terisolasi dan hanya boleh dimutasi melalui Modul Absensi & Honor Staff."
                 );
             }
         }

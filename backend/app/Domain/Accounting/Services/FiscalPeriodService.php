@@ -8,6 +8,8 @@ use App\Domain\Audit\Services\AuditService;
 use App\Domain\Classification\Models\BusinessTransaction;
 use App\Domain\Fund\Exceptions\FundGlDiscrepancyException;
 use App\Domain\Fund\Services\FundGlReconciliationService;
+use App\Domain\Payroll\Exceptions\PayrollGlDiscrepancyException;
+use App\Domain\Payroll\Services\PayrollGlReconciliationService;
 use App\Domain\Receivable\Exceptions\SubledgerGlDiscrepancyException;
 use App\Domain\Receivable\Services\SubledgerGlReconciliationService;
 use App\Domain\Reconciliation\Exceptions\BankReconciliationPeriodCloseException;
@@ -63,8 +65,9 @@ class FiscalPeriodService
         $discrepancyReport = null;
         $fundDiscrepancyReport = null;
         $bankReconBlockingReport = null;
+        $payrollDiscrepancyReport = null;
 
-        $closedPeriod = DB::transaction(function () use ($period, $user, &$discrepancyReport, &$fundDiscrepancyReport, &$bankReconBlockingReport) {
+        $closedPeriod = DB::transaction(function () use ($period, $user, &$discrepancyReport, &$fundDiscrepancyReport, &$bankReconBlockingReport, &$payrollDiscrepancyReport) {
             $lockedPeriod = FiscalPeriod::withoutGlobalScopes()
                 ->where('id', $period->id)
                 ->lockForUpdate()
@@ -124,6 +127,20 @@ class FiscalPeriodService
 
             if (! ($bankReconEval['is_ready'] ?? true)) {
                 $bankReconBlockingReport = $bankReconEval;
+
+                return null;
+            }
+
+            // P18.5 OD-P18-04 Gate: Block fiscal period close if Payroll Subledger vs GL 2300 has discrepancy
+            $payrollReconService = app(PayrollGlReconciliationService::class);
+            $payrollRecon = $payrollReconService->reconcile(
+                organizationId: (int) $lockedPeriod->organization_id,
+                asOfDate: $endDate,
+                actor: $user
+            );
+
+            if (! ($payrollRecon['is_balanced'] ?? true)) {
+                $payrollDiscrepancyReport = $payrollRecon;
 
                 return null;
             }
@@ -231,6 +248,30 @@ class FiscalPeriodService
             throw new BankReconciliationPeriodCloseException(
                 $bankReconBlockingReport['message'] ?? "Penutupan periode fiskal '{$period->code}' diblokir oleh rekonsiliasi bank.",
                 $bankReconBlockingReport
+            );
+        }
+
+        if ($payrollDiscrepancyReport !== null) {
+            AuditService::log(
+                action: 'PERIOD_CLOSE_BLOCKED_PAYROLL_DISCREPANCY',
+                modelType: FiscalPeriod::class,
+                modelId: $period->id,
+                newValues: [
+                    'period_code' => $period->code,
+                    'as_of_date' => $period->end_date->format('Y-m-d'),
+                    'discrepancy' => $payrollDiscrepancyReport['discrepancy'] ?? null,
+                    'exceptions' => $payrollDiscrepancyReport['exceptions'] ?? [],
+                ],
+                notes: "Penutupan periode fiskal {$period->code} diblokir karena terdapat selisih rekonsiliasi Subledger Utang Honor terhadap GL Akun 2300.",
+                userId: $user->id,
+                organizationId: $period->organization_id
+            );
+
+            $variance = $payrollDiscrepancyReport['discrepancy'] ?? '0.00';
+
+            throw new PayrollGlDiscrepancyException(
+                "Penutupan periode fiskal '{$period->code}' diblokir: ditemukan selisih rekonsiliasi GL Akun 2300 terhadap Subledger Honor sebesar Rp {$variance}.",
+                $payrollDiscrepancyReport
             );
         }
 

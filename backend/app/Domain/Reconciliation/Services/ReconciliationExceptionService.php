@@ -909,9 +909,9 @@ class ReconciliationExceptionService
             );
         }
 
-        // Strict Control Account Isolation (1210 AR, 21xx Fund Control, 2200 Unapplied Cash) — RSK-R11
+        // Strict Control Account Isolation (1210 AR, 21xx Fund Control, 2200 Unapplied Cash, 2300 Payroll Payable) — RSK-R11 / OD-P18-04
         $code = (string) $account->code;
-        if ($code === '1210' || str_starts_with($code, '21') || $code === '2200') {
+        if ($code === '1210' || str_starts_with($code, '21') || $code === '2200' || $code === '2300') {
             throw new InvalidReconciliationWorkflowException(
                 "Akun COA pengendali {$code} ({$account->name}) dilarang digunakan langsung pada jurnal penyesuaian rekonsiliasi bank (RSK-R11)."
             );
