@@ -4,6 +4,10 @@ import type {
   DrillDownResultPayload,
   DrillDownTargetType,
   OfficialReportType,
+  ReceivableAgingDetailData,
+  ReceivableAgingDetailEnvelope,
+  ReceivableAgingReportData,
+  ReceivableAgingReportEnvelope,
   ReportFilterParams,
 } from '@/types/reports';
 
@@ -23,13 +27,51 @@ const REPORT_ENDPOINT_MAP: Record<OfficialReportType, string> = {
   'real-cash-breakdown': API_ENDPOINTS.reports.realCashBreakdown,
 };
 
+/**
+ * Unwraps the Phase 8 `{ data: { ... } }` envelope returned by `ReceivableAgingController::summary`
+ * without altering the backend API contract.
+ */
+export function unwrapReceivableAgingEnvelope(
+  raw: ReceivableAgingReportEnvelope | ReceivableAgingReportData | Record<string, unknown>
+): ReceivableAgingReportData {
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    'data' in raw &&
+    raw.data &&
+    typeof raw.data === 'object' &&
+    !Array.isArray(raw.data)
+  ) {
+    return raw.data as ReceivableAgingReportData;
+  }
+  return raw as ReceivableAgingReportData;
+}
+
 export async function fetchOfficialReport(
   reportType: OfficialReportType,
   params?: ReportFilterParams
 ): Promise<Record<string, unknown>> {
   const url = REPORT_ENDPOINT_MAP[reportType];
   const { data } = await apiClient.get<Record<string, unknown>>(url, { params });
+  if (reportType === 'receivable-aging') {
+    return unwrapReceivableAgingEnvelope(data) as Record<string, unknown>;
+  }
   return data;
+}
+
+export async function fetchReceivableAgingDetail(params?: {
+  as_of_date?: string;
+  counterparty_id?: number;
+  aging_bucket?: string;
+}): Promise<ReceivableAgingDetailData> {
+  const { data } = await apiClient.get<ReceivableAgingDetailEnvelope | ReceivableAgingDetailData>(
+    `${API_ENDPOINTS.reports.receivableAging}/detail`,
+    { params }
+  );
+  if (data && typeof data === 'object' && 'data' in data && data.data && typeof data.data === 'object') {
+    return data.data as ReceivableAgingDetailData;
+  }
+  return data as ReceivableAgingDetailData;
 }
 
 export async function fetchForensicDrillDown(params: {

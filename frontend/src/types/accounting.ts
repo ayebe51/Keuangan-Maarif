@@ -56,6 +56,15 @@ export interface CounterpartyAliasRecord {
   source: 'manual' | 'system' | 'learned' | string;
 }
 
+export interface SchoolProfileSummary {
+  id: number;
+  school_level?: string | null;
+  district_name?: string | null;
+  briva_customer_id?: string | null;
+  briva_number?: string | null;
+  affiliation_status?: string | null;
+}
+
 export interface CounterpartyRecord {
   id: number;
   organization_id: number;
@@ -68,6 +77,7 @@ export interface CounterpartyRecord {
   address: string | null;
   is_active: boolean;
   aliases?: CounterpartyAliasRecord[];
+  school_profile?: SchoolProfileSummary | null;
 }
 
 export type TransactionDirection = 'IN' | 'OUT' | 'TRANSFER';

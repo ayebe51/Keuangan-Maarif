@@ -365,7 +365,7 @@ watch(
           lift
           :highlight-tone="cashBridge?.tone ?? 'warn'"
           footer-label="Buka Rincian Kas Riil"
-          footer-to="/reports"
+          footer-to="/reports?report=real-cash-breakdown"
         >
           <div class="flex items-center justify-between gap-2.5">
             <div class="flex items-center gap-2.5 min-w-0">

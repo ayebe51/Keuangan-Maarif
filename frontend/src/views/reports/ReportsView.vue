@@ -1,16 +1,34 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref, watch } from 'vue';
-import { Download, FileSpreadsheet, FileText, RefreshCw, Search } from 'lucide-vue-next';
+import { useRoute, useRouter } from 'vue-router';
+import { Download, FileSpreadsheet, RefreshCw, RotateCcw } from 'lucide-vue-next';
 import ForensicDrillDownDrawer from '@/components/reports/ForensicDrillDownDrawer.vue';
+import ActivityStatementReportView from '@/components/reports/renderers/ActivityStatementReportView.vue';
+import BalanceSheetReportView from '@/components/reports/renderers/BalanceSheetReportView.vue';
+import BankBookReportView from '@/components/reports/renderers/BankBookReportView.vue';
+import BankReconciliationReportView from '@/components/reports/renderers/BankReconciliationReportView.vue';
+import CashFlowReportView from '@/components/reports/renderers/CashFlowReportView.vue';
+import DashboardReportView from '@/components/reports/renderers/DashboardReportView.vue';
+import FundAllocationsReportView from '@/components/reports/renderers/FundAllocationsReportView.vue';
+import GeneralJournalReportView from '@/components/reports/renderers/GeneralJournalReportView.vue';
+import GeneralLedgerReportView from '@/components/reports/renderers/GeneralLedgerReportView.vue';
+import RealCashBreakdownReportView from '@/components/reports/renderers/RealCashBreakdownReportView.vue';
+import ReceivableAgingReportView from '@/components/reports/renderers/ReceivableAgingReportView.vue';
+import ReceivablesReportView from '@/components/reports/renderers/ReceivablesReportView.vue';
+import TrialBalanceReportView from '@/components/reports/renderers/TrialBalanceReportView.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppCard from '@/components/ui/AppCard.vue';
-import AnimatedMoney from '@/components/ui/AnimatedMoney.vue';
 import StatusPill from '@/components/ui/StatusPill.vue';
-import { useMoney } from '@/composables/useMoney';
 import { usePageMotion, useSplitHeading } from '@/composables/useMotionEffects';
 import { usePermission } from '@/composables/usePermission';
 import { extractApiError } from '@/services/api';
-import { fetchAccounts, fetchBankAccounts } from '@/services/masterDataApi';
+import { fetchFunds } from '@/services/fundsApi';
+import {
+  fetchAccounts,
+  fetchBankAccounts,
+  fetchCounterparties,
+  fetchPrograms,
+} from '@/services/masterDataApi';
 import {
   exportOfficialReportBlob,
   fetchOfficialReport,
@@ -18,47 +36,85 @@ import {
 } from '@/services/reportsApi';
 import { useNotificationStore } from '@/stores/notificationStore';
 import { useTenantStore } from '@/stores/tenantStore';
-import type { AccountRecord, BankAccountRecord } from '@/types/accounting';
+import type {
+  AccountRecord,
+  BankAccountRecord,
+  CounterpartyRecord,
+  ProgramRecord,
+} from '@/types/accounting';
+import type { FundRecord } from '@/types/funds';
 import {
   OFFICIAL_REPORTS_CATALOG,
+  type ActivityStatementReportPayload,
+  type BalanceSheetReportPayload,
+  type BankBookReportPayload,
+  type BankReconciliationsReportPayload,
+  type CashFlowReportPayload,
+  type DashboardReportPayload,
   type DrillDownTargetType,
+  type FundAllocationsReportPayload,
+  type GeneralJournalReportPayload,
+  type GeneralLedgerReportPayload,
   type OfficialReportType,
+  type RealCashBreakdownReportPayload,
+  type ReceivableAgingReportData,
+  type ReceivablesReportPayload,
   type ReportFilterParams,
+  type TrialBalanceReportPayload,
 } from '@/types/reports';
 
-const { formatRupiah } = useMoney();
+const route = useRoute();
+const router = useRouter();
 const { hasPermission } = usePermission();
 const notify = useNotificationStore();
 const tenant = useTenantStore();
 
+const VALID_REPORT_TYPES = new Set<OfficialReportType>(
+  OFFICIAL_REPORTS_CATALOG.map((item) => item.type)
+);
+
+function parseReportQuery(raw: unknown): OfficialReportType {
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof val === 'string' && VALID_REPORT_TYPES.has(val as OfficialReportType)) {
+    return val as OfficialReportType;
+  }
+  return 'balance-sheet';
+}
+
 const sectionRef = ref<HTMLElement | null>(null);
-const reportPanelRef = ref<HTMLElement | null>(null);
 const headingRef = ref<HTMLElement | null>(null);
 useSplitHeading(
   headingRef,
   computed(() => 'Portal 13 Laporan Keuangan Resmi')
 );
 
-const selectedReport = ref<OfficialReportType>('balance-sheet');
+// OBS-P215A-01: Mount-only entrance motion; never replay 13-button catalog stagger on report/filter reloads.
+usePageMotion(sectionRef, []);
+
+const selectedReport = ref<OfficialReportType>(parseReportQuery(route.query.report));
 const loading = ref(false);
 const exportingFormat = ref<'pdf' | 'xlsx' | null>(null);
 const reportData = ref<Record<string, unknown> | null>(null);
 const reportError = ref<string | null>(null);
 
-usePageMotion(sectionRef, [selectedReport, reportData], {
-  directionalTargetRef: reportPanelRef,
-});
-
 const bankAccounts = ref<BankAccountRecord[]>([]);
 const accounts = ref<AccountRecord[]>([]);
+const funds = ref<FundRecord[]>([]);
+const programs = ref<ProgramRecord[]>([]);
+const counterparties = ref<CounterpartyRecord[]>([]);
+
+const defaultAsOfDate = new Date().toISOString().slice(0, 10);
 
 const filters = reactive({
   fiscal_period_id: '',
   date_from: '',
   date_to: '',
-  as_of_date: new Date().toISOString().slice(0, 10),
+  as_of_date: defaultAsOfDate,
   bank_account_id: '',
   account_id: '',
+  fund_id: '',
+  program_id: '',
+  counterparty_id: '',
   include_zero_balance: false,
 });
 
@@ -71,88 +127,87 @@ const activeMeta = computed(
   () => OFFICIAL_REPORTS_CATALOG.find((r) => r.type === selectedReport.value) ?? OFFICIAL_REPORTS_CATALOG[0]
 );
 
+const hasDimensionalFilters = computed(
+  () =>
+    Boolean(
+      activeMeta.value.usesBankFilter ||
+        activeMeta.value.usesAccountFilter ||
+        activeMeta.value.usesFundFilter ||
+        activeMeta.value.usesProgramFilter ||
+        activeMeta.value.usesCounterpartyFilter
+    )
+);
+
+const hasActiveFilterValue = computed(
+  () =>
+    Boolean(
+      filters.fiscal_period_id ||
+        filters.date_from ||
+        filters.date_to ||
+        filters.bank_account_id ||
+        filters.account_id ||
+        filters.fund_id ||
+        filters.program_id ||
+        filters.counterparty_id ||
+        filters.include_zero_balance ||
+        filters.as_of_date !== defaultAsOfDate
+    )
+);
+
 function buildParams(): ReportFilterParams {
   const params: ReportFilterParams = {};
-  if (filters.fiscal_period_id) params.fiscal_period_id = Number(filters.fiscal_period_id);
-  if (filters.date_from) params.date_from = filters.date_from;
-  if (filters.date_to) params.date_to = filters.date_to;
-  if (activeMeta.value.usesAsOfDate && filters.as_of_date) params.as_of_date = filters.as_of_date;
-  if (activeMeta.value.usesBankFilter && filters.bank_account_id) {
+  const meta = activeMeta.value;
+  const allowPeriodRange = meta.usesPeriodRangeFilters !== false;
+
+  if (allowPeriodRange) {
+    if (filters.fiscal_period_id) params.fiscal_period_id = Number(filters.fiscal_period_id);
+    if (filters.date_from) params.date_from = filters.date_from;
+    if (!meta.usesAsOfDate && filters.date_to) params.date_to = filters.date_to;
+  }
+  if (meta.usesAsOfDate && filters.as_of_date) params.as_of_date = filters.as_of_date;
+  if (meta.usesBankFilter && filters.bank_account_id) {
     params.bank_account_id = Number(filters.bank_account_id);
   }
-  if (activeMeta.value.usesAccountFilter && filters.account_id) {
+  if (meta.usesAccountFilter && filters.account_id) {
     params.account_id = Number(filters.account_id);
   }
-  if (filters.include_zero_balance) params.include_zero_balance = true;
+  if (meta.usesFundFilter && filters.fund_id) {
+    params.fund_id = Number(filters.fund_id);
+  }
+  if (meta.usesProgramFilter && filters.program_id) {
+    params.program_id = Number(filters.program_id);
+  }
+  if (meta.usesCounterpartyFilter && filters.counterparty_id) {
+    params.counterparty_id = Number(filters.counterparty_id);
+  }
+  if (meta.usesIncludeZeroBalance && filters.include_zero_balance) {
+    params.include_zero_balance = true;
+  }
   return params;
 }
 
-const primaryRows = computed<Array<Record<string, unknown>>>(() => {
-  const d = reportData.value;
-  if (!d) return [];
-  const candidates = [
-    d.rows,
-    d.lines,
-    d.entries,
-    d.accounts,
-    d.by_fund,
-    d.by_counterparty,
-    d.reconciliations,
-    d.receivables,
-    d.items,
-  ];
-  for (const cand of candidates) {
-    if (Array.isArray(cand)) return cand as Array<Record<string, unknown>>;
-  }
-  return [];
-});
-
-const detectedColumns = computed<string[]>(() => {
-  const first = primaryRows.value[0];
-  if (!first) return [];
-  return Object.keys(first).slice(0, 8);
-});
-
-const summaryEntries = computed<Array<{ key: string; raw: string; isMoney: boolean; value: string }>>(() => {
-  const rawSummary = (reportData.value?.summary ?? reportData.value?.totals) as
-    | Record<string, unknown>
-    | undefined;
-  if (!rawSummary || typeof rawSummary !== 'object') return [];
-  return Object.entries(rawSummary)
-    .filter(([, val]) => typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean')
-    .slice(0, 8)
-    .map(([key, val]) => {
-      const money = isDecimalLike(val);
-      return {
-        key: key.replace(/_/g, ' '),
-        raw: String(val),
-        isMoney: money,
-        value: money ? formatRupiah(String(val)) : String(val),
-      };
-    });
-});
-
-function isDecimalLike(val: unknown): boolean {
-  return typeof val === 'string' && /^-?\d+\.\d{2}$/.test(val);
+function resetFilters() {
+  filters.fiscal_period_id = '';
+  filters.date_from = '';
+  filters.date_to = '';
+  filters.as_of_date = defaultAsOfDate;
+  filters.bank_account_id = '';
+  filters.account_id = '';
+  filters.fund_id = '';
+  filters.program_id = '';
+  filters.counterparty_id = '';
+  filters.include_zero_balance = false;
+  loadReport();
 }
 
-function detectDrillTarget(row: Record<string, unknown>): { type: DrillDownTargetType; id: number } | null {
-  if (typeof row.journal_entry_id === 'number') {
-    return { type: 'journal_entry', id: row.journal_entry_id };
+function selectReport(nextReport: OfficialReportType) {
+  if (selectedReport.value === nextReport) return;
+  selectedReport.value = nextReport;
+  if (route.query.report !== nextReport) {
+    router.push({ query: { ...route.query, report: nextReport } }).catch(() => {
+      // Ignore redundant navigation errors
+    });
   }
-  if (typeof row.account_id === 'number') {
-    return { type: 'account', id: row.account_id };
-  }
-  if (typeof row.fund_id === 'number') {
-    return { type: 'fund', id: row.fund_id };
-  }
-  if (typeof row.receivable_id === 'number') {
-    return { type: 'receivable', id: row.receivable_id };
-  }
-  if (typeof row.bank_transaction_id === 'number') {
-    return { type: 'bank_transaction', id: row.bank_transaction_id };
-  }
-  return null;
 }
 
 function openDrillDown(type: DrillDownTargetType, id: number) {
@@ -161,15 +216,26 @@ function openDrillDown(type: DrillDownTargetType, id: number) {
   drillOpen.value = true;
 }
 
+let activeRequestToken = 0;
+
 async function loadReport() {
+  const token = ++activeRequestToken;
   loading.value = true;
   reportError.value = null;
+  reportData.value = null;
   try {
-    reportData.value = await fetchOfficialReport(selectedReport.value, buildParams());
+    const data = await fetchOfficialReport(selectedReport.value, buildParams());
+    if (token === activeRequestToken) {
+      reportData.value = data;
+    }
   } catch (err) {
-    reportError.value = extractApiError(err).message;
+    if (token === activeRequestToken) {
+      reportError.value = extractApiError(err).message;
+    }
   } finally {
-    loading.value = false;
+    if (token === activeRequestToken) {
+      loading.value = false;
+    }
   }
 }
 
@@ -192,16 +258,33 @@ async function handleExport(format: 'pdf' | 'xlsx') {
 
 async function initOptions() {
   try {
-    const [banks, accList] = await Promise.all([
+    const [banks, accList, fundList, progList, cpList] = await Promise.all([
       fetchBankAccounts().catch(() => []),
       fetchAccounts({ is_postable: true }).catch(() => []),
+      fetchFunds().catch(() => []),
+      fetchPrograms().catch(() => []),
+      fetchCounterparties({ is_active: true }).catch(() => []),
     ]);
     bankAccounts.value = banks;
     accounts.value = accList;
+    funds.value = fundList;
+    programs.value = progList;
+    counterparties.value = cpList;
   } catch {
     // Graceful when viewer only has report.view
   }
 }
+
+// Keep browser back/forward history in sync with selectedReport without double-fetching
+watch(
+  () => route.query.report,
+  (raw) => {
+    const next = parseReportQuery(raw);
+    if (next !== selectedReport.value) {
+      selectedReport.value = next;
+    }
+  }
+);
 
 watch(selectedReport, () => {
   loadReport();
@@ -247,8 +330,9 @@ onMounted(() => {
       </div>
     </div>
 
+    <!-- OBS-P215A-02: Widened 9-column report canvas on desktop (3 / 9 split) for full table visibility -->
     <div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-      <AppCard class="lg:col-span-4 space-y-2">
+      <AppCard class="lg:col-span-3 space-y-2">
         <h2 class="text-xs font-semibold uppercase tracking-wide text-[var(--muted)] mb-2">
           Katalog 13 Laporan Resmi
         </h2>
@@ -257,41 +341,53 @@ onMounted(() => {
             v-for="rep in OFFICIAL_REPORTS_CATALOG"
             :key="rep.type"
             type="button"
-            data-animate="row"
             :class="[
-              'w-full text-left rounded-xl p-3 border transition-[background-color,border-color,transform] duration-200 ease-[var(--ease)] cursor-pointer hover:-translate-y-0.5',
+              'w-full text-left rounded-xl p-2.5 border transition-[background-color,border-color] duration-150 cursor-pointer',
               selectedReport === rep.type
                 ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--ink)]'
                 : 'border-[var(--line)] bg-[var(--card)] hover:bg-[var(--card-2)] text-[var(--ink-2)]',
             ]"
-            @click="selectedReport = rep.type"
+            @click="selectReport(rep.type)"
           >
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-xs font-semibold">{{ rep.label }}</span>
+            <div class="flex items-start justify-between gap-1.5">
+              <span class="text-xs font-semibold leading-snug">{{ rep.label }}</span>
               <StatusPill plain :tone="selectedReport === rep.type ? 'good' : 'neutral'">
                 {{ rep.category }}
               </StatusPill>
             </div>
-            <p class="text-xs text-[var(--muted)] mt-1">{{ rep.description }}</p>
+            <p class="text-[11px] text-[var(--muted)] mt-1 leading-snug">{{ rep.description }}</p>
           </button>
         </div>
       </AppCard>
 
-      <div ref="reportPanelRef" class="lg:col-span-8 space-y-4">
+      <div class="lg:col-span-9 space-y-4 min-w-0">
         <AppCard>
           <div class="flex flex-wrap items-start justify-between gap-3 mb-4">
             <div>
               <h2 class="text-base font-bold text-[var(--ink)]">{{ activeMeta.label }}</h2>
               <p class="text-xs text-[var(--muted)] mt-0.5">{{ activeMeta.description }}</p>
             </div>
-            <AppButton variant="secondary" size="sm" :loading="loading" @click="loadReport">
-              <RefreshCw :size="15" />
-              Muat Laporan
-            </AppButton>
+            <div class="flex flex-wrap items-center gap-2">
+              <AppButton
+                v-if="hasActiveFilterValue"
+                variant="ghost"
+                size="sm"
+                @click="resetFilters"
+              >
+                <RotateCcw :size="14" />
+                Reset Filter
+              </AppButton>
+              <AppButton variant="secondary" size="sm" :loading="loading" @click="loadReport">
+                <RefreshCw :size="15" />
+                Muat Laporan
+              </AppButton>
+            </div>
           </div>
 
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-4">
+          <!-- Primary Period & Date Filters -->
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-3">
             <select
+              v-if="activeMeta.usesPeriodRangeFilters !== false"
               v-model="filters.fiscal_period_id"
               aria-label="Filter periode fiskal"
               class="maarif-input"
@@ -304,6 +400,7 @@ onMounted(() => {
             </select>
 
             <input
+              v-if="activeMeta.usesPeriodRangeFilters !== false"
               v-model="filters.date_from"
               type="date"
               aria-label="Dari tanggal"
@@ -329,7 +426,11 @@ onMounted(() => {
             />
           </div>
 
-          <div v-if="activeMeta.usesBankFilter || activeMeta.usesAccountFilter" class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-4">
+          <!-- Dimensional Filters (Only shown for reports that officially support them) -->
+          <div
+            v-if="hasDimensionalFilters || activeMeta.usesIncludeZeroBalance"
+            class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 mb-4"
+          >
             <select
               v-if="activeMeta.usesBankFilter"
               v-model="filters.bank_account_id"
@@ -355,6 +456,59 @@ onMounted(() => {
                 {{ acc.code }} - {{ acc.name }}
               </option>
             </select>
+
+            <select
+              v-if="activeMeta.usesFundFilter"
+              v-model="filters.fund_id"
+              aria-label="Filter dana program"
+              class="maarif-input"
+              @change="loadReport"
+            >
+              <option value="">Semua Dana (21xx)</option>
+              <option v-for="f in funds" :key="f.id" :value="String(f.id)">
+                {{ f.code }} - {{ f.name }}
+              </option>
+            </select>
+
+            <select
+              v-if="activeMeta.usesProgramFilter"
+              v-model="filters.program_id"
+              aria-label="Filter program"
+              class="maarif-input"
+              @change="loadReport"
+            >
+              <option value="">Semua Program</option>
+              <option v-for="p in programs" :key="p.id" :value="String(p.id)">
+                {{ p.code }} - {{ p.name }}
+              </option>
+            </select>
+
+            <select
+              v-if="activeMeta.usesCounterpartyFilter"
+              v-model="filters.counterparty_id"
+              aria-label="Filter madrasah atau counterparty"
+              class="maarif-input"
+              @change="loadReport"
+            >
+              <option value="">Semua Madrasah / Counterparty</option>
+              <option v-for="cp in counterparties" :key="cp.id" :value="String(cp.id)">
+                {{ cp.code ? `${cp.code} - ` : '' }}{{ cp.name }}
+              </option>
+            </select>
+
+            <label
+              v-if="activeMeta.usesIncludeZeroBalance"
+              class="inline-flex items-center gap-2 rounded-xl border border-[var(--line)] bg-[var(--card-2)] px-3 py-2 text-xs text-[var(--ink-2)] cursor-pointer select-none"
+            >
+              <input
+                v-model="filters.include_zero_balance"
+                type="checkbox"
+                aria-label="Tampilkan akun bersaldo nol"
+                class="rounded border-[var(--line)]"
+                @change="loadReport"
+              />
+              <span>Tampilkan akun bersaldo nol</span>
+            </label>
           </div>
 
           <div v-if="reportError" role="alert" class="rounded-xl bg-[var(--bad-soft)] p-3.5 text-xs text-[var(--bad)]">
@@ -365,65 +519,75 @@ onMounted(() => {
             Memuat data {{ activeMeta.label }}...
           </div>
 
-          <div v-else-if="reportData" class="space-y-4">
-            <div v-if="summaryEntries.length > 0" class="grid grid-cols-2 md:grid-cols-4 gap-3">
-              <div
-                v-for="item in summaryEntries"
-                :key="item.key"
-                data-animate="tile"
-                class="rounded-xl border border-[var(--line)] bg-[var(--card-2)] p-3 transition-[transform,background-color] duration-200 ease-[var(--ease)] hover:-translate-y-0.5 hover:bg-[var(--well)]"
-              >
-                <p class="text-xs text-[var(--muted)] capitalize">{{ item.key }}</p>
-                <p class="font-mono-num text-sm font-bold text-[var(--ink)] mt-1">
-                  <AnimatedMoney v-if="item.isMoney" :value="item.raw" />
-                  <template v-else>{{ item.value }}</template>
-                </p>
-              </div>
-            </div>
-
-            <div v-if="primaryRows.length > 0" class="maarif-table-wrapper">
-              <table class="maarif-table">
-                <thead>
-                  <tr>
-                    <th v-for="col in detectedColumns" :key="col" scope="col">
-                      {{ col.replace(/_/g, ' ') }}
-                    </th>
-                    <th scope="col" class="!text-right">Forensik</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="(row, rIdx) in primaryRows" :key="rIdx">
-                    <td v-for="col in detectedColumns" :key="col" class="text-xs">
-                      <span :class="isDecimalLike(row[col]) ? 'font-mono-num font-semibold' : ''">
-                        {{ isDecimalLike(row[col]) ? formatRupiah(String(row[col])) : (row[col] ?? '-') }}
-                      </span>
-                    </td>
-                    <td class="text-right">
-                      <AppButton
-                        v-if="detectDrillTarget(row)"
-                        variant="ghost"
-                        size="sm"
-                        @click="openDrillDown(detectDrillTarget(row)!.type, detectDrillTarget(row)!.id)"
-                      >
-                        <Search :size="14" />
-                        Drill-Down
-                      </AppButton>
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-
-            <div
-              v-else
-              class="rounded-xl border border-[var(--line)] bg-[var(--card-2)] p-4 text-xs space-y-2"
-            >
-              <div class="flex items-center gap-2 font-semibold text-[var(--ink)]">
-                <FileText :size="15" />
-                <span>Struktur Ringkasan Laporan</span>
-              </div>
-              <pre class="overflow-x-auto text-xs text-[var(--ink-2)]">{{ JSON.stringify(reportData, null, 2) }}</pre>
-            </div>
+          <!-- All 13 Official Financial Report Renderers (ZERO raw <pre> JSON fallback) -->
+          <div v-else-if="reportData" data-testid="report-content-panel" class="space-y-4">
+            <BalanceSheetReportView
+              v-if="selectedReport === 'balance-sheet'"
+              :report="reportData as BalanceSheetReportPayload"
+              @drill-down="openDrillDown"
+            />
+            <ActivityStatementReportView
+              v-else-if="selectedReport === 'activity-statement'"
+              :report="reportData as ActivityStatementReportPayload"
+              @drill-down="openDrillDown"
+            />
+            <CashFlowReportView
+              v-else-if="selectedReport === 'cash-flow'"
+              :report="reportData as CashFlowReportPayload"
+              @drill-down="openDrillDown"
+            />
+            <RealCashBreakdownReportView
+              v-else-if="selectedReport === 'real-cash-breakdown'"
+              :report="reportData as RealCashBreakdownReportPayload"
+              @drill-down="openDrillDown"
+            />
+            <TrialBalanceReportView
+              v-else-if="selectedReport === 'trial-balance'"
+              :report="reportData as TrialBalanceReportPayload"
+              @drill-down="openDrillDown"
+            />
+            <GeneralJournalReportView
+              v-else-if="selectedReport === 'general-journal'"
+              :report="reportData as GeneralJournalReportPayload"
+              @drill-down="openDrillDown"
+            />
+            <GeneralLedgerReportView
+              v-else-if="selectedReport === 'general-ledger'"
+              :report="reportData as GeneralLedgerReportPayload"
+              @drill-down="openDrillDown"
+            />
+            <BankBookReportView
+              v-else-if="selectedReport === 'bank-book'"
+              :report="reportData as BankBookReportPayload"
+              @drill-down="openDrillDown"
+            />
+            <ReceivablesReportView
+              v-else-if="selectedReport === 'receivables'"
+              :report="reportData as ReceivablesReportPayload"
+              @drill-down="openDrillDown"
+            />
+            <ReceivableAgingReportView
+              v-else-if="selectedReport === 'receivable-aging'"
+              :report="reportData as ReceivableAgingReportData"
+              :as-of-date="filters.as_of_date"
+              :counterparty-id="filters.counterparty_id ? Number(filters.counterparty_id) : undefined"
+              @drill-down="openDrillDown"
+            />
+            <FundAllocationsReportView
+              v-else-if="selectedReport === 'fund-allocations'"
+              :report="reportData as FundAllocationsReportPayload"
+              @drill-down="openDrillDown"
+            />
+            <BankReconciliationReportView
+              v-else-if="selectedReport === 'bank-reconciliations'"
+              :report="reportData as BankReconciliationsReportPayload"
+            />
+            <DashboardReportView
+              v-else-if="selectedReport === 'dashboard'"
+              :report="reportData as DashboardReportPayload"
+              @drill-down="openDrillDown"
+              @select-report="selectReport"
+            />
           </div>
         </AppCard>
       </div>
