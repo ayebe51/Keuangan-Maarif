@@ -404,4 +404,345 @@ class ReceivableBankMatchingService
             );
         });
     }
+
+    /**
+     * Convenience wrapper to match starting from a BankTransaction.
+     */
+    public function matchBankTransaction(BankTransaction|int $bankTransaction, ?User $actor = null): BankMatchEvaluationResult
+    {
+        $btId = $bankTransaction instanceof BankTransaction ? $bankTransaction->id : (int) $bankTransaction;
+        $bankTx = BankTransaction::withoutGlobalScopes()->find($btId);
+        if (! $bankTx) {
+            throw new InvalidArgumentException("BankTransaction #{$btId} tidak ditemukan.");
+        }
+
+        $orgId = (int) $bankTx->organization_id;
+        if (TenantContext::hasTenant() && (int) TenantContext::getTenantId() !== $orgId) {
+            throw new CrossTenantViolationException("BankTransaction #{$btId} berada di organisasi lain.");
+        }
+
+        $bizTx = $bankTx->business_transaction_id
+            ? BusinessTransaction::withoutGlobalScopes()->find($bankTx->business_transaction_id)
+            : BusinessTransaction::withoutGlobalScopes()
+                ->where('organization_id', $orgId)
+                ->where('bank_transaction_id', $bankTx->id)
+                ->first();
+
+        if (! $bizTx) {
+            throw new InvalidArgumentException("BankTransaction #{$btId} belum memiliki BusinessTransaction terklasifikasi.");
+        }
+
+        return $this->matchBusinessTransaction($bizTx, $actor);
+    }
+
+    /**
+     * Runs deterministic bank matching and, when EXACT_MATCH and $executeAutoPost is true,
+     * attempts automated posting through AutoPostExecutionCoordinator (all 11 Phase 7 gates).
+     *
+     * @return array<string, mixed>
+     */
+    public function matchAndAutoPost(
+        BusinessTransaction|int $transaction,
+        bool $executeAutoPost = true,
+        ?User $actor = null
+    ): array {
+        $matchResult = $this->matchBusinessTransaction($transaction, $actor);
+
+        $response = [
+            'business_transaction_id' => $matchResult->businessTransactionId,
+            'match_status' => $matchResult->status->value,
+            'match_reason_code' => $matchResult->reasonCode,
+            'match_message' => $matchResult->message,
+            'matched_receivable_id' => $matchResult->matchedReceivableId,
+            'candidate_receivable_ids' => $matchResult->candidateReceivableIds,
+            'counterparty_id' => $matchResult->counterpartyId,
+            'auto_post_attempted' => false,
+            'auto_posted' => false,
+            'auto_post_outcome' => null,
+            'auto_post_reason_code' => null,
+            'journal_entry_id' => null,
+            'allocation_id' => null,
+        ];
+
+        if ($executeAutoPost && $matchResult->isExactMatch()) {
+            $response['auto_post_attempted'] = true;
+            $exec = $this->autoPostCoordinator->execute($matchResult->businessTransactionId);
+            $response['auto_posted'] = (bool) ($exec['success'] && ! ($exec['is_duplicate'] ?? false));
+            $response['auto_post_outcome'] = $exec['outcome'] ?? null;
+            $response['auto_post_reason_code'] = $exec['reason_code'] ?? null;
+            $response['auto_post_message'] = $exec['message'] ?? null;
+            $response['journal_entry_id'] = $exec['data']['journal_entry_id'] ?? null;
+            $response['allocation_id'] = $exec['data']['allocation_id'] ?? null;
+        }
+
+        return $response;
+    }
+
+    /**
+     * Batch deterministic matching (+ optional auto-post execution) within a tenant.
+     *
+     * @param  list<int>  $businessTransactionIds
+     * @return array<string, mixed>
+     */
+    public function matchBatch(
+        int $organizationId,
+        array $businessTransactionIds = [],
+        bool $executeAutoPost = true,
+        int $limit = 50,
+        ?User $actor = null
+    ): array {
+        if (TenantContext::hasTenant() && (int) TenantContext::getTenantId() !== $organizationId) {
+            throw new CrossTenantViolationException("Cross-tenant batch auto-match ditolak untuk organisasi #{$organizationId}.");
+        }
+
+        $limit = max(1, min($limit, 200));
+
+        if (! empty($businessTransactionIds)) {
+            $targetIds = BusinessTransaction::withoutGlobalScopes()
+                ->where('organization_id', $organizationId)
+                ->whereIn('id', $businessTransactionIds)
+                ->orderBy('transaction_date', 'asc')
+                ->orderBy('id', 'asc')
+                ->pluck('id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+        } else {
+            $targetIds = BusinessTransaction::withoutGlobalScopes()
+                ->where('organization_id', $organizationId)
+                ->whereNull('posted_journal_entry_id')
+                ->whereIn('status', ['draft', 'approved'])
+                ->where('transaction_type', 'RECEIVABLE_PAYMENT')
+                ->where('direction', 'IN')
+                ->where('amount', '>', 0)
+                ->orderBy('transaction_date', 'asc')
+                ->orderBy('id', 'asc')
+                ->limit($limit)
+                ->pluck('id')
+                ->map(fn ($id) => (int) $id)
+                ->all();
+        }
+
+        $summary = [
+            'organization_id' => $organizationId,
+            'total_evaluated' => count($targetIds),
+            'matched_exact_count' => 0,
+            'auto_posted_count' => 0,
+            'routed_to_review_count' => 0,
+            'unmatched_count' => 0,
+            'skipped_count' => 0,
+            'results' => [],
+        ];
+
+        foreach ($targetIds as $txId) {
+            $item = $this->matchAndAutoPost($txId, $executeAutoPost, $actor);
+            $summary['results'][] = $item;
+
+            if ($item['match_status'] === ReceivableMatchStatus::EXACT_MATCH->value) {
+                $summary['matched_exact_count']++;
+                if ($item['auto_posted']) {
+                    $summary['auto_posted_count']++;
+                } else {
+                    $summary['routed_to_review_count']++;
+                }
+            } elseif ($item['match_status'] === ReceivableMatchStatus::AUTO_ALLOCATED->value) {
+                $summary['skipped_count']++;
+            } elseif ($item['match_status'] === ReceivableMatchStatus::UNMATCHED->value) {
+                $summary['unmatched_count']++;
+            } else {
+                $summary['routed_to_review_count']++;
+            }
+        }
+
+        return $summary;
+    }
+
+    /**
+     * @param  array<string, mixed>  $evidence
+     * @param  list<int>  $candidateIds
+     */
+    private function persistNonMatchOutcome(
+        BusinessTransaction $tx,
+        ReceivableMatchStatus $status,
+        string $reasonCode,
+        string $message,
+        array $evidence,
+        array $candidateIds = [],
+        ?int $counterpartyId = null,
+        ?User $actor = null
+    ): BankMatchEvaluationResult {
+        $evidence['reason_code'] = $reasonCode;
+        $evidence['evaluated_at'] = now()->toIso8601String();
+
+        $tx->matched_receivable_id = null;
+        $tx->receivable_match_status = $status->value;
+        $tx->receivable_match_evidence = $evidence;
+        $tx->auto_post_eligible = false;
+        $tx->save();
+
+        // Sync linked PaymentReceipt into Human Review Queue if present and not yet allocated
+        $receipt = $this->findLinkedReceipt($tx);
+        if ($receipt && ! $receipt->isFullyAllocated()) {
+            $receipt->status = PaymentReceiptStatus::REQUIRES_REVIEW;
+            $receipt->review_reason = "{$status->value}: {$reasonCode}";
+            $receipt->save();
+        }
+
+        $this->logMatchAudit($tx, $status, $reasonCode, $evidence, $actor);
+
+        return new BankMatchEvaluationResult(
+            businessTransactionId: $tx->id,
+            status: $status,
+            reasonCode: $reasonCode,
+            message: $message,
+            matchedReceivableId: null,
+            candidateReceivableIds: $candidateIds,
+            counterpartyId: $counterpartyId ?? ($tx->counterparty_id ? (int) $tx->counterparty_id : null),
+            evidence: $evidence,
+            autoPostCandidate: false,
+            paymentReceiptId: $receipt?->id
+        );
+    }
+
+    /**
+     * Resolves a unique counterparty ID from transaction pointers or exact alias/name match.
+     * Returns null when no unique counterparty can be deterministically identified.
+     */
+    private function resolvePayerCounterpartyId(BusinessTransaction $tx, ?BankTransaction $bankTx, int $orgId): ?int
+    {
+        if ($tx->counterparty_id) {
+            return (int) $tx->counterparty_id;
+        }
+
+        if ($bankTx && $bankTx->counterparty_id) {
+            return (int) $bankTx->counterparty_id;
+        }
+
+        $rawName = trim((string) ($bankTx?->raw_counterparty_name ?? ''));
+        if ($rawName === '') {
+            return null;
+        }
+
+        $normalized = CounterpartyAlias::normalize($rawName);
+
+        // 1. Exact active counterparty name match in same tenant
+        $exactSchools = Counterparty::withoutGlobalScopes()
+            ->where('organization_id', $orgId)
+            ->where('is_active', true)
+            ->whereRaw('UPPER(TRIM(name)) = ?', [$normalized])
+            ->pluck('id')
+            ->all();
+
+        if (count($exactSchools) === 1) {
+            return (int) $exactSchools[0];
+        }
+
+        // 2. Exact active alias match in same tenant
+        $aliasCounterpartyIds = CounterpartyAlias::withoutGlobalScopes()
+            ->where('organization_id', $orgId)
+            ->where('is_active', true)
+            ->whereRaw('UPPER(TRIM(alias_name)) = ?', [$normalized])
+            ->pluck('counterparty_id')
+            ->unique()
+            ->values()
+            ->all();
+
+        if (count($aliasCounterpartyIds) === 1) {
+            return (int) $aliasCounterpartyIds[0];
+        }
+
+        return null;
+    }
+
+    private function resolveReceivableAccountForInvoice(Receivable $invoice, int $orgId): Account
+    {
+        $firstItem = $invoice->items->first();
+        if ($firstItem && $firstItem->billingType && $firstItem->billingType->receivable_account_id) {
+            $acc = Account::withoutGlobalScopes()->find($firstItem->billingType->receivable_account_id);
+            if ($acc && (int) $acc->organization_id === $orgId) {
+                return $acc;
+            }
+        }
+
+        return $this->accountResolver->resolveReceivableAccount($orgId);
+    }
+
+    private function findLinkedReceipt(BusinessTransaction $tx): ?PaymentReceipt
+    {
+        $orgId = (int) $tx->organization_id;
+
+        $byBiz = PaymentReceipt::withoutGlobalScopes()
+            ->where('organization_id', $orgId)
+            ->where('business_transaction_id', $tx->id)
+            ->first();
+
+        if ($byBiz) {
+            return $byBiz;
+        }
+
+        if ($tx->bank_transaction_id) {
+            return PaymentReceipt::withoutGlobalScopes()
+                ->where('organization_id', $orgId)
+                ->where('bank_transaction_id', $tx->bank_transaction_id)
+                ->first();
+        }
+
+        return null;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function eligibleInvoiceStatuses(): array
+    {
+        return [
+            InvoiceStatus::ISSUED->value,
+            InvoiceStatus::PARTIALLY_PAID->value,
+            InvoiceStatus::OVERDUE->value,
+            InvoiceStatus::OUTSTANDING->value,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $evidence
+     */
+    private function logMatchAudit(
+        BusinessTransaction $tx,
+        ReceivableMatchStatus $status,
+        string $reasonCode,
+        array $evidence,
+        ?User $actor
+    ): void {
+        if ($actor) {
+            AuditService::log(
+                action: 'RECEIVABLE_BANK_MATCH_EVALUATED',
+                modelType: BusinessTransaction::class,
+                modelId: $tx->id,
+                newValues: [
+                    'match_status' => $status->value,
+                    'reason_code' => $reasonCode,
+                    'matched_receivable_id' => $tx->matched_receivable_id,
+                    'evidence' => $evidence,
+                ],
+                notes: "Evaluasi pencocokan bank piutang {$tx->transaction_number}: {$status->value} ({$reasonCode})",
+                userId: $actor->id,
+                organizationId: (int) $tx->organization_id
+            );
+
+            return;
+        }
+
+        AuditService::logSystem(
+            action: 'RECEIVABLE_BANK_MATCH_EVALUATED',
+            modelType: BusinessTransaction::class,
+            modelId: $tx->id,
+            newValues: [
+                'match_status' => $status->value,
+                'reason_code' => $reasonCode,
+                'matched_receivable_id' => $tx->matched_receivable_id,
+                'evidence' => $evidence,
+            ],
+            notes: "Evaluasi pencocokan bank piutang otomatis {$tx->transaction_number}: {$status->value} ({$reasonCode})",
+            organizationId: (int) $tx->organization_id
+        );
+    }
 }
