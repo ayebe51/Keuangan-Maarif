@@ -8,26 +8,32 @@ use App\Domain\Accounting\Models\JournalEntrySource;
 use App\Domain\Accounting\Services\AccountMappingResolver;
 use App\Domain\Accounting\Services\FiscalPeriodService;
 use App\Domain\Accounting\Services\JournalPostingService;
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Audit\Services\AuditService;
-use App\Domain\Classification\Models\BusinessTransaction;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
+use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\Enums\AllocationStatus;
 use App\Domain\Receivable\Enums\InvoiceStatus;
 use App\Domain\Receivable\Enums\PaymentReceiptStatus;
 use App\Domain\Receivable\Exceptions\CrossTenantPaymentAllocationException;
+use App\Domain\Receivable\Exceptions\InactiveActorException;
+use App\Domain\Receivable\Exceptions\InsufficientOutstandingAmountException;
+use App\Domain\Receivable\Exceptions\InsufficientReceiptBalanceException;
 use App\Domain\Receivable\Exceptions\InvoiceNotEligibleForPaymentException;
 use App\Domain\Receivable\Exceptions\PaymentAlreadyAllocatedException;
 use App\Domain\Receivable\Exceptions\PaymentAmountMismatchException;
 use App\Domain\Receivable\Exceptions\PaymentReceiptNotFoundException;
 use App\Domain\Receivable\Exceptions\PaymentReceiptSelfApprovalException;
+use App\Domain\Receivable\Models\CounterpartyCreditBalance;
 use App\Domain\Receivable\Models\PaymentReceipt;
 use App\Domain\Receivable\Models\Receivable;
 use App\Domain\Receivable\Models\ReceivableAllocation;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -38,18 +44,27 @@ class PaymentAllocationEngine
         protected FiscalPeriodService $fiscalPeriodService,
         protected ReceivableSubledgerService $subledgerService,
         protected AccountMappingResolver $accountResolver,
-        protected PaymentReceiptService $receiptService
+        protected PaymentReceiptService $receiptService,
+        protected CreditBalanceService $creditBalanceService,
+        protected UnappliedCashGlVerifier $unappliedGlVerifier
     ) {}
 
     /**
-     * Executes standard full settlement allocation of a PaymentReceipt to an issued invoice.
-     * Guaranteed atomic, double-entry balanced, and subledger integrated.
+     * Executes payment allocation of a PaymentReceipt to an eligible invoice.
+     * Supports:
+     * - P8.4 Exact / Full Settlement (default when no explicit amount, allowPartial=false, allowOverpayment=false)
+     * - P8.5 Partial Payment Allocation (multiple receipts per invoice, single receipt split across invoices)
+     * - P8.5 Overpayment Handling (capped receivable allocation + atomic Account 2200 credit balance)
+     *
+     * Guaranteed atomic, double-entry balanced, zero duplicate Bank debit, and subledger integrated.
      */
     public function allocate(AllocatePaymentDTO $dto, User $actor): ReceivableAllocation
     {
+        $isExactModeOnly = $dto->allocationAmount === null && ! $dto->allowPartial && ! $dto->allowOverpayment;
+
         try {
             return DB::transaction(function () use ($dto, $actor) {
-                // 1. Lock PaymentReceipt with pessimistic row lock
+                // Canonical Lock Order Level 1: Lock PaymentReceipt
                 $receipt = PaymentReceipt::withoutGlobalScopes()
                     ->where('id', $dto->paymentReceiptId)
                     ->lockForUpdate()
@@ -61,11 +76,40 @@ class PaymentAllocationEngine
 
                 $orgId = (int) $receipt->organization_id;
 
-                // Tenant Isolation
-                if (TenantContext::hasTenant() && (int) TenantContext::getTenantId() !== $orgId) {
-                    throw new CrossTenantViolationException(
-                        "PaymentReceipt #{$receipt->id} belongs to organization {$orgId}, not active tenant ".TenantContext::getTenantId()
-                    );
+                // Tenant Isolation & Active Actor/Organization Guard
+                $this->assertTenantAndActiveActor($actor, $orgId);
+
+                // Idempotency Replay Check (backed by PostgreSQL partial unique index uk_alloc_org_idempotency)
+                if ($dto->idempotencyKey !== null) {
+                    $existingAlloc = ReceivableAllocation::withoutGlobalScopes()
+                        ->where('organization_id', $orgId)
+                        ->where('idempotency_key', $dto->idempotencyKey)
+                        ->first();
+
+                    if ($existingAlloc) {
+                        $existingTotal = bcadd(
+                            (string) $existingAlloc->amount,
+                            (string) ($existingAlloc->overpayment_amount ?? '0.00'),
+                            2
+                        );
+                        $requestedMismatch = $dto->allocationAmount !== null
+                            && bccomp(Money::of($dto->allocationAmount)->getAmount(), $existingTotal, 2) !== 0;
+                        $overpayModeMismatch = ! $dto->allowOverpayment
+                            && bccomp((string) ($existingAlloc->overpayment_amount ?? '0.00'), '0.00', 2) > 0;
+
+                        if (
+                            (int) $existingAlloc->payment_receipt_id !== (int) $receipt->id
+                            || (int) $existingAlloc->receivable_id !== (int) $dto->invoiceId
+                            || $requestedMismatch
+                            || $overpayModeMismatch
+                        ) {
+                            throw new InvalidArgumentException(
+                                "Idempotency-Key '{$dto->idempotencyKey}' sudah digunakan untuk parameter alokasi yang berbeda."
+                            );
+                        }
+
+                        return $existingAlloc->fresh(['receivable', 'paymentReceipt', 'journalEntry', 'generatedOverpaymentCredit']);
+                    }
                 }
 
                 // Receipt eligibility
@@ -73,12 +117,16 @@ class PaymentAllocationEngine
                     throw new PaymentAlreadyAllocatedException($receipt->receipt_number);
                 }
 
-                // Maker-Checker validation: Creator cannot self-allocate/post
-                if ($receipt->created_by && (int) $receipt->created_by === (int) $actor->id && ! $actor->isSuperAdmin()) {
-                    throw new PaymentReceiptSelfApprovalException($actor->id);
+                if ($receipt->status === PaymentReceiptStatus::REJECTED) {
+                    throw new InvalidArgumentException(
+                        "Bukti penerimaan {$receipt->receipt_number} berstatus REJECTED dan tidak dapat dialokasikan."
+                    );
                 }
 
-                // 2. Lock Receivable with pessimistic row lock
+                // Maker-Checker validation (DEC-002): Fail-closed, tenant-scoped, NO SuperAdmin bypass, NO cross-tenant fallback
+                $draftMaker = $this->resolveJournalMaker($receipt->created_by, $orgId, $actor);
+
+                // Canonical Lock Order Level 2: Lock Receivable
                 $invoice = Receivable::withoutGlobalScopes()
                     ->where('id', $dto->invoiceId)
                     ->lockForUpdate()
@@ -95,11 +143,25 @@ class PaymentAllocationEngine
                     );
                 }
 
-                // Invoice status eligibility (MUST be ISSUED)
-                if ($invoice->status !== InvoiceStatus::ISSUED && $invoice->status !== InvoiceStatus::OUTSTANDING) {
+                // Invoice status eligibility
+                $eligibleStatuses = [
+                    InvoiceStatus::ISSUED,
+                    InvoiceStatus::PARTIALLY_PAID,
+                    InvoiceStatus::OVERDUE,
+                    InvoiceStatus::OUTSTANDING,
+                ];
+                if (! in_array($invoice->status, $eligibleStatuses, true)) {
                     throw new InvoiceNotEligibleForPaymentException(
                         $invoice->receivable_number,
-                        "Status invoice adalah '{$invoice->status->value}', hanya invoice 'issued' yang dapat menerima alokasi pembayaran."
+                        "Status invoice adalah '{$invoice->status->value}', hanya invoice aktif (issued/partially_paid/overdue) yang dapat menerima alokasi pembayaran."
+                    );
+                }
+
+                $invoiceOutstanding = Money::of($invoice->outstanding_amount);
+                if (! $invoiceOutstanding->isPositive()) {
+                    throw new InvoiceNotEligibleForPaymentException(
+                        $invoice->receivable_number,
+                        'Tagihan sudah tidak memiliki sisa saldo piutang (outstanding Rp 0.00).'
                     );
                 }
 
@@ -116,42 +178,31 @@ class PaymentAllocationEngine
                     throw new InvalidArgumentException("Mata uang pembayaran '{$receipt->currency}' tidak didukung.");
                 }
 
-                // Date & Fiscal Period validation
+                // Effective allocation date (locked at Canonical Level 6 strictly after Levels 3–5)
                 $allocationDate = $dto->allocationDate ?? $receipt->receipt_date->format('Y-m-d');
-                $this->fiscalPeriodService->ensureDateInOpenPeriod($allocationDate, $orgId);
 
-                // 3. Strict Boundary P8.4: EXACT / FULL SETTLEMENT ONLY
-                $receiptAmount = (string) $receipt->unallocated_amount;
-                $invoiceOutstanding = (string) $invoice->outstanding_amount;
+                // Resolve allocatedAmount vs overpaymentAmount according to mode
+                $availableReceipt = Money::of($receipt->unallocated_amount);
+                [$allocatedAmount, $overpaymentAmount] = $this->resolveAllocationAmounts(
+                    dto: $dto,
+                    availableReceipt: $availableReceipt,
+                    invoiceOutstanding: $invoiceOutstanding,
+                    receipt: $receipt,
+                    invoice: $invoice
+                );
 
-                if (bccomp($receiptAmount, $invoiceOutstanding, 2) !== 0) {
-                    throw new PaymentAmountMismatchException($receiptAmount, $invoiceOutstanding);
-                }
-
-                $allocatedAmount = $receiptAmount;
-
-                // 4. Resolve Accounting Treatment (Condition A vs Condition B)
-                $isUnappliedCashSource = false;
-                $businessTx = null;
-
-                if ($receipt->business_transaction_id) {
-                    $businessTx = BusinessTransaction::withoutGlobalScopes()->find($receipt->business_transaction_id);
-                    if ($businessTx) {
-                        $isUnappliedCashSource = $businessTx->transaction_type === 'UNAPPLIED_CASH'
-                            || (int) $businessTx->target_account_id === (int) $this->getAccountByCode($orgId, '2200')->id
-                            || $businessTx->isPosted();
-                    }
-                }
-
-                // GL Posting via Single Accounting Core
-                $receivableAccount = $this->getAccountByCode($orgId, '1210');
+                // Resolve Accounting Treatment (Condition A vs Condition B) via verified posted GL lines
+                $glSourceState = $this->unappliedGlVerifier->assertValidGlSourceForAllocation($receipt, $orgId);
+                $isUnappliedCashSource = $glSourceState['is_posted_in_2200'];
+                $receivableAccount = $this->resolveReceivableAccountForInvoice($invoice, $orgId);
 
                 if ($isUnappliedCashSource) {
-                    // Condition B: Unapplied Cash Reclassification (Already posted to GL)
-                    // Dr 2200 (Unapplied Cash Titipan Kas)
-                    // Cr 1210 (Piutang Madrasah)
-                    // NO SECOND DEBIT TO BANK!
-                    $unappliedCashAccount = $this->getAccountByCode($orgId, '2200');
+                    // Condition B: Payment ALREADY posted in GL Account 2200
+                    // Dr 2200 (Unapplied Cash) = allocatedAmount
+                    // Cr 1210 (Piutang Madrasah) = allocatedAmount
+                    // STRICT INVARIANT: ZERO SECOND DEBIT TO BANK!
+                    // Any overpayment remains safely in Account 2200 liability without re-posting Bank!
+                    $unappliedCashAccount = $this->accountResolver->resolveUnappliedCashAccount($orgId);
 
                     $journalDraftData = [
                         'organization_id' => $orgId,
@@ -163,65 +214,119 @@ class PaymentAllocationEngine
                             [
                                 'account_id' => $unappliedCashAccount->id,
                                 'line_number' => 1,
-                                'debit' => $allocatedAmount,
+                                'debit' => $allocatedAmount->getAmount(),
                                 'credit' => '0.00',
                                 'description' => "Pengurangan titipan kas (Unapplied Cash) untuk pelunasan {$invoice->receivable_number}",
+                                'counterparty_id' => $invoice->counterparty_id,
                             ],
                             [
                                 'account_id' => $receivableAccount->id,
                                 'line_number' => 2,
                                 'debit' => '0.00',
-                                'credit' => $allocatedAmount,
+                                'credit' => $allocatedAmount->getAmount(),
                                 'description' => "Pelunasan piutang tagihan {$invoice->receivable_number}",
+                                'receivable_id' => $invoice->id,
+                                'counterparty_id' => $invoice->counterparty_id,
                             ],
                         ],
                     ];
                 } else {
-                    // Condition A: Direct Bank Payment (Not previously in GL)
-                    // Dr 1120 (Bank Account)
-                    // Cr 1210 (Piutang Madrasah)
+                    // Condition A: Direct Bank Payment (Not previously posted in GL)
                     $bankAccountCoa = $this->accountResolver->resolveBankAccount($receipt->bank_account_id, $orgId);
 
-                    $journalDraftData = [
-                        'organization_id' => $orgId,
-                        'entry_date' => $allocationDate,
-                        'entry_type' => JournalEntry::TYPE_PAYMENT,
-                        'reference' => $receipt->receipt_number,
-                        'description' => "Pelunasan tagihan {$invoice->receivable_number} via Bank - {$invoice->counterparty->name}",
-                        'lines' => [
-                            [
-                                'account_id' => $bankAccountCoa->id,
-                                'line_number' => 1,
-                                'debit' => $allocatedAmount,
-                                'credit' => '0.00',
-                                'description' => "Penerimaan bank pelunasan tagihan {$invoice->receivable_number}",
+                    if ($overpaymentAmount->isPositive()) {
+                        // Compound Balanced Entry:
+                        // Dr Bank (1120) = allocatedAmount + overpaymentAmount
+                        // Cr Piutang (1210) = allocatedAmount
+                        // Cr Unapplied Cash / Titipan Kas (2200) = overpaymentAmount
+                        $totalCash = $allocatedAmount->add($overpaymentAmount);
+                        $unappliedCashAccount = $this->accountResolver->resolveUnappliedCashAccount($orgId);
+
+                        $journalDraftData = [
+                            'organization_id' => $orgId,
+                            'entry_date' => $allocationDate,
+                            'entry_type' => JournalEntry::TYPE_PAYMENT,
+                            'reference' => $receipt->receipt_number,
+                            'description' => "Pelunasan & Kelebihan Pembayaran Tagihan {$invoice->receivable_number} - {$invoice->counterparty->name}",
+                            'lines' => [
+                                [
+                                    'account_id' => $bankAccountCoa->id,
+                                    'line_number' => 1,
+                                    'debit' => $totalCash->getAmount(),
+                                    'credit' => '0.00',
+                                    'description' => "Penerimaan bank (termasuk overpayment Rp {$overpaymentAmount->getAmount()}) untuk {$invoice->receivable_number}",
+                                    'bank_account_id' => $receipt->bank_account_id,
+                                    'counterparty_id' => $invoice->counterparty_id,
+                                ],
+                                [
+                                    'account_id' => $receivableAccount->id,
+                                    'line_number' => 2,
+                                    'debit' => '0.00',
+                                    'credit' => $allocatedAmount->getAmount(),
+                                    'description' => "Pelunasan pokok piutang tagihan {$invoice->receivable_number}",
+                                    'receivable_id' => $invoice->id,
+                                    'counterparty_id' => $invoice->counterparty_id,
+                                ],
+                                [
+                                    'account_id' => $unappliedCashAccount->id,
+                                    'line_number' => 3,
+                                    'debit' => '0.00',
+                                    'credit' => $overpaymentAmount->getAmount(),
+                                    'description' => "Titipan kas kelebihan pembayaran (Overpayment) {$receipt->receipt_number}",
+                                    'counterparty_id' => $invoice->counterparty_id,
+                                ],
                             ],
-                            [
-                                'account_id' => $receivableAccount->id,
-                                'line_number' => 2,
-                                'debit' => '0.00',
-                                'credit' => $allocatedAmount,
-                                'description' => "Pelunasan piutang tagihan {$invoice->receivable_number}",
+                        ];
+                    } else {
+                        // Standard 2-line Entry (Full or Partial Settlement):
+                        // Dr Bank (1120) = allocatedAmount
+                        // Cr Piutang (1210) = allocatedAmount
+                        $journalDraftData = [
+                            'organization_id' => $orgId,
+                            'entry_date' => $allocationDate,
+                            'entry_type' => JournalEntry::TYPE_PAYMENT,
+                            'reference' => $receipt->receipt_number,
+                            'description' => "Pelunasan tagihan {$invoice->receivable_number} via Bank - {$invoice->counterparty->name}",
+                            'lines' => [
+                                [
+                                    'account_id' => $bankAccountCoa->id,
+                                    'line_number' => 1,
+                                    'debit' => $allocatedAmount->getAmount(),
+                                    'credit' => '0.00',
+                                    'description' => "Penerimaan bank pelunasan tagihan {$invoice->receivable_number}",
+                                    'bank_account_id' => $receipt->bank_account_id,
+                                    'counterparty_id' => $invoice->counterparty_id,
+                                ],
+                                [
+                                    'account_id' => $receivableAccount->id,
+                                    'line_number' => 2,
+                                    'debit' => '0.00',
+                                    'credit' => $allocatedAmount->getAmount(),
+                                    'description' => "Pelunasan piutang tagihan {$invoice->receivable_number}",
+                                    'receivable_id' => $invoice->id,
+                                    'counterparty_id' => $invoice->counterparty_id,
+                                ],
                             ],
-                        ],
-                    ];
+                        ];
+                    }
                 }
 
-                // Maker of draft is receipt creator (or fallback user), Poster is the current allocating actor
-                $draftMaker = $receipt->created_by ? User::find($receipt->created_by) : null;
-                if (! $draftMaker || (int) $draftMaker->id === (int) $actor->id) {
-                    // If same user, find a designated system admin or supervisor for maker to preserve SoD
-                    $draftMaker = User::withoutGlobalScopes()
-                        ->where('id', '!=', $actor->id)
-                        ->where('is_active', true)
-                        ->first() ?? $actor;
-                }
+                // Canonical Lock Order Level 3: counterparty_credit_balances (only if overpayment credit will be created)
+                $preGeneratedCreditNumber = $overpaymentAmount->isPositive()
+                    ? $this->creditBalanceService->reserveCreditNumber($orgId, $allocationDate)
+                    : null;
+
+                // Canonical Lock Order Level 4: receivable_allocations (collision-safe sequential number)
+                $allocationNumber = $this->generateAllocationNumber($orgId, $allocationDate);
+
+                // Canonical Lock Order Level 5: receivable_ledger_entries
+                $this->subledgerService->lockLatestEntry($orgId, (int) $invoice->counterparty_id);
+
+                // Canonical Lock Order Level 6: fiscal_periods (with FOR UPDATE against TOCTOU)
+                $this->fiscalPeriodService->ensureDateInOpenPeriod($allocationDate, $orgId, lockForUpdate: true);
 
                 $draft = $this->postingService->createDraft($journalDraftData, $draftMaker);
                 $postedJournal = $this->postingService->post($draft, $actor);
-
-                // 5. Create Allocation Record
-                $allocationNumber = "ALLOC/{$orgId}/".Carbon::parse($allocationDate)->format('Y/m/').str_pad((string) (ReceivableAllocation::where('organization_id', $orgId)->count() + 1), 4, '0', STR_PAD_LEFT);
 
                 $allocation = ReceivableAllocation::create([
                     'organization_id' => $orgId,
@@ -230,11 +335,17 @@ class PaymentAllocationEngine
                     'business_transaction_id' => $receipt->business_transaction_id,
                     'journal_entry_id' => $postedJournal->id,
                     'allocation_number' => $allocationNumber,
+                    'idempotency_key' => $dto->idempotencyKey,
                     'allocation_date' => $allocationDate,
-                    'amount' => $allocatedAmount,
+                    'amount' => $allocatedAmount->getAmount(),
+                    'overpayment_amount' => $overpaymentAmount->getAmount(),
                     'allocation_type' => 'payment',
                     'status' => AllocationStatus::ALLOCATED,
-                    'notes' => $dto->notes ?? "Pelunasan penuh tagihan {$invoice->receivable_number}",
+                    'notes' => $dto->notes ?? ($overpaymentAmount->isPositive()
+                        ? "Pelunasan tagihan {$invoice->receivable_number} dengan kelebihan pembayaran Rp {$overpaymentAmount->getAmount()}"
+                        : ($allocatedAmount->equals($invoiceOutstanding)
+                            ? "Pelunasan penuh tagihan {$invoice->receivable_number}"
+                            : "Pembayaran sebagian tagihan {$invoice->receivable_number}")),
                     'created_by' => $actor->id,
                 ]);
 
@@ -248,58 +359,148 @@ class PaymentAllocationEngine
                     'leg_role' => JournalEntrySource::ROLE_PRIMARY,
                 ]);
 
-                // 6. Subledger Credit Update
+                // Subledger Credit Update (Strictly capped at allocatedAmount — never negative!)
                 $this->subledgerService->recordPaymentAllocation(
                     invoice: $invoice,
-                    amount: $allocatedAmount,
+                    amount: $allocatedAmount->getAmount(),
                     allocationDate: $allocationDate,
                     referenceNumber: $receipt->receipt_number,
                     journalEntryId: $postedJournal->id,
                     actor: $actor,
-                    notes: "Pelunasan tagihan {$invoice->receivable_number} via {$receipt->receipt_number}",
+                    notes: "Alokasi pembayaran tagihan {$invoice->receivable_number} via {$receipt->receipt_number}",
                     allocationId: $allocation->id
                 );
 
-                // 7. Update Invoice Balance & Status
-                $newPaid = bcadd((string) $invoice->paid_amount, $allocatedAmount, 2);
-                $invoice->paid_amount = $newPaid;
-                $invoice->outstanding_amount = '0.00';
-                $invoice->status = InvoiceStatus::PAID;
+                // Update Invoice Balance & Status Deterministically
+                $newPaid = Money::of($invoice->paid_amount)->add($allocatedAmount);
+                $newOutstanding = Money::of($invoice->original_amount)->subtract($newPaid);
+                if ($newOutstanding->isNegative()) {
+                    throw new InsufficientOutstandingAmountException(
+                        $allocatedAmount->getAmount(),
+                        $invoiceOutstanding->getAmount(),
+                        $invoice->receivable_number
+                    );
+                }
+
+                $invoice->paid_amount = $newPaid->getAmount();
+                $invoice->outstanding_amount = $newOutstanding->getAmount();
+                $invoice->status = $newOutstanding->isZero()
+                    ? InvoiceStatus::PAID
+                    : InvoiceStatus::PARTIALLY_PAID;
                 $invoice->save();
 
-                // 8. Update Payment Receipt Status
-                $receipt->unallocated_amount = '0.00';
-                $receipt->status = PaymentReceiptStatus::ALLOCATED;
+                // Update Payment Receipt Balances & Status
+                $consumed = $allocatedAmount->add($overpaymentAmount);
+                $newReceiptAllocated = Money::of($receipt->allocated_amount)->add($allocatedAmount);
+                $newReceiptOverpayment = Money::of($receipt->overpayment_amount)->add($overpaymentAmount);
+                $newReceiptUnallocated = $availableReceipt->subtract($consumed);
+
+                $receipt->allocated_amount = $newReceiptAllocated->getAmount();
+                $receipt->overpayment_amount = $newReceiptOverpayment->getAmount();
+                $receipt->unallocated_amount = $newReceiptUnallocated->getAmount();
+                $receipt->status = $newReceiptUnallocated->isZero()
+                    ? PaymentReceiptStatus::ALLOCATED
+                    : PaymentReceiptStatus::PARTIALLY_ALLOCATED;
+
                 if (! $receipt->counterparty_id) {
                     $receipt->counterparty_id = $invoice->counterparty_id;
+                }
+                if (! $receipt->gl_journal_entry_id) {
+                    $receipt->gl_journal_entry_id = $postedJournal->id;
                 }
                 $receipt->confirmed_by = $actor->id;
                 $receipt->confirmed_at = now();
                 $receipt->save();
 
+                // Atomically record Overpayment Credit Balance if excess exists
+                if ($overpaymentAmount->isPositive()) {
+                    $creditSourceJournalId = $isUnappliedCashSource
+                        ? ($glSourceState['journal_entry_id'] ?? $postedJournal->id)
+                        : $postedJournal->id;
+
+                    $this->creditBalanceService->recordFromOverpayment(
+                        receipt: $receipt,
+                        invoice: $invoice,
+                        allocation: $allocation,
+                        overpaymentAmount: $overpaymentAmount,
+                        creditDate: $allocationDate,
+                        journalEntryId: $creditSourceJournalId,
+                        actor: $actor,
+                        sourceAlreadyInGl: $isUnappliedCashSource,
+                        preGeneratedCreditNumber: $preGeneratedCreditNumber
+                    );
+                }
+
                 AuditService::log(
                     action: 'PAYMENT_ALLOCATED_TO_INVOICE',
                     modelType: ReceivableAllocation::class,
                     modelId: $allocation->id,
-                    newValues: $allocation->toArray(),
-                    notes: "Pembayaran {$receipt->receipt_number} berhasil dialokasikan penuh ke tagihan {$invoice->receivable_number}. Jurnal: {$postedJournal->entry_number}",
+                    newValues: array_merge($allocation->toArray(), [
+                        'invoice_status' => $invoice->status->value,
+                        'invoice_outstanding' => $invoice->outstanding_amount,
+                        'receipt_unallocated' => $receipt->unallocated_amount,
+                        'overpayment_amount' => $overpaymentAmount->getAmount(),
+                    ]),
+                    notes: "Pembayaran {$receipt->receipt_number} dialokasikan Rp {$allocatedAmount->getAmount()} ke tagihan {$invoice->receivable_number}"
+                        .($overpaymentAmount->isPositive() ? " (Overpayment Rp {$overpaymentAmount->getAmount()} dicatat ke Akun 2200)" : '')
+                        .". Jurnal: {$postedJournal->entry_number}",
                     userId: $actor->id,
                     organizationId: $orgId
                 );
 
-                return $allocation->fresh(['receivable', 'paymentReceipt', 'journalEntry']);
+                return $allocation->fresh(['receivable', 'paymentReceipt', 'journalEntry', 'generatedOverpaymentCredit']);
             });
         } catch (PaymentAmountMismatchException $e) {
-            $receipt = PaymentReceipt::withoutGlobalScopes()->find($dto->paymentReceiptId);
-            if ($receipt) {
-                $this->receiptService->markRequiresReview(
-                    $receipt,
-                    "AMOUNT_MISMATCH: Pembayaran Rp {$receipt->unallocated_amount} tidak cocok",
-                    $actor
-                );
+            if ($isExactModeOnly) {
+                $receipt = PaymentReceipt::withoutGlobalScopes()->find($dto->paymentReceiptId);
+                if ($receipt) {
+                    $this->receiptService->markRequiresReview(
+                        $receipt,
+                        "AMOUNT_MISMATCH: Pembayaran Rp {$receipt->unallocated_amount} tidak cocok",
+                        $actor
+                    );
+                }
             }
             throw $e;
         }
+    }
+
+    /**
+     * Convenience method for explicit partial payment allocation (P8.5).
+     */
+    public function allocatePartial(AllocatePaymentDTO $dto, User $actor): ReceivableAllocation
+    {
+        $partialDto = new AllocatePaymentDTO(
+            paymentReceiptId: $dto->paymentReceiptId,
+            invoiceId: $dto->invoiceId,
+            allocationDate: $dto->allocationDate,
+            notes: $dto->notes,
+            allocationAmount: $dto->allocationAmount,
+            allowPartial: true,
+            allowOverpayment: $dto->allowOverpayment,
+            idempotencyKey: $dto->idempotencyKey
+        );
+
+        return $this->allocate($partialDto, $actor);
+    }
+
+    /**
+     * Convenience method for explicit overpayment-enabled settlement (P8.5).
+     */
+    public function allocateWithOverpayment(AllocatePaymentDTO $dto, User $actor): ReceivableAllocation
+    {
+        $overpaymentDto = new AllocatePaymentDTO(
+            paymentReceiptId: $dto->paymentReceiptId,
+            invoiceId: $dto->invoiceId,
+            allocationDate: $dto->allocationDate,
+            notes: $dto->notes,
+            allocationAmount: $dto->allocationAmount,
+            allowPartial: $dto->allowPartial,
+            allowOverpayment: true,
+            idempotencyKey: $dto->idempotencyKey
+        );
+
+        return $this->allocate($overpaymentDto, $actor);
     }
 
     /**
