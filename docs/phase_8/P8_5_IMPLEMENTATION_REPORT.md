@@ -383,3 +383,121 @@ Execution timings on PostgreSQL 16.11:
 
 ---
 
+## 22. UNIT TEST RESULTS
+
+| Suite | Passed | Failed | Assertions | Duration |
+| :--- | :---: | :---: | :---: | :---: |
+| `Tests\Unit\PartialPaymentAndOverpaymentTest` | 10 | 0 | 83 | 3.68s |
+| `Tests\Unit\CreditBalanceServiceTest` | 9 | 0 | 41 | 3.78s |
+| `Tests\Unit\ReceivableAgingAndReconciliationTest` | 5 | 0 | 45 | 2.33s |
+| **Unit Total (P8.5)** | **24** | **0** | **169** | **9.79s** |
+
+---
+
+## 23. FEATURE TEST RESULTS
+
+| Suite | Passed | Failed | Assertions | Duration |
+| :--- | :---: | :---: | :---: | :---: |
+| `Tests\Feature\P85PartialOverpaymentCreditAgingApiTest` | 5 | 0 | 61 | 2.51s |
+
+Covers partial payment lifecycle & history, idempotent replay, overpayment compound journal & credit balance APIs, Maker-Checker 403, canonical `/api/v1/unapplied-cash/allocate-to-receivable`, unapplied receipt resolution (Condition B zero Bank debit), historical aging summary/detail, counterparty receivable balance, tenant isolation, RBAC 403 enforcement, fiscal period lock 409, and GL reconciliation.
+
+---
+
+## 24. POSTGRESQL INTEGRATION RESULTS
+
+Executed against live **PostgreSQL 16.11** (`maarif_keuangan`):
+
+| Suite | Passed | Failed | Assertions | Duration |
+| :--- | :---: | :---: | :---: | :---: |
+| `Tests\Feature\PostgreSqlP85ConcurrencyAndIntegrationTest` | 12 | 0 | 39 | 4.58s |
+
+Verified scenarios:
+1. Two-sided `FOR UPDATE` row locking across independent PostgreSQL PDO connections (`55P03` contention verified).
+2. Concurrent allocation to one invoice preventing over-allocation.
+3. Concurrent credit balance usage preventing double spend.
+4. Overpayment atomic accounting & PostgreSQL `chk_ccb_balance_formula` constraint.
+5. Zero second Bank debit across Condition B unapplied cash overpayment + downstream credit balance application (total Bank 1120 debits verified equal to original single deposit).
+6. Append-only ledger immutability + PostgreSQL `chk_cble_exactly_one_side` constraint.
+7. Allocation reversal consistency and GL balance restoration.
+8. Historical as-of aging reconstruction on PostgreSQL.
+9. Fiscal period lock blocking partial allocation (`ClosedFiscalPeriodException`).
+10. Cross-tenant allocation isolation (`CrossTenantPaymentAllocationException`).
+11. Atomic transaction rollback after GL posting failure (zero partial invoice/receipt/allocation/credit state).
+12. PostgreSQL partial unique index enforcement (`uk_alloc_org_idempotency` and `uk_ccb_org_source_alloc`).
+
+---
+
+## 25. FULL REGRESSION RESULTS
+
+Command: `php artisan test` (Phase 7 + P8.0 + P8.1 + P8.2 + P8.3 + P8.4 + P8.5)
+
+```text
+Result:     PASSED
+Tests:      558 passed, 0 failed, 0 errors, 0 skipped, 0 risky
+Assertions: 2,101
+Duration:   138.13s
+Database:   PostgreSQL 16.11 (live integration & concurrency) + SQLite in-memory (unit/feature)
+```
+
+---
+
+## 26. LARAVEL PINT RESULTS
+
+Command: `./vendor/bin/pint --test` across all P8.5 migrations, domain files, controllers, `routes/api.php`, and test suites.
+- **Result:** `{"tool":"pint","result":"passed"}` (zero style violations).
+
+---
+
+## 27. GIT STATUS AND DIFF
+
+- **Branch:** `main` (HEAD at `4de9fa6`, zero commits/pushes made).
+- **Modified tracked files:** 10 files (`919 insertions(+), 185 deletions(-)`).
+- **Untracked new files:** 30 files (2 migrations, 4 enums, 8 exceptions, 2 DTOs, 2 models, 4 services, 2 controllers, 5 test suites, 1 implementation report).
+
+---
+
+## 28. KNOWN LIMITATIONS & OPEN BUSINESS DECISIONS
+
+1. **Open Business Decision — Automatic Credit Carry-Forward Policy:** Credit balances are **never** automatically applied to subsequent invoices in P8.5; application always requires explicit authorized invocation with Maker-Checker and RBAC. Whether automatic carry-forward should ever be allowed remains an Open Business Decision for the Project Owner / Accounting Committee.
+2. **Deferred Dependency — Outbound Refund Execution:** `refundable_balance` is modeled structurally (`0.00` default) and isolated from `available_credit_balance`, but cash refund execution/disbursement to school bank accounts is deferred pending explicit refund policy and dual-approval authorization.
+3. **P8.6 Dependency — Automated Bank Statement Matching:** Matching bank statement narratives to invoices and enabling `RECEIVABLE_PAYMENT` in `AutoPostEligibilityPolicy` are intentionally deferred to P8.6.
+4. **P8.7 Dependency — Debt Waivers & Period-Close Blocker Integration:** `receivable_waivers` and blocking `FiscalPeriodService::closePeriod()` on subledger-to-GL discrepancies are scoped to P8.7.
+
+---
+
+## 29. P8.5 FINAL QUALITY GATE
+
+| Gate | Requirement | Status |
+| :--- | :--- | :---: |
+| Architecture | Sesuai approved P8.5 scope | **PASS** |
+| Partial Payment | Saldo dihitung benar | **PASS** |
+| Multiple Receipts | Tidak ada duplicate allocation | **PASS** |
+| Overpayment | Tidak menghasilkan negative receivable | **PASS** |
+| Credit Balance | Dapat ditelusuri dan aman | **PASS** |
+| Unapplied Payment | Tidak ada premature revenue | **PASS** |
+| Accounting | Tidak ada duplicate Bank debit | **PASS** |
+| Single Accounting Core | Tidak ada second engine | **PASS** |
+| Subledger | Append-only | **PASS** |
+| AR Aging | Akurat dan historical | **PASS** |
+| GL Reconciliation | Saldo konsisten | **PASS** |
+| Maker-Checker | Server-side enforced | **PASS** |
+| Tenant Isolation | No cross-tenant access | **PASS** |
+| Period Lock | Tidak dapat dilewati | **PASS** |
+| Idempotency | Tidak ada duplicate payment | **PASS** |
+| Concurrency | PostgreSQL verified | **PASS** |
+| Audit | Seluruh operasi dapat ditelusuri | **PASS** |
+| Regression | P7 dan P8.0–P8.4 tetap lulus | **PASS** |
+| Code Quality | Laravel Pint lulus | **PASS** |
+| Documentation | Evidence-based report lengkap | **PASS** |
+
+**FINAL VERDICT:** **PASS**
+
+---
+
+## 30. P8.6 READINESS & AUTHORIZATION REQUEST
+
+Subphase **P8.5** is complete, verified on live PostgreSQL 16.11, and backed by **558/558 passing regression tests (2,101 assertions)** and passing Laravel Pint checks. All P8.6+ capabilities remain untouched per the hard stop directive.
+
+We respectfully submit this report and request formal Project Owner Authorization to proceed to:
+**Phase 8, Subphase P8.6 — Bank Transaction Matching & Receivable Reconciliation.**
