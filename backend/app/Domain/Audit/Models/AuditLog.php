@@ -2,6 +2,7 @@
 
 namespace App\Domain\Audit\Models;
 
+use App\Domain\Audit\Exceptions\ImmutableAuditLogException;
 use App\Domain\Organization\Models\Organization;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Model;
@@ -12,6 +13,17 @@ class AuditLog extends Model
     public $timestamps = false;
 
     protected $table = 'audit_logs';
+
+    protected static function booted(): void
+    {
+        static::updating(function (): void {
+            throw new ImmutableAuditLogException('update');
+        });
+
+        static::deleting(function (): void {
+            throw new ImmutableAuditLogException('delete');
+        });
+    }
 
     protected $fillable = [
         'organization_id',
