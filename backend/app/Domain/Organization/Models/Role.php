@@ -7,7 +7,7 @@ use Spatie\Permission\Models\Role as SpatieRole;
 
 class Role extends SpatieRole
 {
-    // List of canonical system roles
+    // List of canonical system roles (technical/legacy roles preserved for backward compatibility)
     public const SUPER_ADMIN = 'SUPER_ADMIN';
 
     public const ACCOUNTING_ADMIN = 'ACCOUNTING_ADMIN';
@@ -21,6 +21,22 @@ class Role extends SpatieRole
     public const REPORT_VIEWER = 'REPORT_VIEWER';
 
     public const AUDITOR = 'AUDITOR';
+
+    // Canonical operational roles (3-user structure: Ketua, Sekretaris, Staff Keuangan)
+    public const KETUA = 'KETUA';
+
+    public const SEKRETARIS = 'SEKRETARIS';
+
+    public const STAFF_KEUANGAN = 'STAFF_KEUANGAN';
+
+    /**
+     * @var list<string>
+     */
+    public const OPERATIONAL_ROLES = [
+        self::KETUA,
+        self::SEKRETARIS,
+        self::STAFF_KEUANGAN,
+    ];
 
     protected $fillable = [
         'name',

@@ -128,5 +128,65 @@ class RbacSeeder extends Seeder
             'report.view', 'report.export',
             'audit.view',
         ]);
+
+        // 3. Canonical operational roles (LP Ma'arif NU PCNU Cilacap 3-User Model)
+
+        // KETUA (Executive Monitoring + Backup Checker: approve/post/reject, reports, audit read-only; zero Maker/Admin)
+        $ketua = Role::firstOrCreate([
+            'name' => Role::KETUA,
+            'guard_name' => 'sanctum',
+            'organization_id' => null,
+        ]);
+        $ketua->syncPermissions([
+            'coa.view',
+            'period.view',
+            'journal.view', 'journal.review', 'journal.approve', 'journal.post',
+            'receivable.view',
+            'fund.view', 'fund.approve',
+            'reconciliation.view', 'reconciliation.approve_exception',
+            'report.view', 'report.export',
+            'audit.view',
+        ]);
+
+        // SEKRETARIS (Primary Checker & Tenant Administrator; still strictly bound by DEC-002 Maker-Checker)
+        $sekretaris = Role::firstOrCreate([
+            'name' => Role::SEKRETARIS,
+            'guard_name' => 'sanctum',
+            'organization_id' => null,
+        ]);
+        $sekretaris->syncPermissions([
+            'organization.view',
+            'user.view', 'user.create', 'user.update', 'user.assign_role',
+            'coa.view', 'coa.manage',
+            'period.view', 'period.manage', 'period.close', 'period.reopen',
+            'master_data.view', 'master_data.manage',
+            'bank.view', 'bank.manage', 'bank.import', 'bank.normalize',
+            'classification.view', 'classification.review', 'classification.override',
+            'journal.view', 'journal.create', 'journal.review', 'journal.approve', 'journal.post', 'journal.reverse',
+            'receivable.view', 'receivable.create', 'receivable.allocate',
+            'fund.view', 'fund.manage', 'fund.allocate', 'fund.realize', 'fund.return', 'fund.approve', 'fund.reverse',
+            'reconciliation.view', 'reconciliation.execute', 'reconciliation.approve_exception',
+            'report.view', 'report.export',
+            'audit.view',
+        ]);
+
+        // STAFF_KEUANGAN (Full Operational Maker: zero approve, zero post, zero reverse, zero period close/reopen, zero user/audit)
+        $staffKeuangan = Role::firstOrCreate([
+            'name' => Role::STAFF_KEUANGAN,
+            'guard_name' => 'sanctum',
+            'organization_id' => null,
+        ]);
+        $staffKeuangan->syncPermissions([
+            'coa.view', 'coa.manage',
+            'period.view', 'period.manage',
+            'master_data.view', 'master_data.manage',
+            'bank.view', 'bank.manage', 'bank.import', 'bank.normalize',
+            'classification.view', 'classification.review', 'classification.override',
+            'journal.view', 'journal.create', 'journal.review',
+            'receivable.view', 'receivable.create', 'receivable.allocate',
+            'fund.view', 'fund.manage', 'fund.allocate', 'fund.realize', 'fund.return',
+            'reconciliation.view', 'reconciliation.execute',
+            'report.view', 'report.export',
+        ]);
     }
 }

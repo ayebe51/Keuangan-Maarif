@@ -126,18 +126,20 @@ class BusinessTransactionPostingController extends Controller
 
     /**
      * Executes batch automated posting for eligible classified transactions.
-     * Requires journal.post permission and ACCOUNTING_ADMIN role.
+     * Requires journal.post permission and ACCOUNTING_ADMIN or SEKRETARIS role.
      */
     public function autoPostBatch(Request $request, AutoPostExecutionCoordinator $autoPostCoordinator): JsonResponse
     {
         $user = $request->user();
 
         $hasPost = $this->hasPermission($user, 'journal.post');
-        $isAdmin = $user->isSuperAdmin() || (method_exists($user, 'hasRole') && $user->hasRole('ACCOUNTING_ADMIN'));
+        $isAdmin = $user->isSuperAdmin()
+            || (method_exists($user, 'hasAnyRole') && $user->hasAnyRole(['ACCOUNTING_ADMIN', 'SEKRETARIS']))
+            || (method_exists($user, 'hasRole') && ($user->hasRole('ACCOUNTING_ADMIN') || $user->hasRole('SEKRETARIS')));
 
         if (! $hasPost || (! $isAdmin && ! $user->isSuperAdmin())) {
             return response()->json([
-                'message' => 'Akses ditolak: Anda memerlukan izin journal.post dan role ACCOUNTING_ADMIN untuk mengeksekusi batch auto-post.',
+                'message' => 'Akses ditolak: Anda memerlukan izin journal.post dan role SEKRETARIS atau ACCOUNTING_ADMIN untuk mengeksekusi batch auto-post.',
             ], 403);
         }
 
