@@ -92,7 +92,7 @@ class ReportCoreLedgerTest extends TestCase
 
         $this->giro308 = BankAccount::withoutGlobalScopes()
             ->where('organization_id', $this->orgA->id)
-            ->where('account_number', '0106-01-000308-30-8')
+            ->where('account_number', '010601003863308')
             ->firstOrFail();
 
         $this->periodFeb = FiscalPeriod::create([

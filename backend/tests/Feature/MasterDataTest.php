@@ -85,7 +85,7 @@ class MasterDataTest extends TestCase
         $accounts = BankAccount::where('organization_id', $this->orgA->id)->get();
         $this->assertCount(4, $accounts);
 
-        $giro308 = $accounts->firstWhere('account_number', '0106-01-000308-30-8');
+        $giro308 = $accounts->firstWhere('account_number', '010601003863308');
         $this->assertNotNull($giro308);
         $this->assertEquals(BankAccount::TYPE_GIRO, $giro308->type);
         $this->assertNotNull($giro308->account_id);

@@ -68,7 +68,7 @@ class ReconciliationRbacAuthorizationTest extends TestCase
         $this->auditorA = $this->createUser('aud-rbac@test.org', Role::AUDITOR, $this->orgA->id);
         $this->reconcilerB = $this->createUser('rec-b-rbac@test.org', Role::RECONCILER, $this->orgB->id);
 
-        $this->giro308 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('account_number', '0106-01-000308-30-8')->firstOrFail();
+        $this->giro308 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('account_number', '010601003863308')->firstOrFail();
         $this->periodMar = FiscalPeriod::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('code', '2026-03')->firstOrFail();
     }
 

@@ -85,7 +85,7 @@ class FundCommitmentLifecycleTest extends TestCase
         $this->adminB = $this->createUser('admin-p93-b@test.org', Role::ACCOUNTING_ADMIN, $this->orgB->id);
 
         $acc2110 = Account::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('code', '2110')->firstOrFail();
-        $this->giro304 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('account_number', '0106-01-000304-30-0')->firstOrFail();
+        $this->giro304 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('account_number', '010601002332304')->firstOrFail();
         $this->periodA = FiscalPeriod::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->firstOrFail();
 
         $this->fk2mi = Counterparty::create([

@@ -49,8 +49,8 @@ class P145IdempotentBankImportTest extends TestCase
         $this->org = Organization::where('code', 'LP-MAARIF-CLP')->firstOrFail();
         $this->superAdmin = User::where('email', 'superadmin@maarif.org')->firstOrFail();
         $this->admin = User::where('email', 'admin@maarif-cilacap.org')->firstOrFail();
-        $this->account308 = BankAccount::where('account_number', '0106-01-000308-30-8')->firstOrFail();
-        $this->account304 = BankAccount::where('account_number', '0106-01-000304-30-0')->firstOrFail();
+        $this->account308 = BankAccount::where('account_number', '010601003863308')->firstOrFail();
+        $this->account304 = BankAccount::where('account_number', '010601002332304')->firstOrFail();
     }
 
     protected function tearDown(): void

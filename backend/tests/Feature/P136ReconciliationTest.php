@@ -86,19 +86,19 @@ class P136ReconciliationTest extends TestCase
         $this->assertSame(0, $v['period_close_guard']['unreconciled_bank_accounts_count']);
 
         // Verify exact statement vs book parity across all 4 accounts
-        $giro308 = $v['accounts']['0106-01-000308-30-8'];
+        $giro308 = $v['accounts']['010601003863308'];
         $this->assertSame('102043930.20', $giro308['bank_balance']);
         $this->assertSame('102043930.20', $giro308['book_balance']);
         $this->assertSame('0.00', $giro308['unexplained_difference']);
         $this->assertSame(3, $giro308['reconciled_rows']);
 
-        $giro304 = $v['accounts']['0106-01-000304-30-0'];
+        $giro304 = $v['accounts']['010601002332304'];
         $this->assertSame('672378216.00', $giro304['bank_balance']);
         $this->assertSame('672378216.00', $giro304['book_balance']);
         $this->assertSame('0.00', $giro304['unexplained_difference']);
         $this->assertSame(87, $giro304['reconciled_rows']);
 
-        $tab538 = $v['accounts']['0106-01-000538-53-8'];
+        $tab538 = $v['accounts']['010601006013538'];
         $this->assertSame('494968241.80', $tab538['bank_balance']);
         $this->assertSame('494968241.80', $tab538['book_balance']);
         $this->assertSame('0.00', $tab538['unexplained_difference']);

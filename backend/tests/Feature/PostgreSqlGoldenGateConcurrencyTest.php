@@ -178,12 +178,12 @@ class PostgreSqlGoldenGateConcurrencyTest extends TestCase
         }
 
         // Bank Accounts (Two distinct accounts for transfer testing)
-        $bankA = DB::connection('pgsql')->table('bank_accounts')->where('organization_id', $org->id)->where('account_number', '0106-01-000308-30-8')->first();
+        $bankA = DB::connection('pgsql')->table('bank_accounts')->where('organization_id', $org->id)->where('account_number', '010601003863308')->first();
         if (! $bankA) {
             $bankAId = DB::connection('pgsql')->table('bank_accounts')->insertGetId([
                 'organization_id' => $org->id,
                 'bank_name' => 'Bank BRI Giro 308',
-                'account_number' => '0106-01-000308-30-8',
+                'account_number' => '010601003863308',
                 'account_name' => 'LP MAARIF NU CILACAP (GIRO 308)',
                 'branch' => 'Cilacap',
                 'type' => 'giro',
@@ -196,12 +196,12 @@ class PostgreSqlGoldenGateConcurrencyTest extends TestCase
             $bankAId = $bankA->id;
         }
 
-        $bankB = DB::connection('pgsql')->table('bank_accounts')->where('organization_id', $org->id)->where('account_number', '0106-01-000304-30-0')->first();
+        $bankB = DB::connection('pgsql')->table('bank_accounts')->where('organization_id', $org->id)->where('account_number', '010601002332304')->first();
         if (! $bankB) {
             $bankBId = DB::connection('pgsql')->table('bank_accounts')->insertGetId([
                 'organization_id' => $org->id,
                 'bank_name' => 'Bank BRI Giro 304',
-                'account_number' => '0106-01-000304-30-0',
+                'account_number' => '010601002332304',
                 'account_name' => 'LP MAARIF NU CILACAP (GIRO 304)',
                 'branch' => 'Cilacap',
                 'type' => 'giro',

@@ -101,8 +101,8 @@ class P146FullBackendE2ELifecycleTest extends TestCase
         TenantContext::setTenantId($this->org->id);
 
         $this->kasTunai = BankAccount::where('account_number', 'KAS-TUNAI-01')->firstOrFail();
-        $this->giro308 = BankAccount::where('account_number', '0106-01-000308-30-8')->firstOrFail();
-        $this->giro304 = BankAccount::where('account_number', '0106-01-000304-30-0')->firstOrFail();
+        $this->giro308 = BankAccount::where('account_number', '010601003863308')->firstOrFail();
+        $this->giro304 = BankAccount::where('account_number', '010601002332304')->firstOrFail();
 
         $this->acc1110 = Account::where('code', '1110')->firstOrFail();
         $this->acc1120 = Account::where('code', '1120')->firstOrFail();

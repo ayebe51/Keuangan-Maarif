@@ -143,7 +143,7 @@ class AdversarialFundSecurityTest extends TestCase
         $this->acc2120 = Account::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('code', '2120')->firstOrFail();
         $this->acc2200 = Account::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('code', '2200')->firstOrFail();
 
-        $this->giro304 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('account_number', '0106-01-000304-30-0')->firstOrFail();
+        $this->giro304 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->where('account_number', '010601002332304')->firstOrFail();
         $this->periodA = FiscalPeriod::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->firstOrFail();
 
         $accBankB = Account::create([

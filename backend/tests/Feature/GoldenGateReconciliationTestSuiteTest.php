@@ -118,9 +118,9 @@ class GoldenGateReconciliationTestSuiteTest extends TestCase
         $this->acc4100 = $this->account('4100');
         $this->acc5100 = $this->account('5100');
 
-        $this->giro308 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->org->id)->where('account_number', '0106-01-000308-30-8')->firstOrFail();
-        $this->giro304 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->org->id)->where('account_number', '0106-01-000304-30-0')->firstOrFail();
-        $this->tabungan538 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->org->id)->where('account_number', '0106-01-000538-53-8')->firstOrFail();
+        $this->giro308 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->org->id)->where('account_number', '010601003863308')->firstOrFail();
+        $this->giro304 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->org->id)->where('account_number', '010601002332304')->firstOrFail();
+        $this->tabungan538 = BankAccount::withoutGlobalScopes()->where('organization_id', $this->org->id)->where('account_number', '010601006013538')->firstOrFail();
 
         $this->periodFeb = FiscalPeriod::create([
             'organization_id' => $this->org->id,

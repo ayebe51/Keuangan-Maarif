@@ -71,9 +71,9 @@ class BankImportTest extends TestCase
         $this->adminB->assignRole(Role::findByName(Role::ACCOUNTING_ADMIN, 'sanctum'));
         TenantContext::setTenantId($this->orgA->id);
 
-        $this->account308 = BankAccount::where('account_number', '0106-01-000308-30-8')->firstOrFail();
-        $this->account304 = BankAccount::where('account_number', '0106-01-000304-30-0')->firstOrFail();
-        $this->account538 = BankAccount::where('account_number', '0106-01-000538-53-8')->firstOrFail();
+        $this->account308 = BankAccount::where('account_number', '010601003863308')->firstOrFail();
+        $this->account304 = BankAccount::where('account_number', '010601002332304')->firstOrFail();
+        $this->account538 = BankAccount::where('account_number', '010601006013538')->firstOrFail();
 
         $this->importService = app(BankImportService::class);
     }

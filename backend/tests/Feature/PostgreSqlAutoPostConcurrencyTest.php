@@ -11,6 +11,7 @@ use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Spatie\Permission\Models\Permission;
+use Tests\Support\PostgresTestCleanup;
 use Tests\TestCase;
 
 class PostgreSqlAutoPostConcurrencyTest extends TestCase
@@ -33,7 +34,7 @@ class PostgreSqlAutoPostConcurrencyTest extends TestCase
                 $dbName = $conn->selectOne('SELECT current_database() AS db')->db ?? '';
                 if ($dbName === 'maarif_keuangan_test') {
                     $orgId = $this->tempOrgId;
-                    \Tests\Support\PostgresTestCleanup::withoutImmutabilityTriggers($conn, function () use ($conn, $orgId) {
+                    PostgresTestCleanup::withoutImmutabilityTriggers($conn, function () use ($conn, $orgId) {
                         foreach ([
                             'audit_logs',
                             'journal_entry_sources',
@@ -211,7 +212,7 @@ class PostgreSqlAutoPostConcurrencyTest extends TestCase
             $bankAccountId = DB::connection('pgsql')->table('bank_accounts')->insertGetId([
                 'organization_id' => $org->id,
                 'bank_name' => 'Bank BRI',
-                'account_number' => '0106-01-000308-30-8',
+                'account_number' => '010601003863308',
                 'account_name' => 'LP MAARIF NU CILACAP',
                 'branch' => 'Cilacap',
                 'type' => 'giro',

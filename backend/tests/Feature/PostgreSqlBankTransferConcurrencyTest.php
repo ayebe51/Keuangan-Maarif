@@ -136,12 +136,12 @@ class PostgreSqlBankTransferConcurrencyTest extends TestCase
         }
 
         // Bank Accounts: BRI (id 1 or matching account_number) and BSI (id 4 or matching account_number)
-        $bankBri = DB::connection('pgsql')->table('bank_accounts')->where('organization_id', $org->id)->where('account_number', '0106-01-000308-30-8')->first();
+        $bankBri = DB::connection('pgsql')->table('bank_accounts')->where('organization_id', $org->id)->where('account_number', '010601003863308')->first();
         if (! $bankBri) {
             $bankBriId = DB::connection('pgsql')->table('bank_accounts')->insertGetId([
                 'organization_id' => $org->id,
                 'bank_name' => 'Bank BRI',
-                'account_number' => '0106-01-000308-30-8',
+                'account_number' => '010601003863308',
                 'account_name' => 'LP MAARIF NU CILACAP (GIRO 308)',
                 'branch' => 'Cilacap',
                 'type' => 'giro',

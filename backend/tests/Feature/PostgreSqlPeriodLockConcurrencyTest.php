@@ -171,7 +171,7 @@ class PostgreSqlPeriodLockConcurrencyTest extends TestCase
             $bankAccountId = DB::connection('pgsql')->table('bank_accounts')->insertGetId([
                 'organization_id' => $org->id,
                 'bank_name' => 'Bank BRI',
-                'account_number' => '0106-01-000308-30-8',
+                'account_number' => '010601003863308',
                 'account_name' => 'LP MAARIF NU CILACAP',
                 'branch' => 'Cilacap',
                 'type' => 'giro',

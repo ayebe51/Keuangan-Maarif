@@ -202,9 +202,9 @@ class P131GoldenJuli2026BaselineTest extends TestCase
         // Verify BankAccounts are linked cleanly to canonical COA 1110..1140
         $expectedBankCoa = [
             'KAS-TUNAI-01' => '1110',
-            '0106-01-000308-30-8' => '1120',
-            '0106-01-000304-30-0' => '1130',
-            '0106-01-000538-53-8' => '1140',
+            '010601003863308' => '1120',
+            '010601002332304' => '1130',
+            '010601006013538' => '1140',
         ];
         foreach ($expectedBankCoa as $accNum => $coaCode) {
             $bank = BankAccount::withoutGlobalScopes()

@@ -167,9 +167,9 @@ class PostgreSqlP136ReconciliationTest extends TestCase
         $this->assertSame(315, $result['verification']['counts']['reconciled_bank_transactions']);
         $this->assertTrue($result['verification']['period_close_guard']['is_ready']);
 
-        $this->assertSame('102043930.20', $result['verification']['accounts']['0106-01-000308-30-8']['bank_balance']);
-        $this->assertSame('672378216.00', $result['verification']['accounts']['0106-01-000304-30-0']['bank_balance']);
-        $this->assertSame('494968241.80', $result['verification']['accounts']['0106-01-000538-53-8']['bank_balance']);
+        $this->assertSame('102043930.20', $result['verification']['accounts']['010601003863308']['bank_balance']);
+        $this->assertSame('672378216.00', $result['verification']['accounts']['010601002332304']['bank_balance']);
+        $this->assertSame('494968241.80', $result['verification']['accounts']['010601006013538']['bank_balance']);
         $this->assertSame('96845917.00', $result['verification']['accounts']['KAS-TUNAI-01']['bank_balance']);
 
         // Idempotent replay on Live PostgreSQL
