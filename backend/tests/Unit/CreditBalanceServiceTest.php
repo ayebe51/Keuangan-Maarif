@@ -377,4 +377,363 @@ class CreditBalanceServiceTest extends TestCase
         $this->assertEquals('300000.00', (string) $lastLedger->credit_amount);
         $this->assertEquals('500000.00', (string) $lastLedger->running_balance);
     }
+
+    public function test_credit_balance_ledger_is_strictly_append_only_immutable(): void
+    {
+        $credit = $this->createOverpaymentCredit('1000000.00', '1200000.00');
+        $ledgerEntry = $credit->ledgerEntries()->first();
+
+        $this->expectException(ImmutableLedgerException::class);
+        $ledgerEntry->notes = 'Tampered note';
+        $ledgerEntry->save();
+    }
+
+    public function test_domain_separation_distinguishes_unapplied_cash_vs_overpayment_credit(): void
+    {
+        // 1. Overpayment credit: Rp 300.000
+        $this->createOverpaymentCredit('1000000.00', '1300000.00');
+
+        // 2. Unallocated receipt still in review: Rp 450.000
+        $unappliedReceipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
+            'organization_id' => $this->orgA->id,
+            'bank_account_id' => $this->bankAccount->id,
+            'receipt_date' => '2026-03-14',
+            'amount' => '450000.00',
+            'counterparty_id' => $this->schoolA->id,
+        ]), $this->maker);
+        $this->receiptService->markRequiresReview($unappliedReceipt, 'AMBIGUOUS_INVOICE', $this->checker);
+
+        $summary = $this->creditService->getCounterpartyCreditSummary($this->orgA->id, $this->schoolA->id);
+
+        $this->assertEquals('450000.00', $summary['unapplied_cash_amount']);
+        $this->assertEquals('300000.00', $summary['overpayment_credit_amount']);
+        $this->assertEquals('300000.00', $summary['available_credit_balance']);
+        $this->assertEquals('0.00', $summary['refundable_balance']);
+        $this->assertEquals('DEFERRED_OUT_OF_SCOPE_P85', $summary['refund_execution_status']);
+    }
+
+    public function test_unapplied_payment_resolution_requires_explicit_invoice_or_credit_park(): void
+    {
+        $invoice = $this->createIssuedInvoice($this->schoolA, '750000.00');
+
+        // Unidentified receipt in review queue
+        $receipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
+            'organization_id' => $this->orgA->id,
+            'bank_account_id' => $this->bankAccount->id,
+            'receipt_date' => '2026-03-11',
+            'amount' => '750000.00',
+            'payer_name' => 'NN / Transfer Tanpa Berita',
+        ]), $this->maker);
+        $this->receiptService->markRequiresReview($receipt, 'UNKNOWN_PAYER', $this->checker);
+
+        $result = $this->unappliedService->resolve(
+            new ResolveUnappliedPaymentDTO(
+                paymentReceiptId: $receipt->id,
+                counterpartyId: $this->schoolA->id,
+                invoiceId: $invoice->id,
+                resolutionDate: '2026-03-14',
+                allowPartial: true,
+                notes: 'Bukti transfer dikonfirmasi oleh Kepala SMK Ma\'arif 1 Kroya'
+            ),
+            $this->checker
+        );
+
+        $this->assertEquals('allocated_to_invoice', $result['resolution_type']);
+        $this->assertNotNull($result['allocation']);
+
+        $receipt->refresh();
+        $invoice->refresh();
+        $this->assertEquals(PaymentReceiptStatus::ALLOCATED, $receipt->status);
+        $this->assertEquals($this->schoolA->id, $receipt->counterparty_id);
+        $this->assertNull($receipt->review_reason);
+        $this->assertEquals(InvoiceStatus::PAID, $invoice->status);
+        $this->assertEquals('0.00', (string) $invoice->outstanding_amount);
+    }
+
+    public function test_credit_creation_does_not_self_approve_and_maker_checker_blocks_even_super_admin(): void
+    {
+        // Credit created by checker must NOT have approved_by == created_by
+        $credit = $this->createOverpaymentCredit('1000000.00', '1300000.00', approve: false);
+        $this->assertEquals($this->checker->id, $credit->created_by);
+        $this->assertNull($credit->approved_by);
+        $this->assertNull($credit->approved_at);
+
+        // Unapproved credit CANNOT be applied until explicit Checker approval (M-05 / Governance 2A)
+        $invoice2 = $this->createIssuedInvoice($this->schoolA, '500000.00');
+        $unapprovedBlocked = false;
+        try {
+            $this->creditService->applyToInvoice(
+                new ApplyCreditBalanceDTO($credit->id, $invoice2->id, '300000.00', '2026-03-15'),
+                $this->approver2
+            );
+        } catch (InvalidCreditBalanceUsageException) {
+            $unapprovedBlocked = true;
+        }
+        $this->assertTrue($unapprovedBlocked, 'Unapproved credit balance must be rejected until explicitly approved.');
+
+        // Even if creator is assigned SUPER_ADMIN, self-approval MUST be blocked (DEC-002)
+        $this->checker->assignRole(Role::SUPER_ADMIN);
+        $selfApproveBlocked = false;
+        try {
+            $this->creditService->approve($credit->id, $this->checker);
+        } catch (CreditBalanceSelfApplicationException) {
+            $selfApproveBlocked = true;
+        }
+        $this->assertTrue($selfApproveBlocked, 'Maker cannot self-approve credit balance even as SUPER_ADMIN.');
+
+        // Distinct approver succeeds
+        $approved = $this->creditService->approve($credit->id, $this->approver2);
+        $this->assertEquals($this->approver2->id, $approved->approved_by);
+        $this->assertNotNull($approved->approved_at);
+        $this->assertNotEquals($approved->created_by, $approved->approved_by);
+    }
+
+    public function test_historical_as_of_credit_balance_reconstructs_creation_application_and_reversal(): void
+    {
+        // Mar 10: Overpayment creates Rp 500.000 credit
+        $credit = $this->createOverpaymentCredit('1000000.00', '1500000.00');
+        $invoice2 = $this->createIssuedInvoice($this->schoolA, '500000.00', '2026-03-11', '2026-03-25');
+
+        // Mar 15: Apply Rp 300.000 credit to invoice2 (remaining 200k)
+        $alloc = $this->creditService->applyToInvoice(
+            new ApplyCreditBalanceDTO($credit->id, $invoice2->id, '300000.00', '2026-03-15'),
+            $this->approver2
+        );
+
+        // Mar 20: Reverse the Rp 300.000 application (restores back to 500k)
+        $this->allocationEngine->reverse($alloc->id, 'Reversal historical check', $this->approver2, '2026-03-20');
+
+        // As of Mar 09 (before creation): 0.00
+        $asOfMar09 = $this->creditService->reconstructCounterpartyCreditBalanceAsOf($this->orgA->id, $this->schoolA->id, '2026-03-09');
+        $this->assertEquals('0.00', $asOfMar09['total_available_credit_as_of']);
+
+        // As of Mar 12 (after creation, before application): 500.000
+        $asOfMar12 = $this->creditService->reconstructCounterpartyCreditBalanceAsOf($this->orgA->id, $this->schoolA->id, '2026-03-12');
+        $this->assertEquals('500000.00', $asOfMar12['total_available_credit_as_of']);
+        $this->assertEquals('500000.00', $asOfMar12['overpayment_credit_as_of']);
+
+        // As of Mar 17 (after 300k application, before reversal): 200.000
+        $asOfMar17 = $this->creditService->reconstructCounterpartyCreditBalanceAsOf($this->orgA->id, $this->schoolA->id, '2026-03-17');
+        $this->assertEquals('200000.00', $asOfMar17['total_available_credit_as_of']);
+
+        // As of Mar 22 (after reversal): 500.000 restored!
+        $asOfMar22 = $this->creditService->reconstructCounterpartyCreditBalanceAsOf($this->orgA->id, $this->schoolA->id, '2026-03-22');
+        $this->assertEquals('500000.00', $asOfMar22['total_available_credit_as_of']);
+    }
+
+    public function test_unapplied_credit_can_be_reversed_cleanly_restoring_payment_receipt(): void
+    {
+        $receipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
+            'organization_id' => $this->orgA->id,
+            'bank_account_id' => $this->bankAccount->id,
+            'receipt_date' => '2026-03-11',
+            'amount' => '600000.00',
+            'counterparty_id' => $this->schoolA->id,
+        ]), $this->maker);
+
+        $credit = $this->creditService->recordFromUnappliedReceipt(
+            paymentReceiptId: $receipt->id,
+            counterpartyId: $this->schoolA->id,
+            amount: '600000.00',
+            actor: $this->checker,
+            creditDate: '2026-03-12',
+            notes: 'Titipan dana belum ada tagihan'
+        );
+
+        $receipt->refresh();
+        $this->assertEquals('0.00', (string) $receipt->unallocated_amount);
+        $this->assertEquals(PaymentReceiptStatus::ALLOCATED, $receipt->status);
+
+        // Reverse unused unapplied credit -> restores receipt & reverses Condition A GL journal
+        $reversed = $this->creditService->reverseUnappliedCredit($credit->id, 'Koreksi salah park kredit', $this->approver2, '2026-03-14');
+        $this->assertEquals(CreditBalanceStatus::REVERSED, $reversed->status);
+        $this->assertEquals('0.00', (string) $reversed->available_amount);
+        $this->assertEquals('0.00', $this->creditService->reconstructAvailableBalance($reversed));
+
+        $receipt->refresh();
+        $this->assertEquals('600000.00', (string) $receipt->unallocated_amount);
+        $this->assertEquals('0.00', (string) $receipt->overpayment_amount);
+        $this->assertEquals(PaymentReceiptStatus::IDENTIFIED, $receipt->status);
+    }
+
+    public function test_h01_fail_closed_blocks_null_and_cross_tenant_creator_without_fallback(): void
+    {
+        $orgBUser = User::factory()->create(['organization_id' => $this->orgB->id, 'is_active' => true]);
+        $invoice = $this->createIssuedInvoice($this->schoolA, '500000.00');
+
+        // 1. Receipt with NULL created_by must fail closed on allocation (no cross-tenant fallback)
+        $nullReceipt = PaymentReceipt::create([
+            'organization_id' => $this->orgA->id,
+            'receipt_number' => 'REC-NULL-MAKER-1',
+            'bank_account_id' => $this->bankAccount->id,
+            'counterparty_id' => $this->schoolA->id,
+            'receipt_date' => '2026-03-11',
+            'amount' => '500000.00',
+            'allocated_amount' => '0.00',
+            'overpayment_amount' => '0.00',
+            'unallocated_amount' => '500000.00',
+            'status' => PaymentReceiptStatus::IDENTIFIED,
+            'created_by' => null,
+        ]);
+
+        $nullBlocked = false;
+        try {
+            $this->allocationEngine->allocate(new AllocatePaymentDTO($nullReceipt->id, $invoice->id, '2026-03-11'), $this->checker);
+        } catch (InactiveActorException) {
+            $nullBlocked = true;
+        }
+        $this->assertTrue($nullBlocked, 'Receipt with null created_by must fail closed.');
+
+        // 2. Receipt referencing a user from Org B must fail closed (no cross-tenant maker fabrication)
+        $crossTenantReceipt = PaymentReceipt::create([
+            'organization_id' => $this->orgA->id,
+            'receipt_number' => 'REC-XTENANT-MAKER-1',
+            'bank_account_id' => $this->bankAccount->id,
+            'counterparty_id' => $this->schoolA->id,
+            'receipt_date' => '2026-03-11',
+            'amount' => '500000.00',
+            'allocated_amount' => '0.00',
+            'overpayment_amount' => '0.00',
+            'unallocated_amount' => '500000.00',
+            'status' => PaymentReceiptStatus::IDENTIFIED,
+            'created_by' => $orgBUser->id,
+        ]);
+
+        $crossBlocked = false;
+        try {
+            $this->allocationEngine->allocate(new AllocatePaymentDTO($crossTenantReceipt->id, $invoice->id, '2026-03-11'), $this->checker);
+        } catch (InactiveActorException) {
+            $crossBlocked = true;
+        }
+        $this->assertTrue($crossBlocked, 'Receipt whose created_by belongs to another tenant must fail closed.');
+
+        // 3. CreditBalance with cross-tenant created_by must fail closed on applyToInvoice
+        $credit = $this->createOverpaymentCredit('1000000.00', '1300000.00');
+        $credit->created_by = $orgBUser->id;
+        $credit->save();
+
+        $creditCrossBlocked = false;
+        try {
+            $this->creditService->applyToInvoice(
+                new ApplyCreditBalanceDTO($credit->id, $invoice->id, '300000.00', '2026-03-15'),
+                $this->approver2
+            );
+        } catch (InactiveActorException) {
+            $creditCrossBlocked = true;
+        }
+        $this->assertTrue($creditCrossBlocked, 'Credit balance with cross-tenant created_by must fail closed.');
+    }
+
+    public function test_m02_rejects_partial_account_2200_gl_credit_coverage(): void
+    {
+        $invoice = $this->createIssuedInvoice($this->schoolA, '1000000.00');
+        $acc1120 = Account::where('organization_id', $this->orgA->id)->where('code', '1120')->firstOrFail();
+        $acc2200 = Account::where('organization_id', $this->orgA->id)->where('code', '2200')->firstOrFail();
+        $acc4100 = Account::where('organization_id', $this->orgA->id)->where('code', '4100')->firstOrFail();
+        $period = FiscalPeriod::where('organization_id', $this->orgA->id)->where('code', '2026-03')->firstOrFail();
+
+        // Compound Phase 7 journal: Dr 1120 1,000,000 / Cr 2200 400,000 / Cr 4100 600,000
+        // Account 2200 only holds 400k, NOT full receipt amount 1,000,000!
+        $posting = app(JournalPostingService::class);
+        $draft = $posting->createDraft([
+            'organization_id' => $this->orgA->id,
+            'entry_date' => '2026-03-10',
+            'entry_type' => JournalEntry::TYPE_RECEIPT,
+            'description' => 'Split 2200/4100 deposit',
+            'lines' => [
+                ['account_id' => $acc1120->id, 'debit' => '1000000.00', 'credit' => '0.00'],
+                ['account_id' => $acc2200->id, 'debit' => '0.00', 'credit' => '400000.00'],
+                ['account_id' => $acc4100->id, 'debit' => '0.00', 'credit' => '600000.00'],
+            ],
+        ], $this->maker);
+        $posted = $posting->post($draft, $this->checker);
+
+        $bt = BusinessTransaction::create([
+            'organization_id' => $this->orgA->id,
+            'fiscal_period_id' => $period->id,
+            'transaction_number' => 'BT-PARTIAL-2200-1',
+            'transaction_date' => '2026-03-10',
+            'transaction_type' => 'UNAPPLIED_CASH',
+            'direction' => 'IN',
+            'amount' => '1000000.00',
+            'description' => 'Partial 2200 deposit',
+            'target_account_id' => $acc2200->id,
+            'posted_journal_entry_id' => $posted->id,
+            'status' => 'posted',
+        ]);
+
+        $receipt = PaymentReceipt::create([
+            'organization_id' => $this->orgA->id,
+            'receipt_number' => 'REC-PARTIAL-2200-1',
+            'business_transaction_id' => $bt->id,
+            'bank_account_id' => $this->bankAccount->id,
+            'counterparty_id' => $this->schoolA->id,
+            'receipt_date' => '2026-03-10',
+            'amount' => '1000000.00',
+            'allocated_amount' => '0.00',
+            'overpayment_amount' => '0.00',
+            'unallocated_amount' => '1000000.00',
+            'status' => PaymentReceiptStatus::IDENTIFIED,
+            'created_by' => $this->maker->id,
+        ]);
+
+        $this->expectException(InvalidCreditBalanceUsageException::class);
+        $this->allocationEngine->allocate(new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-11'), $this->checker);
+    }
+
+    public function test_m03_idempotency_replay_rejects_mismatched_amount_on_allocate_and_unapplied_park(): void
+    {
+        $invoice = $this->createIssuedInvoice($this->schoolA, '1000000.00');
+        $receipt = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
+            'organization_id' => $this->orgA->id,
+            'bank_account_id' => $this->bankAccount->id,
+            'receipt_date' => '2026-03-10',
+            'amount' => '600000.00',
+            'counterparty_id' => $this->schoolA->id,
+        ]), $this->maker);
+
+        // 1. Allocate 300k with idempotency key
+        $this->allocationEngine->allocatePartial(
+            new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-10', null, '300000.00', true, false, 'idem-alloc-m03'),
+            $this->checker
+        );
+
+        // Replay same key with DIFFERENT amount (200k) MUST throw InvalidArgumentException
+        $allocMismatchRejected = false;
+        try {
+            $this->allocationEngine->allocatePartial(
+                new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-10', null, '200000.00', true, false, 'idem-alloc-m03'),
+                $this->checker
+            );
+        } catch (\InvalidArgumentException) {
+            $allocMismatchRejected = true;
+        }
+        $this->assertTrue($allocMismatchRejected, 'Idempotency replay with different allocation amount must be rejected.');
+
+        // 2. Park 200k unapplied credit with idempotency key
+        $this->creditService->recordFromUnappliedReceipt(
+            paymentReceiptId: $receipt->id,
+            counterpartyId: $this->schoolA->id,
+            amount: '200000.00',
+            actor: $this->checker,
+            creditDate: '2026-03-11',
+            idempotencyKey: 'idem-park-m03'
+        );
+
+        // Replay same key with DIFFERENT amount (100k) MUST throw InvalidCreditBalanceUsageException
+        $parkMismatchRejected = false;
+        try {
+            $this->creditService->recordFromUnappliedReceipt(
+                paymentReceiptId: $receipt->id,
+                counterpartyId: $this->schoolA->id,
+                amount: '100000.00',
+                actor: $this->checker,
+                creditDate: '2026-03-11',
+                idempotencyKey: 'idem-park-m03'
+            );
+        } catch (InvalidCreditBalanceUsageException) {
+            $parkMismatchRejected = true;
+        }
+        $this->assertTrue($parkMismatchRejected, 'Idempotency replay with different credit amount must be rejected.');
+    }
 }
