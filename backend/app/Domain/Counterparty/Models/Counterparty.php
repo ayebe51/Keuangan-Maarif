@@ -4,10 +4,12 @@ namespace App\Domain\Counterparty\Models;
 
 use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Traits\BelongsToTenant;
+use App\Domain\Receivable\Models\SchoolProfile;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\SoftDeletes;
 
 class Counterparty extends Model
@@ -67,5 +69,10 @@ class Counterparty extends Model
     public function aliases(): HasMany
     {
         return $this->hasMany(CounterpartyAlias::class, 'counterparty_id');
+    }
+
+    public function schoolProfile(): HasOne
+    {
+        return $this->hasOne(SchoolProfile::class, 'counterparty_id');
     }
 }

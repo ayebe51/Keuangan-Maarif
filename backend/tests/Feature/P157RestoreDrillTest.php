@@ -79,11 +79,15 @@ class P157RestoreDrillTest extends TestCase
         $this->assertTrue($drillPayload['cleaned_up']);
 
         // Verify schema, triggers, CHECK constraints, balanced GL, and R14/L3 cleanliness
+        $sourceMeta = $backupPayload['manifest']['metadata'] ?? [];
         $audit = $drillPayload['audit'];
-        $this->assertSame(56, (int) $audit['migrations_count']);
-        $this->assertSame(8, (int) $audit['enabled_triggers_count']);
+        $this->assertGreaterThanOrEqual(56, (int) $audit['migrations_count']);
+        $this->assertGreaterThanOrEqual(8, (int) $audit['enabled_triggers_count']);
+        $this->assertGreaterThanOrEqual(114, (int) $audit['check_constraints_count']);
+        $this->assertSame((int) ($sourceMeta['migrations_count'] ?? 0), (int) $audit['migrations_count']);
+        $this->assertSame((int) ($sourceMeta['enabled_triggers_count'] ?? 0), (int) $audit['enabled_triggers_count']);
         $this->assertSame(0, (int) $audit['disabled_triggers_count']);
-        $this->assertSame(114, (int) $audit['check_constraints_count']);
+        $this->assertSame((int) ($sourceMeta['check_constraints_count'] ?? 0), (int) $audit['check_constraints_count']);
         $this->assertSame('0.00', (string) $audit['trial_balance_variance']);
         $this->assertSame(0, (int) $audit['r14_l3_matches']);
 

@@ -21,6 +21,9 @@ class PostgresTestCleanup
         'audit_logs' => 'trg_audit_logs_immutable',
         'receivable_ledger_entries' => 'trg_receivable_ledger_entries_immutable',
         'credit_balance_ledger_entries' => 'trg_credit_balance_ledger_entries_immutable',
+        'school_student_enrollments' => 'trg_school_student_enrollments_locked_immutable',
+        'tuition_billing_batches' => 'trg_tuition_billing_batches_issued_immutable',
+        'tuition_billing_batch_items' => 'trg_tuition_billing_batch_items_issued_immutable',
     ];
 
     /**

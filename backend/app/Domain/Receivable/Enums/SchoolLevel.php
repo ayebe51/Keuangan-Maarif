@@ -7,6 +7,7 @@ enum SchoolLevel: string
     case ALL = 'ALL';
     case RA = 'RA';
     case MI = 'MI';
+    case SD = 'SD';
     case MTS = 'MTS';
     case SMP = 'SMP';
     case MA = 'MA';
@@ -19,6 +20,7 @@ enum SchoolLevel: string
             self::ALL => 'Semua Jenjang',
             self::RA => 'Raudhatul Athfal (RA)',
             self::MI => 'Madrasah Ibtidaiyah (MI)',
+            self::SD => 'Sekolah Dasar (SD)',
             self::MTS => 'Madrasah Tsanawiyah (MTs)',
             self::SMP => 'Sekolah Menengah Pertama (SMP)',
             self::MA => 'Madrasah Aliyah (MA)',
@@ -46,5 +48,32 @@ enum SchoolLevel: string
         }
 
         throw new \InvalidArgumentException("Jenjang sekolah tidak valid: {$value}");
+    }
+
+    public static function inferFromName(string $text): self
+    {
+        $haystack = strtoupper(trim($text));
+        if ($haystack === '') {
+            return self::ALL;
+        }
+
+        $patterns = [
+            '/\b(SMK|KEJURUAN)\b/' => self::SMK,
+            '/\b(SMA)\b/' => self::SMA,
+            '/\b(SMP)\b/' => self::SMP,
+            '/\b(MTS|TSANAWIYAH)\b/' => self::MTS,
+            '/\b(MI|MIS|IBTIDAIYAH)\b/' => self::MI,
+            '/\b(SD|SDI)\b/' => self::SD,
+            '/\b(MA|ALIYAH)\b/' => self::MA,
+            '/\b(RA|ATHFAL)\b/' => self::RA,
+        ];
+
+        foreach ($patterns as $regex => $level) {
+            if (preg_match($regex, $haystack) === 1) {
+                return $level;
+            }
+        }
+
+        return self::ALL;
     }
 }

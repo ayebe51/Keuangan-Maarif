@@ -8,6 +8,8 @@ use App\Domain\Operations\Services\PostgresBackupService;
 use App\Domain\Organization\Services\TenantContext;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\Console\Output\BufferedOutput;
 use Tests\TestCase;
 
@@ -63,10 +65,27 @@ class P156DatabaseBackupTest extends TestCase
         $this->assertFileExists($output['sha256_path']);
         $this->assertFileExists($output['manifest_path']);
         $this->assertGreaterThan(1024, (int) $output['manifest']['size_bytes']);
+        $prevDb = config('database.connections.pgsql.database');
+        Config::set('database.connections.pgsql.database', $pgTestDb);
+        DB::purge('pgsql');
+        $pgConn = DB::connection('pgsql');
+        $expectedMigrations = (int) $pgConn->table('migrations')->count();
+        $expectedTriggers = (int) ($pgConn->selectOne(
+            "SELECT COUNT(*) AS cnt FROM pg_trigger t JOIN pg_class cl ON t.tgrelid = cl.oid JOIN pg_namespace n ON cl.relnamespace = n.oid WHERE n.nspname = 'public' AND NOT t.tgisinternal AND t.tgenabled = 'O'"
+        )->cnt ?? 0);
+        $expectedChecks = (int) ($pgConn->selectOne(
+            "SELECT COUNT(*) AS cnt FROM pg_constraint con JOIN pg_namespace n ON con.connamespace = n.oid WHERE n.nspname = 'public' AND con.contype = 'c'"
+        )->cnt ?? 0);
+        Config::set('database.connections.pgsql.database', $prevDb);
+        DB::purge('pgsql');
+
         $this->assertSame($pgTestDb, $output['manifest']['database']);
-        $this->assertSame(56, (int) ($output['manifest']['metadata']['migrations_count'] ?? 0));
-        $this->assertSame(8, (int) ($output['manifest']['metadata']['enabled_triggers_count'] ?? 0));
-        $this->assertSame(114, (int) ($output['manifest']['metadata']['check_constraints_count'] ?? 0));
+        $this->assertGreaterThanOrEqual(56, (int) ($output['manifest']['metadata']['migrations_count'] ?? 0));
+        $this->assertGreaterThanOrEqual(8, (int) ($output['manifest']['metadata']['enabled_triggers_count'] ?? 0));
+        $this->assertGreaterThanOrEqual(114, (int) ($output['manifest']['metadata']['check_constraints_count'] ?? 0));
+        $this->assertSame($expectedMigrations, (int) ($output['manifest']['metadata']['migrations_count'] ?? 0));
+        $this->assertSame($expectedTriggers, (int) ($output['manifest']['metadata']['enabled_triggers_count'] ?? 0));
+        $this->assertSame($expectedChecks, (int) ($output['manifest']['metadata']['check_constraints_count'] ?? 0));
 
         // Verify-only command returns 0 for untampered backup
         $this->assertSame(0, Artisan::call('maarif:db:backup', [

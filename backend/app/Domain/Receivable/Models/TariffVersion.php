@@ -2,6 +2,7 @@
 
 namespace App\Domain\Receivable\Models;
 
+use App\Domain\Receivable\Enums\AffiliationStatus;
 use App\Domain\Receivable\Enums\SchoolLevel;
 use App\Domain\Receivable\Enums\TariffStatus;
 use App\Models\Organization;
@@ -21,6 +22,7 @@ class TariffVersion extends Model
         'organization_id',
         'billing_type_id',
         'school_level',
+        'affiliation_status',
         'amount',
         'effective_from',
         'effective_to',
@@ -44,6 +46,7 @@ class TariffVersion extends Model
         'version' => 'integer',
         'status' => TariffStatus::class,
         'school_level' => SchoolLevel::class,
+        'affiliation_status' => AffiliationStatus::class,
         'approved_at' => 'datetime',
         'activated_at' => 'datetime',
     ];
@@ -88,6 +91,13 @@ class TariffVersion extends Model
         $val = $schoolLevel instanceof SchoolLevel ? $schoolLevel->value : $schoolLevel;
 
         return $query->whereIn('school_level', [$val, SchoolLevel::ALL->value]);
+    }
+
+    public function scopeForAffiliationStatus(Builder $query, string|AffiliationStatus $affiliationStatus): Builder
+    {
+        $val = $affiliationStatus instanceof AffiliationStatus ? $affiliationStatus->value : $affiliationStatus;
+
+        return $query->whereIn('affiliation_status', [$val, AffiliationStatus::ALL->value]);
     }
 
     public function scopeForDate(Builder $query, string $date): Builder
