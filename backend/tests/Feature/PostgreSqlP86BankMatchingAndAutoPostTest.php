@@ -245,4 +245,150 @@ class PostgreSqlP86BankMatchingAndAutoPostTest extends TestCase
             'updated_at' => now(),
         ]);
     }
+
+    public function test_02_postgresql_end_to_end_exact_match_auto_post_and_subledger_reconciliation(): void
+    {
+        if (! $this->pgAvailable) {
+            $this->markTestSkipped('PostgreSQL not available.');
+        }
+
+        $f = $this->createIsolatedFixtures('e2e');
+        TenantContext::setTenantId($f['org']->id);
+
+        // Issue invoice Rp 852.000,00 -> GL Dr 1210 / Cr 4100
+        $invSvc = app(InvoiceService::class);
+        $draft = $invSvc->createDraft(new CreateInvoiceDTO(
+            organizationId: $f['org']->id,
+            counterpartyId: $f['school']->id,
+            bankAccountId: $f['bankAccount']->id,
+            receivableType: 'school_fee',
+            billingPeriod: '2026-03',
+            issueDate: '2026-03-01',
+            dueDate: '2026-03-20',
+            items: [new InvoiceItemDTO($f['billingType']->id, null, 'Iuran Rutin', 1, '852000.00')]
+        ), $f['operator']);
+        $sub = $invSvc->submitForApproval($draft, $f['operator']);
+        $app = $invSvc->approve($sub, $f['approver']);
+        $invoice = $invSvc->issue($app, $f['approver']);
+
+        // Incoming bank transfer quoting exact invoice number
+        $import = BankImport::create([
+            'organization_id' => $f['org']->id,
+            'bank_account_id' => $f['bankAccount']->id,
+            'filename' => 'bri_pg_p86.xlsx',
+            'format' => 'xlsx',
+            'file_hash' => hash('sha256', uniqid('pg86', true)),
+            'file_path' => 'imports/bri_pg_p86.xlsx',
+            'imported_by' => $f['operator']->id,
+            'status' => 'done',
+            'total_rows' => 1,
+            'imported_rows' => 1,
+        ]);
+
+        $bankTx = BankTransaction::create([
+            'organization_id' => $f['org']->id,
+            'bank_account_id' => $f['bankAccount']->id,
+            'bank_import_id' => $import->id,
+            'transaction_date' => '2026-03-10',
+            'value_date' => '2026-03-10',
+            'direction' => BankTransactionDirection::IN,
+            'amount' => '852000.00',
+            'description' => "TRF BRI {$invoice->receivable_number}",
+            'raw_counterparty_name' => $f['school']->name,
+            'counterparty_id' => $f['school']->id,
+            'fingerprint' => hash('sha256', uniqid('pgfp', true)),
+            'status' => BankTransactionStatus::UNMATCHED,
+            'classification_status' => ClassificationStatus::CLASSIFIED,
+        ]);
+
+        $bizTx = BusinessTransaction::create([
+            'organization_id' => $f['org']->id,
+            'transaction_number' => 'BT-PG86-'.uniqid(),
+            'bank_transaction_id' => $bankTx->id,
+            'fiscal_period_id' => $f['period']->id,
+            'transaction_date' => '2026-03-10',
+            'transaction_type' => 'RECEIVABLE_PAYMENT',
+            'direction' => 'IN',
+            'amount' => '852000.00',
+            'counterparty_id' => $f['school']->id,
+            'target_account_id' => $f['acc1210']->id,
+            'classification_status' => ClassificationStatus::CLASSIFIED,
+            'auto_post_eligible' => true,
+            'rule_snapshot' => [
+                'rule_id' => $f['rule']->id,
+                'version' => $f['rule']->version,
+                'approved_by' => $f['rule']->approved_by,
+            ],
+            'description' => "TRF BRI {$invoice->receivable_number}",
+            'status' => 'draft',
+        ]);
+        $bankTx->update(['business_transaction_id' => $bizTx->id]);
+
+        // Run deterministic match & auto-post on live PostgreSQL
+        $res = app(ReceivableBankMatchingService::class)->matchAndAutoPost($bizTx, true);
+        $this->assertEquals(ReceivableMatchStatus::EXACT_MATCH->value, $res['match_status']);
+        $this->assertTrue($res['auto_posted']);
+        $this->assertNotNull($res['journal_entry_id']);
+        $this->assertNotNull($res['allocation_id']);
+
+        // Verify posted_by IS NULL & posted_by_rule_id == rule->id on live PostgreSQL
+        $je = JournalEntry::findOrFail($res['journal_entry_id']);
+        $this->assertNull($je->posted_by);
+        $this->assertEquals($f['rule']->id, $je->posted_by_rule_id);
+
+        // Verify exact GL 1210 balance == 0.00 & GL 1120 balance == 852000.00 & subledger == 0.00
+        $arNet = DB::connection('pgsql')->table('journal_lines')
+            ->join('journal_entries', 'journal_entries.id', '=', 'journal_lines.journal_entry_id')
+            ->where('journal_lines.organization_id', $f['org']->id)
+            ->where('journal_lines.account_id', $f['acc1210']->id)
+            ->where('journal_entries.status', JournalEntry::STATUS_POSTED)
+            ->get()
+            ->reduce(fn (string $c, $l) => bcadd($c, bcsub((string) $l->debit, (string) $l->credit, 2), 2), '0.00');
+
+        $bankNet = DB::connection('pgsql')->table('journal_lines')
+            ->join('journal_entries', 'journal_entries.id', '=', 'journal_lines.journal_entry_id')
+            ->where('journal_lines.organization_id', $f['org']->id)
+            ->where('journal_lines.account_id', $f['acc1120']->id)
+            ->where('journal_entries.status', JournalEntry::STATUS_POSTED)
+            ->get()
+            ->reduce(fn (string $c, $l) => bcadd($c, bcsub((string) $l->debit, (string) $l->credit, 2), 2), '0.00');
+
+        $this->assertEquals('0.00', $arNet);
+        $this->assertEquals('852000.00', $bankNet);
+        $this->assertEquals(InvoiceStatus::PAID, $invoice->fresh()->status);
+        $this->assertEquals('0.00', app(ReceivableSubledgerService::class)->reconstructOutstandingBalance($invoice->fresh()));
+
+        // Second duplicate incoming tx referencing the NOW-PAID invoice MUST NOT auto-post!
+        $bizTx2 = BusinessTransaction::create([
+            'organization_id' => $f['org']->id,
+            'transaction_number' => 'BT-PG86-DUP-'.uniqid(),
+            'fiscal_period_id' => $f['period']->id,
+            'transaction_date' => '2026-03-11',
+            'transaction_type' => 'RECEIVABLE_PAYMENT',
+            'direction' => 'IN',
+            'amount' => '852000.00',
+            'counterparty_id' => $f['school']->id,
+            'target_account_id' => $f['acc1210']->id,
+            'classification_status' => ClassificationStatus::CLASSIFIED,
+            'auto_post_eligible' => true,
+            'rule_snapshot' => [
+                'rule_id' => $f['rule']->id,
+                'version' => $f['rule']->version,
+                'approved_by' => $f['rule']->approved_by,
+            ],
+            'description' => "TRF DUPLIKAT {$invoice->receivable_number}",
+            'status' => 'draft',
+        ]);
+
+        $res2 = app(ReceivableBankMatchingService::class)->matchAndAutoPost($bizTx2, true);
+        $this->assertEquals(ReceivableMatchStatus::AMBIGUOUS->value, $res2['match_status']);
+        $this->assertSame('INVOICE_NOT_ELIGIBLE', $res2['match_reason_code']);
+        $this->assertFalse($res2['auto_posted']);
+
+        // Coordinator retry on tx1 is idempotent ALREADY_POSTED
+        $replay = app(AutoPostExecutionCoordinator::class)->execute($bizTx->id);
+        $this->assertTrue($replay['success']);
+        $this->assertTrue($replay['is_duplicate']);
+        $this->assertSame(AutoPostDecisionOutcome::ALREADY_POSTED->value, $replay['outcome']);
+    }
 }
