@@ -643,4 +643,200 @@ class AdversarialReceivableSecurityTest extends TestCase
             $this->assertEquals('1000000.00', (string) $receipt->unallocated_amount);
         }
     }
+
+    /**
+     * RSK-16: Refund execution is strictly out-of-scope / blocked; refundable_amount is non-fillable and locked at 0.00.
+     */
+    public function test_rsk_16_refund_execution_blocked_and_refundable_amount_non_fillable(): void
+    {
+        $invoice = $this->issueInvoiceA($this->schoolA1, '1000000.00');
+        $receipt = $this->createReceiptA($this->schoolA1, '1250000.00');
+        $alloc = $this->allocationEngine->allocateWithOverpayment(
+            new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-10', null, null, false, true),
+            $this->checkerA
+        );
+
+        $credit = $alloc->generatedOverpaymentCredit;
+        $this->assertNotContains('refundable_amount', $credit->getFillable());
+
+        // Attempt mass assignment attack on refundable_amount
+        $credit->fill(['refundable_amount' => '250000.00']);
+        $credit->save();
+        $credit->refresh();
+        $this->assertEquals('0.00', (string) $credit->refundable_amount);
+
+        $summary = $this->creditService->getCounterpartyCreditSummary($this->orgA->id, $this->schoolA1->id);
+        $this->assertEquals('0.00', $summary['refundable_balance']);
+        $this->assertEquals('DEFERRED_OUT_OF_SCOPE_P85', $summary['refund_execution_status']);
+    }
+
+    /**
+     * RSK-17: Unapplied cash cannot be siphoned without verified GL 2200 posting and Maker-Checker credit approval.
+     */
+    public function test_rsk_17_unapplied_cash_requires_verified_2200_gl_and_checker_approval(): void
+    {
+        $inv1 = $this->issueInvoiceA($this->schoolA1, '1000000.00');
+        $inv2 = $this->issueInvoiceA($this->schoolA1, '500000.00');
+
+        // 1. Overpayment credit created by checkerA cannot be self-approved by checkerA or applied unapproved!
+        $receipt = $this->createReceiptA($this->schoolA1, '1300000.00');
+        $alloc = $this->allocationEngine->allocateWithOverpayment(
+            new AllocatePaymentDTO($receipt->id, $inv1->id, '2026-03-10', null, null, false, true),
+            $this->checkerA
+        );
+        $credit = $alloc->generatedOverpaymentCredit;
+
+        try {
+            $this->creditService->applyToInvoice(new ApplyCreditBalanceDTO($credit->id, $inv2->id, '300000.00', '2026-03-15'), $this->makerA);
+            $this->fail('Unapproved credit balance MUST NOT be applied to an invoice.');
+        } catch (InvalidCreditBalanceUsageException) {
+            $this->assertTrue(true);
+        }
+
+        try {
+            $this->creditService->approve($credit->id, $this->checkerA);
+            $this->fail('Creator of credit balance MUST NOT self-approve.');
+        } catch (CreditBalanceSelfApplicationException) {
+            $this->assertTrue(true);
+        }
+
+        // 2. Receipt backed by BT posted to Revenue 4100 (NOT 2200!) MUST be rejected
+        $accBank = Account::where('organization_id', $this->orgA->id)->where('code', '1120')->firstOrFail();
+        $accRev = Account::where('organization_id', $this->orgA->id)->where('code', '4100')->firstOrFail();
+        $posted4100 = $this->postingService->post(
+            $this->postingService->createDraft([
+                'organization_id' => $this->orgA->id,
+                'entry_date' => '2026-03-12',
+                'entry_type' => JournalEntry::TYPE_RECEIPT,
+                'description' => 'Posted to 4100 not 2200',
+                'lines' => [
+                    ['account_id' => $accBank->id, 'debit' => '500000.00', 'credit' => '0.00'],
+                    ['account_id' => $accRev->id, 'debit' => '0.00', 'credit' => '500000.00'],
+                ],
+            ], $this->makerA),
+            $this->checkerA
+        );
+        $btFake = BusinessTransaction::create([
+            'organization_id' => $this->orgA->id,
+            'fiscal_period_id' => $this->periodMarA->id,
+            'transaction_number' => 'BT-RSK17-FAKE',
+            'transaction_date' => '2026-03-12',
+            'transaction_type' => 'INCOME',
+            'direction' => 'IN',
+            'amount' => '500000.00',
+            'description' => 'Not in 2200',
+            'status' => 'posted',
+            'posted_journal_entry_id' => $posted4100->id,
+        ]);
+        $fakeReceipt = PaymentReceipt::create([
+            'organization_id' => $this->orgA->id,
+            'receipt_number' => 'RCP-RSK17-FAKE',
+            'business_transaction_id' => $btFake->id,
+            'bank_account_id' => $this->bankA->id,
+            'counterparty_id' => $this->schoolA1->id,
+            'receipt_date' => '2026-03-12',
+            'amount' => '500000.00',
+            'allocated_amount' => '0.00',
+            'overpayment_amount' => '0.00',
+            'unallocated_amount' => '500000.00',
+            'status' => PaymentReceiptStatus::IDENTIFIED,
+            'created_by' => $this->makerA->id,
+        ]);
+
+        $this->expectException(InvalidCreditBalanceUsageException::class);
+        $this->allocationEngine->allocate(new AllocatePaymentDTO($fakeReceipt->id, $inv2->id, '2026-03-12'), $this->checkerA);
+    }
+
+    /**
+     * RSK-18: Subledger-to-GL 1210 discrepancy is detected and blocks fiscal period close.
+     */
+    public function test_rsk_18_subledger_to_gl_1210_discrepancy_blocks_period_close(): void
+    {
+        $this->issueInvoiceA($this->schoolA1, '1000000.00');
+
+        $acc1210 = Account::where('organization_id', $this->orgA->id)->where('code', '1210')->firstOrFail();
+        $acc4100 = Account::where('organization_id', $this->orgA->id)->where('code', '4100')->firstOrFail();
+        $this->postingService->post(
+            $this->postingService->createDraft([
+                'organization_id' => $this->orgA->id,
+                'entry_date' => '2026-03-15',
+                'entry_type' => JournalEntry::TYPE_ADJUSTMENT,
+                'description' => 'Unlinked 1210 drift',
+                'lines' => [
+                    ['account_id' => $acc1210->id, 'debit' => '12345.67', 'credit' => '0.00'],
+                    ['account_id' => $acc4100->id, 'debit' => '0.00', 'credit' => '12345.67'],
+                ],
+            ], $this->makerA),
+            $this->checkerA
+        );
+
+        $recon = $this->reconciliationService->reconcile($this->orgA->id);
+        $this->assertEquals('DISCREPANCY_DETECTED', $recon['reconciliation_status']);
+        $this->assertEquals('12345.67', $recon['receivable_reconciliation']['discrepancy']);
+
+        $this->expectException(SubledgerGlDiscrepancyException::class);
+        $this->fiscalPeriodService->closePeriod($this->periodMarA, $this->checkerA);
+    }
+
+    /**
+     * RSK-19: Monetary precision via Money/BCMath prevents penny-shaving and floating-point drift.
+     */
+    public function test_rsk_19_monetary_precision_avoids_floating_point_drift(): void
+    {
+        $sum = Money::zero();
+        for ($i = 0; $i < 100; $i++) {
+            $sum = $sum->add(Money::of('0.10'))->add(Money::of('0.20'));
+        }
+        $this->assertEquals('30.00', $sum->getAmount());
+
+        // Invoice with exact fractional cents: 333333.33 + 333333.33 + 333333.34 = 1000000.00
+        $invoice = $this->issueInvoiceA($this->schoolA1, '1000000.00');
+        foreach (['333333.33', '333333.33', '333333.34'] as $idx => $amt) {
+            $r = $this->createReceiptA($this->schoolA1, $amt, '2026-03-1'.($idx + 1));
+            $this->allocationEngine->allocatePartial(new AllocatePaymentDTO($r->id, $invoice->id, '2026-03-1'.($idx + 1)), $this->checkerA);
+        }
+
+        $invoice->refresh();
+        $this->assertEquals('0.00', (string) $invoice->outstanding_amount);
+        $this->assertEquals('1000000.00', (string) $invoice->paid_amount);
+        $this->assertEquals('0.00', $this->reconciliationService->reconcile($this->orgA->id)['receivable_reconciliation']['discrepancy']);
+    }
+
+    /**
+     * RSK-20: Append-only immutability on ReceivableLedgerEntry & CreditBalanceLedgerEntry + AuditLog lineage.
+     */
+    public function test_rsk_20_subledgers_are_strictly_immutable_and_audit_trail_is_complete(): void
+    {
+        $invoice = $this->issueInvoiceA($this->schoolA1, '1000000.00');
+        $receipt = $this->createReceiptA($this->schoolA1, '1200000.00');
+        $this->allocationEngine->allocateWithOverpayment(
+            new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-10', null, null, false, true),
+            $this->checkerA
+        );
+
+        $rle = ReceivableLedgerEntry::firstOrFail();
+        $cble = CreditBalanceLedgerEntry::firstOrFail();
+
+        // Update and delete attempts on both append-only subledgers MUST throw ImmutableLedgerException
+        foreach ([
+            fn () => $rle->update(['debit_amount' => '0.00']),
+            fn () => $rle->delete(),
+            fn () => $cble->update(['credit_amount' => '0.00']),
+            fn () => $cble->delete(),
+        ] as $tamper) {
+            try {
+                $tamper();
+                $this->fail('Append-only ledger mutation MUST throw ImmutableLedgerException.');
+            } catch (ImmutableLedgerException) {
+                $this->assertTrue(true);
+            }
+        }
+
+        // Verify AuditLog recorded complete lifecycle provenance
+        $actions = AuditLog::where('organization_id', $this->orgA->id)->pluck('action')->all();
+        $this->assertContains('INVOICE_ISSUED', $actions);
+        $this->assertContains('PAYMENT_ALLOCATED_TO_INVOICE', $actions);
+        $this->assertContains('RECEIVABLE_SUBLEDGER_ENTRY_RECORDED', $actions);
+        $this->assertContains('RECEIVABLE_SUBLEDGER_PAYMENT_ALLOCATED', $actions);
+    }
 }
