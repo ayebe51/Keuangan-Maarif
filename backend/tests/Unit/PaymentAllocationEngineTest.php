@@ -6,6 +6,7 @@ use App\Domain\Accounting\Models\Account;
 use App\Domain\Accounting\Models\FiscalPeriod;
 use App\Domain\Accounting\Models\JournalEntry;
 use App\Domain\Accounting\Models\JournalEntrySource;
+use App\Domain\Accounting\Services\JournalPostingService;
 use App\Domain\Bank\Models\BankAccount;
 use App\Domain\Classification\Models\BusinessTransaction;
 use App\Domain\Counterparty\Models\Counterparty;
@@ -251,9 +252,24 @@ class PaymentAllocationEngineTest extends TestCase
     {
         $invoice = $this->createIssuedInvoice('1000000.00');
 
+        $accBank = Account::where('organization_id', $this->orgA->id)->where('code', '1120')->firstOrFail();
         $accUnapplied = Account::where('organization_id', $this->orgA->id)->where('code', '2200')->firstOrFail();
 
-        // BusinessTransaction representing unapplied cash already posted in Phase 7
+        // Post actual Phase 7 Unapplied Cash Journal: Dr 1120 Bank / Cr 2200 Unapplied Cash
+        $postingService = app(JournalPostingService::class);
+        $unappliedDraft = $postingService->createDraft([
+            'organization_id' => $this->orgA->id,
+            'entry_date' => '2026-03-08',
+            'entry_type' => JournalEntry::TYPE_RECEIPT,
+            'description' => 'Phase 7 Unapplied Cash Posting 1M',
+            'lines' => [
+                ['account_id' => $accBank->id, 'debit' => '1000000.00', 'credit' => '0.00'],
+                ['account_id' => $accUnapplied->id, 'debit' => '0.00', 'credit' => '1000000.00'],
+            ],
+        ], $this->maker);
+        $unappliedPosted = $postingService->post($unappliedDraft, $this->checker);
+
+        // BusinessTransaction representing unapplied cash actually posted to Account 2200 in Phase 7
         $businessTx = BusinessTransaction::create([
             'organization_id' => $this->orgA->id,
             'fiscal_period_id' => $this->fiscalPeriod->id,
@@ -264,7 +280,17 @@ class PaymentAllocationEngineTest extends TestCase
             'amount' => '1000000.00',
             'description' => 'Penerimaan dana belum teridentifikasi',
             'target_account_id' => $accUnapplied->id,
+            'posted_journal_entry_id' => $unappliedPosted->id,
             'status' => 'posted',
+        ]);
+
+        JournalEntrySource::create([
+            'organization_id' => $this->orgA->id,
+            'journal_entry_id' => $unappliedPosted->id,
+            'source_type' => JournalEntrySource::TYPE_BUSINESS_TRANSACTION,
+            'source_id' => $businessTx->id,
+            'business_transaction_id' => $businessTx->id,
+            'leg_role' => JournalEntrySource::ROLE_PRIMARY,
         ]);
 
         $receipt = PaymentReceipt::create([
