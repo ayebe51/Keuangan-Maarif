@@ -944,4 +944,377 @@ class CreditBalanceService
             return $lockedCredit->fresh(['counterparty', 'sourcePaymentReceipt', 'ledgerEntries']);
         });
     }
+
+    /**
+     * Reconstructs available balance strictly from append-only credit_balance_ledger_entries
+     * effective on or before $asOfDate (point-in-time Account 2200 credit subledger correctness).
+     */
+    public function reconstructAvailableBalance(CounterpartyCreditBalance $credit, ?string $asOfDate = null): string
+    {
+        $query = CreditBalanceLedgerEntry::withoutGlobalScopes()
+            ->with('journalEntry:id,status')
+            ->where('organization_id', (int) $credit->organization_id)
+            ->where('credit_balance_id', $credit->id)
+            ->orderBy('entry_date')
+            ->orderBy('id');
+
+        if ($asOfDate !== null) {
+            $query->where('entry_date', '<=', $asOfDate);
+        }
+
+        $credits = '0.00';
+        $debits = '0.00';
+
+        foreach ($query->get() as $entry) {
+            if ($entry->journalEntry && $entry->journalEntry->status === JournalEntry::STATUS_DRAFT) {
+                continue;
+            }
+            $credits = bcadd($credits, (string) $entry->credit_amount, 2);
+            $debits = bcadd($debits, (string) $entry->debit_amount, 2);
+        }
+
+        $balance = bcsub($credits, $debits, 2);
+
+        return bccomp($balance, '0.00', 2) < 0 ? '0.00' : $balance;
+    }
+
+    /**
+     * Reconstructs historical Account 2200 counterparty credit balance as of a cutoff date,
+     * derived strictly from append-only credit_balance_ledger_entries with entry_date <= $asOfDate.
+     *
+     * @return array{
+     *     organization_id: int,
+     *     counterparty_id: int,
+     *     as_of_date: string,
+     *     overpayment_credit_as_of: string,
+     *     unapplied_credit_as_of: string,
+     *     total_available_credit_as_of: string,
+     *     credits: list<array{credit_balance_id: int, credit_number: string, credit_type: string, available_as_of: string}>
+     * }
+     */
+    public function reconstructCounterpartyCreditBalanceAsOf(int $organizationId, int $counterpartyId, string $asOfDate): array
+    {
+        if (TenantContext::hasTenant() && (int) TenantContext::getTenantId() !== $organizationId) {
+            throw new CrossTenantViolationException("Cross-tenant access denied for organization #{$organizationId}.");
+        }
+
+        $entries = CreditBalanceLedgerEntry::withoutGlobalScopes()
+            ->with(['creditBalance:id,credit_number,credit_type', 'journalEntry:id,status'])
+            ->where('organization_id', $organizationId)
+            ->where('counterparty_id', $counterpartyId)
+            ->where('entry_date', '<=', $asOfDate)
+            ->orderBy('entry_date')
+            ->orderBy('id')
+            ->get();
+
+        $byCredit = [];
+        foreach ($entries as $entry) {
+            if ($entry->journalEntry && $entry->journalEntry->status === JournalEntry::STATUS_DRAFT) {
+                continue;
+            }
+            $cbId = (int) $entry->credit_balance_id;
+            if (! isset($byCredit[$cbId])) {
+                $byCredit[$cbId] = [
+                    'credit_balance_id' => $cbId,
+                    'credit_number' => $entry->creditBalance?->credit_number ?? "CRD-{$cbId}",
+                    'credit_type' => $entry->creditBalance?->credit_type?->value ?? CreditBalanceType::OVERPAYMENT_CREDIT->value,
+                    'credits' => '0.00',
+                    'debits' => '0.00',
+                ];
+            }
+            $byCredit[$cbId]['credits'] = bcadd($byCredit[$cbId]['credits'], (string) $entry->credit_amount, 2);
+            $byCredit[$cbId]['debits'] = bcadd($byCredit[$cbId]['debits'], (string) $entry->debit_amount, 2);
+        }
+
+        $overpaymentTotal = '0.00';
+        $unappliedTotal = '0.00';
+        $totalAvailable = '0.00';
+        $details = [];
+
+        foreach ($byCredit as $row) {
+            $bal = bcsub($row['credits'], $row['debits'], 2);
+            if (bccomp($bal, '0.00', 2) <= 0) {
+                continue;
+            }
+            $totalAvailable = bcadd($totalAvailable, $bal, 2);
+            if ($row['credit_type'] === CreditBalanceType::OVERPAYMENT_CREDIT->value) {
+                $overpaymentTotal = bcadd($overpaymentTotal, $bal, 2);
+            } else {
+                $unappliedTotal = bcadd($unappliedTotal, $bal, 2);
+            }
+            $details[] = [
+                'credit_balance_id' => $row['credit_balance_id'],
+                'credit_number' => $row['credit_number'],
+                'credit_type' => $row['credit_type'],
+                'available_as_of' => $bal,
+            ];
+        }
+
+        return [
+            'organization_id' => $organizationId,
+            'counterparty_id' => $counterpartyId,
+            'as_of_date' => $asOfDate,
+            'overpayment_credit_as_of' => $overpaymentTotal,
+            'unapplied_credit_as_of' => $unappliedTotal,
+            'total_available_credit_as_of' => $totalAvailable,
+            'credits' => $details,
+        ];
+    }
+
+    /**
+     * Enforces single-source-of-truth invariant: cached projection on counterparty_credit_balances
+     * MUST equal the balance reconstructed from immutable credit_balance_ledger_entries.
+     */
+    private function assertLedgerSynchronized(CounterpartyCreditBalance $lockedCredit): Money
+    {
+        $ledgerAvailable = $this->reconstructAvailableBalance($lockedCredit);
+        $cachedAvailable = Money::of($lockedCredit->available_amount)->getAmount();
+
+        if (bccomp($ledgerAvailable, $cachedAvailable, 2) !== 0) {
+            throw new InvalidCreditBalanceUsageException(
+                "Inkonsistensi saldo kredit {$lockedCredit->credit_number}: proyeksi cache (Rp {$cachedAvailable}) berbeda dari ledger append-only (Rp {$ledgerAvailable})."
+            );
+        }
+
+        return Money::of($ledgerAvailable);
+    }
+
+    /**
+     * Returns explicit domain separation for a counterparty's unapplied cash vs overpayment credit vs available & refundable balances.
+     */
+    public function getCounterpartyCreditSummary(int $organizationId, int $counterpartyId): array
+    {
+        if (TenantContext::hasTenant() && (int) TenantContext::getTenantId() !== $organizationId) {
+            throw new CrossTenantViolationException("Cross-tenant access denied for organization #{$organizationId}.");
+        }
+
+        $unappliedReceipts = PaymentReceipt::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->where('counterparty_id', $counterpartyId)
+            ->whereIn('status', [
+                PaymentReceiptStatus::RECEIVED->value,
+                PaymentReceiptStatus::IDENTIFIED->value,
+                PaymentReceiptStatus::PARTIALLY_ALLOCATED->value,
+                PaymentReceiptStatus::REQUIRES_REVIEW->value,
+            ])
+            ->where('unallocated_amount', '>', '0.00')
+            ->get();
+
+        $unappliedCashAmount = '0.00';
+        foreach ($unappliedReceipts as $r) {
+            $unappliedCashAmount = bcadd($unappliedCashAmount, (string) $r->unallocated_amount, 2);
+        }
+
+        $creditBalances = CounterpartyCreditBalance::withoutGlobalScopes()
+            ->with(['sourcePaymentReceipt', 'sourceReceivable'])
+            ->where('organization_id', $organizationId)
+            ->where('counterparty_id', $counterpartyId)
+            ->orderByDesc('credit_date')
+            ->orderByDesc('id')
+            ->get();
+
+        $overpaymentCreditAmount = '0.00';
+        $unappliedCreditAmount = '0.00';
+        $availableCreditBalance = '0.00';
+        $refundableBalance = '0.00';
+
+        foreach ($creditBalances as $cb) {
+            if (! $cb->hasAvailableBalance()) {
+                continue;
+            }
+            $avail = (string) $cb->available_amount;
+            $availableCreditBalance = bcadd($availableCreditBalance, $avail, 2);
+            $refundableBalance = bcadd($refundableBalance, (string) $cb->refundable_amount, 2);
+
+            if ($cb->credit_type === CreditBalanceType::OVERPAYMENT_CREDIT) {
+                $overpaymentCreditAmount = bcadd($overpaymentCreditAmount, $avail, 2);
+            } else {
+                $unappliedCreditAmount = bcadd($unappliedCreditAmount, $avail, 2);
+            }
+        }
+
+        return [
+            'organization_id' => $organizationId,
+            'counterparty_id' => $counterpartyId,
+            'unapplied_cash_amount' => $unappliedCashAmount,
+            'overpayment_credit_amount' => $overpaymentCreditAmount,
+            'unapplied_credit_amount' => $unappliedCreditAmount,
+            'available_credit_balance' => $availableCreditBalance,
+            'refundable_balance' => $refundableBalance,
+            'refund_execution_status' => 'DEFERRED_OUT_OF_SCOPE_P85',
+            'credit_balances' => $creditBalances,
+        ];
+    }
+
+    /**
+     * Lists credit balances with tenant-scoped filters.
+     */
+    public function list(array $filters): LengthAwarePaginator
+    {
+        $query = CounterpartyCreditBalance::withoutGlobalScopes()
+            ->with(['counterparty', 'sourcePaymentReceipt', 'sourceReceivable', 'creator']);
+
+        if (! empty($filters['organization_id'])) {
+            $query->where('organization_id', (int) $filters['organization_id']);
+        }
+
+        if (! empty($filters['counterparty_id'])) {
+            $query->where('counterparty_id', (int) $filters['counterparty_id']);
+        }
+
+        if (! empty($filters['status'])) {
+            $query->where('status', $filters['status']);
+        }
+
+        if (! empty($filters['credit_type'])) {
+            $query->where('credit_type', $filters['credit_type']);
+        }
+
+        if (! empty($filters['source_payment_receipt_id'])) {
+            $query->where('source_payment_receipt_id', (int) $filters['source_payment_receipt_id']);
+        }
+
+        if (! empty($filters['only_available'])) {
+            $query->available();
+        }
+
+        $perPage = (int) ($filters['per_page'] ?? 25);
+
+        return $query->orderByDesc('credit_date')->orderByDesc('id')->paginate($perPage);
+    }
+
+    /**
+     * Gets a single credit balance with full traceability and append-only ledger entries.
+     */
+    public function getCreditBalance(int $id, int $organizationId): CounterpartyCreditBalance
+    {
+        $credit = CounterpartyCreditBalance::withoutGlobalScopes()
+            ->with([
+                'counterparty',
+                'sourcePaymentReceipt',
+                'sourceBankTransaction',
+                'sourceReceivable',
+                'sourceAllocation',
+                'sourceJournalEntry',
+                'ledgerEntries.journalEntry',
+                'applications.receivable',
+                'creator',
+            ])
+            ->where('organization_id', $organizationId)
+            ->where('id', $id)
+            ->first();
+
+        if (! $credit) {
+            throw new CreditBalanceNotFoundException($id);
+        }
+
+        return $credit;
+    }
+
+    private function assertTenantAndActiveActor(User $actor, int $organizationId): void
+    {
+        if (TenantContext::hasTenant() && (int) TenantContext::getTenantId() !== $organizationId) {
+            throw new CrossTenantViolationException(
+                "Operasi untuk organisasi #{$organizationId} ditolak pada tenant aktif #".TenantContext::getTenantId()
+            );
+        }
+
+        if (! $actor->is_active) {
+            throw new InactiveActorException("Pengguna #{$actor->id} berstatus tidak aktif dan dilarang mengeksekusi operasi keuangan.");
+        }
+
+        $org = Organization::withoutGlobalScopes()->find($organizationId);
+        if (! $org || ! $org->is_active) {
+            throw new InactiveActorException("Organisasi #{$organizationId} berstatus tidak aktif.");
+        }
+    }
+
+    /**
+     * Resolves the Maker user strictly within the same tenant (fail-closed, DEC-002).
+     * Prohibits null-creator bypass and cross-tenant user fallback.
+     */
+    private function resolveJournalMaker(?int $creatorId, int $organizationId, User $actor, bool $forReceipt): User
+    {
+        if ($creatorId === null) {
+            throw new InactiveActorException(
+                "Identitas pembuat sumber transaksi (created_by) tidak tersedia pada organisasi #{$organizationId}; operasi ditolak (DEC-002)."
+            );
+        }
+
+        if ((int) $creatorId === (int) $actor->id) {
+            throw $forReceipt
+                ? new PaymentReceiptSelfApprovalException($actor->id)
+                : new CreditBalanceSelfApplicationException($actor->id);
+        }
+
+        $draftMaker = User::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->where('id', $creatorId)
+            ->first();
+
+        if (! $draftMaker) {
+            throw new InactiveActorException(
+                "Pembuat sumber transaksi (#{$creatorId}) tidak ditemukan pada organisasi #{$organizationId}; fallback lintas tenant dilarang (DEC-002)."
+            );
+        }
+
+        return $draftMaker;
+    }
+
+    private function resolveReceivableAccountForInvoice(Receivable $invoice, int $organizationId): Account
+    {
+        $firstItem = $invoice->items()->with('billingType')->first();
+        if ($firstItem && $firstItem->billingType && $firstItem->billingType->receivable_account_id) {
+            $account = Account::withoutGlobalScopes()->find($firstItem->billingType->receivable_account_id);
+            if ($account && (int) $account->organization_id === $organizationId) {
+                return $account;
+            }
+        }
+
+        return $this->accountResolver->resolveReceivableAccount($organizationId);
+    }
+
+    private function generateCreditNumber(int $organizationId, string $dateStr): string
+    {
+        $date = Carbon::parse($dateStr);
+        $prefix = sprintf('CRD/LPM/%d/%s/%s/', $organizationId, $date->format('Y'), $date->format('m'));
+
+        $latest = CounterpartyCreditBalance::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->where('credit_number', 'LIKE', $prefix.'%')
+            ->orderByDesc('credit_number')
+            ->lockForUpdate()
+            ->first();
+
+        $nextSeq = 1;
+        if ($latest) {
+            $parts = explode('/', $latest->credit_number);
+            $lastNum = (int) end($parts);
+            $nextSeq = $lastNum + 1;
+        }
+
+        return $prefix.str_pad((string) $nextSeq, 4, '0', STR_PAD_LEFT);
+    }
+
+    private function generateAllocationNumber(int $organizationId, string $dateStr): string
+    {
+        $date = Carbon::parse($dateStr);
+        $prefix = sprintf('ALLOC/%d/%s/%s/', $organizationId, $date->format('Y'), $date->format('m'));
+
+        $latest = ReceivableAllocation::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->where('allocation_number', 'LIKE', $prefix.'%')
+            ->orderByDesc('allocation_number')
+            ->lockForUpdate()
+            ->first();
+
+        $nextSeq = 1;
+        if ($latest) {
+            $parts = explode('/', (string) $latest->allocation_number);
+            $lastNum = (int) end($parts);
+            $nextSeq = $lastNum + 1;
+        }
+
+        return $prefix.str_pad((string) $nextSeq, 4, '0', STR_PAD_LEFT);
+    }
 }
