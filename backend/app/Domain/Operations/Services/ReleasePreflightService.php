@@ -8,6 +8,7 @@ use App\Domain\Accounting\ValueObjects\Money;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -38,6 +39,7 @@ class ReleasePreflightService
         $environment = $this->inspectEnvironment($strictProd, $blockers, $warnings);
         $database = $this->inspectDatabaseAndSchema($blockers);
         $tenantPeriod = $this->inspectTenantAndFiscalPeriod($blockers);
+        $accounts = $this->inspectOperationalAccountHygiene($strictProd, $blockers, $warnings);
         $accounting = $this->inspectAccountingIntegrity($blockers);
         $queueScheduler = $this->inspectQueueAndScheduler($blockers, $warnings);
         $backup = $this->inspectBackupReadiness($backupDir, $blockers);
@@ -63,6 +65,7 @@ class ReleasePreflightService
             $checks['strict_sanctum_ttl_set'] = (bool) $environment['strict_checks']['sanctum_ttl_configured'];
             $checks['strict_cors_restricted'] = (bool) $environment['strict_checks']['cors_no_wildcard'];
             $checks['strict_structured_log'] = (bool) $environment['strict_checks']['structured_logging_active'];
+            $checks['strict_no_default_passwords'] = (bool) $accounts['no_default_passwords'];
         }
 
         $ready = empty($blockers) && ! in_array(false, $checks, true);
@@ -86,6 +89,7 @@ class ReleasePreflightService
                 'environment' => $environment,
                 'database' => $database,
                 'tenant_and_period' => $tenantPeriod,
+                'account_hygiene' => $accounts,
                 'accounting' => $accounting,
                 'queue_and_scheduler' => $queueScheduler,
                 'backup' => $backup,
@@ -264,6 +268,53 @@ class ReleasePreflightService
             'active_organizations_count' => $activeOrgs,
             'active_organization_codes' => $orgCodes,
             'open_fiscal_periods_count' => $openPeriods,
+        ];
+    }
+
+    /**
+     * Detect active users still carrying well-known seeded/default passwords.
+     *
+     * @param  array<int, string>  $blockers
+     * @param  array<int, string>  $warnings
+     * @return array<string, mixed>
+     */
+    private function inspectOperationalAccountHygiene(bool $strictProd, array &$blockers, array &$warnings): array
+    {
+        $weakCandidates = ['password123', 'password', '12345678'];
+        $activeUsers = DB::table('users')
+            ->where('is_active', true)
+            ->select(['id', 'email', 'password'])
+            ->get();
+
+        $weakEmails = [];
+        foreach ($activeUsers as $user) {
+            $hash = (string) ($user->password ?? '');
+            if ($hash === '') {
+                continue;
+            }
+            foreach ($weakCandidates as $candidate) {
+                if (Hash::check($candidate, $hash)) {
+                    $weakEmails[] = (string) $user->email;
+                    break;
+                }
+            }
+        }
+
+        $noDefaultPasswords = count($weakEmails) === 0;
+        if (! $noDefaultPasswords) {
+            $msg = 'Terdapat '.count($weakEmails).' akun aktif yang masih memakai kata sandi bawaan/lemah ('.implode(', ', $weakEmails).'). Wajib rotasi kata sandi sebelum go-live produksi.';
+            if ($strictProd) {
+                $blockers[] = $msg;
+            } else {
+                $warnings[] = $msg;
+            }
+        }
+
+        return [
+            'active_users_count' => $activeUsers->count(),
+            'weak_default_password_count' => count($weakEmails),
+            'weak_default_password_emails' => $weakEmails,
+            'no_default_passwords' => $noDefaultPasswords,
         ];
     }
 

@@ -9,7 +9,9 @@ use App\Http\Controllers\Controller;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Schema;
 
 class UserController extends Controller
 {
@@ -147,12 +149,38 @@ class UserController extends Controller
             'roles.*' => ['string', 'exists:roles,name'],
         ]);
 
+        if ((int) $currentUser->id === (int) $user->id && array_key_exists('is_active', $validated) && $validated['is_active'] === false) {
+            return response()->json([
+                'message' => 'Akses ditolak: Anda tidak dapat menonaktifkan akun Anda sendiri.',
+            ], 422);
+        }
+
         if (array_key_exists('roles', $validated)) {
             if (! $this->userHasAnyPermission($currentUser, ['user.assign_role'])) {
                 return $this->denyPermission('Akses ditolak: izin user.assign_role diperlukan untuk mengubah role pengguna.');
             }
             if (! $currentUser->isSuperAdmin() && in_array(Role::SUPER_ADMIN, $validated['roles'] ?? [], true)) {
                 return $this->denyPermission('Akses ditolak: Hanya SUPER_ADMIN yang dapat menetapkan role SUPER_ADMIN.');
+            }
+            if ((int) $currentUser->id === (int) $user->id && ! $currentUser->isSuperAdmin()) {
+                $newRoleNames = $validated['roles'] ?? [];
+                $newRolesKeepAdmin = Role::whereIn('name', $newRoleNames)
+                    ->whereHas('permissions', fn ($q) => $q->where('name', 'user.assign_role'))
+                    ->exists();
+
+                if (! $newRolesKeepAdmin) {
+                    $otherAdminExists = User::where('organization_id', $user->organization_id)
+                        ->where('id', '!=', $user->id)
+                        ->where('is_active', true)
+                        ->whereHas('roles.permissions', fn ($q) => $q->where('name', 'user.assign_role'))
+                        ->exists();
+
+                    if (! $otherAdminExists) {
+                        return response()->json([
+                            'message' => 'Akses ditolak: Tidak dapat mencabut peran administrator terakhir pada organisasi ini.',
+                        ], 422);
+                    }
+                }
             }
         }
 
@@ -209,8 +237,8 @@ class UserController extends Controller
     public function destroy(Request $request, int $id): JsonResponse
     {
         $currentUser = $request->user();
-        if (! $this->userHasAnyPermission($currentUser, ['user.delete', 'user.update'])) {
-            return $this->denyPermission('Akses ditolak: izin user.delete atau user.update diperlukan untuk menghapus pengguna.');
+        if (! $this->userHasAnyPermission($currentUser, ['user.delete'])) {
+            return $this->denyPermission('Akses ditolak: izin user.delete diperlukan untuk menghapus pengguna.');
         }
 
         $user = User::findOrFail($id);
@@ -231,6 +259,12 @@ class UserController extends Controller
             ], 422);
         }
 
+        if ($this->userHasHistoricalReferences($user->id)) {
+            return response()->json([
+                'message' => 'Penghapusan fisik pengguna yang memiliki riwayat transaksi atau jejak audit dilarang untuk menjaga integritas akuntansi. Nonaktifkan akun melalui status is_active = false.',
+            ], 422);
+        }
+
         $oldValues = $user->toArray();
         $user->tokens()->delete();
         $user->delete();
@@ -247,5 +281,34 @@ class UserController extends Controller
         return response()->json([
             'message' => 'User berhasil dihapus.',
         ]);
+    }
+
+    private function userHasHistoricalReferences(int $userId): bool
+    {
+        $checks = [
+            ['table' => 'audit_logs', 'columns' => ['user_id']],
+            ['table' => 'journal_entries', 'columns' => ['created_by', 'approved_by', 'posted_by', 'reversed_by']],
+            ['table' => 'opening_balance_sources', 'columns' => ['created_by']],
+            ['table' => 'bank_imports', 'columns' => ['uploaded_by']],
+            ['table' => 'business_transactions', 'columns' => ['created_by', 'approved_by', 'posted_by', 'reviewed_by']],
+            ['table' => 'receivables', 'columns' => ['created_by', 'approved_by', 'issued_by']],
+            ['table' => 'fund_allocations', 'columns' => ['created_by', 'approved_by']],
+            ['table' => 'fund_realizations', 'columns' => ['created_by', 'approved_by']],
+            ['table' => 'fund_returns', 'columns' => ['created_by', 'approved_by']],
+            ['table' => 'bank_reconciliations', 'columns' => ['created_by', 'approved_by', 'submitted_by']],
+        ];
+
+        foreach ($checks as $check) {
+            if (! Schema::hasTable($check['table'])) {
+                continue;
+            }
+            foreach ($check['columns'] as $column) {
+                if (Schema::hasColumn($check['table'], $column) && DB::table($check['table'])->where($column, $userId)->exists()) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 }

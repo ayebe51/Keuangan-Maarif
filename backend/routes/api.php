@@ -51,6 +51,9 @@ Route::prefix('v1')->group(function () {
         // Auth endpoints
         Route::get('/auth/me', [AuthController::class, 'me'])->name('auth.me');
         Route::post('/auth/logout', [AuthController::class, 'logout'])->name('auth.logout');
+        Route::post('/auth/change-password', [AuthController::class, 'changePassword'])
+            ->middleware('throttle:auth-login')
+            ->name('auth.change-password');
         Route::post('/auth/switch-organization', [AuthController::class, 'switchOrganization'])->name('auth.switch-organization');
 
         // Organization Management

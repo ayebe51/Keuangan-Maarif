@@ -151,6 +151,49 @@ class AuthController extends Controller
         ]);
     }
 
+    public function changePassword(Request $request): JsonResponse
+    {
+        /** @var User $user */
+        $user = $request->user();
+
+        $validated = $request->validate([
+            'current_password' => ['required', 'string'],
+            'password' => ['required', 'string', 'min:8', 'confirmed', 'different:current_password'],
+        ], [
+            'password.different' => 'Kata sandi baru harus berbeda dari kata sandi saat ini.',
+        ]);
+
+        if (! Hash::check($validated['current_password'], $user->password)) {
+            throw ValidationException::withMessages([
+                'current_password' => ['Kata sandi saat ini tidak sesuai.'],
+            ]);
+        }
+
+        $user->password = Hash::make($validated['password']);
+        $user->save();
+
+        // Revoke all other active Sanctum tokens while keeping the current session alive
+        $currentToken = $user->currentAccessToken();
+        if ($currentToken && method_exists($currentToken, 'getKey') && $currentToken->getKey() !== null) {
+            $user->tokens()->where('id', '!=', $currentToken->getKey())->delete();
+        } else {
+            $user->tokens()->delete();
+        }
+
+        AuditService::log(
+            action: 'AUTH_PASSWORD_CHANGED',
+            modelType: User::class,
+            modelId: $user->id,
+            notes: 'Perubahan kata sandi mandiri oleh pengguna: '.$user->email,
+            userId: $user->id,
+            organizationId: $user->organization_id
+        );
+
+        return response()->json([
+            'message' => 'Kata sandi berhasil diperbarui. Sesi perangkat lain telah dicabut.',
+        ]);
+    }
+
     public function logout(Request $request): JsonResponse
     {
         /** @var User $user */

@@ -6,7 +6,6 @@ use App\Domain\Accounting\Models\OpeningBalanceSource;
 use App\Domain\Accounting\Services\OpeningBalanceService;
 use App\Domain\Organization\Services\TenantContext;
 use App\Http\Controllers\Controller;
-use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -61,8 +60,8 @@ class OpeningBalanceController extends Controller
 
     public function process(Request $request, int $id): JsonResponse
     {
-        if (! $this->userHasAnyPermission($request->user(), ['journal.post', 'period.manage', 'coa.manage'])) {
-            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin memposting saldo awal ke buku besar.');
+        if (! $this->userHasAnyPermission($request->user(), ['journal.post'])) {
+            return $this->denyPermission('Akses ditolak: Anda memerlukan izin journal.post untuk memposting saldo awal ke buku besar.');
         }
 
         $tenantId = TenantContext::getTenantId();
@@ -73,12 +72,19 @@ class OpeningBalanceController extends Controller
         ]);
 
         $checker = $request->user();
-        $maker = $source->createdBy ?: $checker;
+        $maker = $source->createdBy;
 
-        // If creator and checker are the same person, pick another user with accounting role or check SoD
-        if ($maker->id === $checker->id) {
-            // If super admin processing fixture or single user, allow or require distinct checker
-            $maker = User::where('organization_id', $tenantId)->where('id', '!=', $checker->id)->first() ?: $checker;
+        if (! $maker) {
+            return response()->json([
+                'message' => 'Sumber saldo awal tidak memiliki identitas Maker (created_by) yang valid.',
+            ], 422);
+        }
+
+        if ((int) $maker->id === (int) $checker->id) {
+            return response()->json([
+                'error' => 'MAKER_CHECKER_VIOLATION',
+                'message' => 'Pelanggaran Maker-Checker (DEC-002): Pembuat sumber saldo awal tidak boleh memposting saldo awal yang sama.',
+            ], 403);
         }
 
         $postedJournal = $this->obService->processToJournal(
