@@ -110,6 +110,7 @@ class RbacSeeder extends Seeder
             'coa.view',
             'journal.view',
             'fund.view',
+            'reconciliation.view',
             'report.view', 'report.export',
         ]);
 
