@@ -41,6 +41,7 @@ class FundRealization extends Model
         'fund_id',
         'fund_allocation_id',
         'fund_commitment_id',
+        'allocation_entitlement_id',
         'fiscal_period_id',
         'realization_number',
         'realization_date',
@@ -52,6 +53,7 @@ class FundRealization extends Model
         'from_committed',
         'description',
         'reference_document',
+        'gate_override_reason',
         'status',
         'created_by',
         'submitted_at',
@@ -102,6 +104,11 @@ class FundRealization extends Model
     public function commitment(): BelongsTo
     {
         return $this->belongsTo(FundCommitment::class, 'fund_commitment_id');
+    }
+
+    public function allocationEntitlement(): BelongsTo
+    {
+        return $this->belongsTo(AllocationEntitlement::class, 'allocation_entitlement_id');
     }
 
     public function fiscalPeriod(): BelongsTo
