@@ -61,7 +61,7 @@ Mencocokkan dunia "Bank" (Bank Transaction) dengan dunia "Sistem" (Journal Ledge
 
 ## 7. Fiscal Period
 
-Siklus pelaporan bulanan (contoh: Maret 2026).
+Siklus pelaporan bulanan (contoh golden baseline: Juli 2026).
 - **OPEN:** Transaksi bebas di-posting.
 - **SOFT_CLOSE:** Persiapan tutup buku, hanya role tertentu (Approver/Reconciler) yang bisa melakukan posting adjustment.
 - **CLOSED:** Harga mati, tidak ada jurnal yang bisa di-posting atau direverse dengan tanggal transaksi di bulan ini.

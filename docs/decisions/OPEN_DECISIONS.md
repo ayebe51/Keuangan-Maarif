@@ -48,7 +48,7 @@ Selama masa pengembangan, sistem menggunakan *Safe Default* yang tertera.
 - **Safe Default:** Backup DB dijalankan harian, dengan retensi 30 hari lokal + remote S3.
 
 ### D9. Format Pelaporan Akhir (Final Golden Output)
-- **Konteks:** Output akhir dari sistem ini harus bisa menggantikan Excel Maret 2026.
+- **Konteks:** Output akhir dari sistem ini harus bisa menggantikan Excel Juli 2026 *(menggantikan draft Maret 2026 yang belum fix)*.
 - **Ambiguitas:** Apakah tata letak (layout) dan warna kolom PDF/Excel-export harus 100% sama (pixel-perfect) dengan workbook lama untuk diakui sah?
 - **Safe Default:** Memastikan angka total (Totals) 100% sama dengan logika drill-down, namun desain visual tabel disesuaikan dengan template standar laporan aplikasi.
 
@@ -58,7 +58,7 @@ Selama masa pengembangan, sistem menggunakan *Safe Default* yang tertera.
 - **Safe Default:** Ikuti format Excel `LAP. ARUS KAS` (Custom Classification) menggunakan kategori transaksi yang telah ditetapkan.
 
 ### D11. Status Rekening 1101 (Kas Fisik) dan 1102 (BMT)
-- **Konteks:** Di Neraca Awal ada saldo 1101 dan 1102, tapi mutasi bulan Maret fokus di 3 rekening BRI.
+- **Konteks:** Di Neraca Awal ada saldo Kas (`1101`) `Rp68.985.967,00`, sedangkan mutasi bank bulan Juli 2026 berada di 3 rekening BRI dan transaksi kas harian dicatat pada sheet `JURNAL UMUM & REKAPITULASI`. (Rekening `1102` BMT bersaldo `0` pada Juli 2026.)
 - **Ambiguitas:** Apakah 1101 dan 1102 akan di-import transaksinya setiap hari / bisa di-input manual di MVP?
 - **Safe Default:** Anggap sebagai rekening saldo historis (*history-only*) di MVP. Pembuatan `BankAccount` baru untuk ini dinonaktifkan import-nya sampai ada instruksi.
 

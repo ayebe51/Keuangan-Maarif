@@ -1,7 +1,7 @@
 # IMPLEMENTATION PLAN REV.1 — SISTEM KEUANGAN LP MA'ARIF NU PCNU CILACAP
 
 **Specification of Record:** `Spesifikasi_Teknis_Sistem_Keuangan_LP_Maarif_REV3_Production_Ready.docx`
-**Golden Dataset:** Workbook Maret 2026 (`3. MARET 2026.xlsx`)
+**Golden Dataset:** Workbook Juli 2026 (*menggantikan draft Maret 2026 per keputusan Accounting Owner/User pada 2026-12-09 karena workbook Maret 2026 belum fix*)
 **Status:** REV.1 — Revised baseline sebelum Phase 1
 **Revisi oleh:** Principal Software Architect + Accounting Systems Engineer
 
@@ -450,31 +450,32 @@ Audit log append-only. Tidak ada DELETE.
 
 ## 16. Golden Dataset & Baseline
 
-Workbook Maret 2026 adalah **golden regression fixture.** Setiap angka harus direkonsiliasi terhadap workbook sebelum dianggap final.
+Workbook **Juli 2026** (`1 Juli 2026` – `31 Juli 2026`) adalah **golden regression fixture aktif** *(menggantikan draft Maret 2026 yang belum fix)*. Setiap angka harus direkonsiliasi terhadap workbook Juli 2026 sebelum dianggap final (`docs/phase_13/PHASE_13_GOLDEN_BASELINE_JULI_2026.md`).
 
-### Baseline Bank Accounts
+### Baseline Bank Accounts (Juli 2026)
 
-| Rekening | Opening | Bank Debet | Bank Kredit | Ending |
-|----------|---------|-----------|-------------|--------|
-| BRI Giro 308 | Rp72.125.396,20 | Rp5.539,00 | Rp9.077.695,00 | **Rp81.197.552,20** |
-| BRI Giro 304 | Rp469.776.285,00 | Rp124.258.949,00 | Rp101.846.004,00 | **Rp447.363.340,00** |
-| BRI Tabungan 538 | Rp571.955.656,80 | Rp61.193,00 | Rp109.362.464,00 | **Rp681.256.927,80** |
+| Rekening | Opening (1 Juli 2026) | Bank Debet (`OUT`) | Bank Kredit (`IN`) | Ending (31 Juli 2026) |
+|----------|-----------------------|--------------------|--------------------|-----------------------|
+| BRI Giro 308 (`1105`) | Rp101.955.926,20 | Rp8.251,00 | Rp96.255,00 | **Rp102.043.930,20** |
+| BRI Giro 304 (`1104`) | Rp504.040.556,00 | Rp250.390.800,00 | Rp418.728.460,00 | **Rp672.378.216,00** |
+| BRI Tabungan 538 (`1103`) | Rp806.408.954,80 | Rp450.080.697,00 | Rp138.639.984,00 | **Rp494.968.241,80** |
 
-### Baseline Golden Totals (dari spec ringkasan)
+### Baseline Golden Totals (Workbook Juli 2026)
 
 ```
-BRI Giro 308      Rp81.197.552,20
-BRI Giro 304      Rp447.363.340,00
-BRI Tabungan 538  Rp681.256.927,80
-Kas tunai         Rp24.425.217,00
+BRI Giro 308      Rp102.043.930,20  (Awal: Rp101.955.926,20 | Debet: Rp8.251,00 | Kredit: Rp96.255,00)
+BRI Giro 304      Rp672.378.216,00  (Awal: Rp504.040.556,00 | Debet: Rp250.390.800,00 | Kredit: Rp418.728.460,00)
+BRI Tabungan 538  Rp494.968.241,80  (Awal: Rp806.408.954,80 | Debet: Rp450.080.697,00 | Kredit: Rp138.639.984,00)
+Kas tunai (1101)  Rp96.845.917,00   (Awal: Rp68.985.967,00 | Jurnal Masuk: Rp105.286.200,00 | Keluar: Rp77.426.250,00)
 
-Neraca            Rp2.433.884.487
-Piutang           Rp1.199.640.450
-Kas masuk         Rp231.257.113
-Kas keluar        Rp190.236.281
+Neraca Awal (1 Jul)   Rp2.087.794.882,00  (catatan: formula E78 Excel melewatkan E9:E24 Rp72.947.050,00)
+Neraca Akhir (31 Jul) Rp1.882.974.383,00  (catatan: ada discrepancy formula E63/E64 & piutang 1315)
+Piutang (1 Jul -> 31 Jul) Rp606.403.478,00 -> Rp516.738.078,00
+Arus Kas Masuk (Juli) Rp612.750.899,00
+Arus Kas Keluar (Juli) Rp727.905.998,00
 ```
 
-> Angka harus diverifikasi ulang terhadap workbook asli. Semua discrepancy harus resolved atau approved.
+> Angka dan kejanggalan formula Excel (selisih `E9:E24`, pergeseran referensi `NERACA AKHIR BULAN`, selisih kas fisik `RINCIAN KAS RIIL` `Rp6.848.083,00`, pembayaran `1315` `Rp2.996.500,00`, dan transfer internal `Rp400jt` / `Rp50jt`) harus diverifikasi ulang dan di-approve eksplisit pada Phase 13 (`docs/phase_13/PHASE_13_GOLDEN_BASELINE_JULI_2026.md`).
 
 ---
 
@@ -498,7 +499,7 @@ Kas keluar        Rp190.236.281
 - Audit log
 - Period closing/reopening
 - Backup / restore
-- March 2026 golden test
+- July 2026 golden test (replacing unfixed March 2026 draft)
 
 ### PHASE 2
 
@@ -695,16 +696,16 @@ Deliverables:
 
 ---
 
-### Phase 13 — Golden Migration (Maret 2026)
+### Phase 13 — Golden Migration (Juli 2026)
 Deliverables:
-- Full import workbook Maret 2026
-- Raw row trace ke source sheet/row
-- Opening balance dari NERACA AWAL BULAN
-- Opening AR
-- Mapping approval
-- Draft journals → validate → post
-- Reconciliation 3 rekening
-- Report generation
+- Full import workbook Juli 2026 (*menggantikan draft Maret 2026 yang belum fix*)
+- Raw row trace ke source sheet/row (`GIRO 308`, `GIRO 304`, `TABUNGAN 538`, `JURNAL UMUM`)
+- Opening balance dari NERACA AWAL BULAN (Per 1 Juli 2026)
+- Opening AR (Piutang Sebelum & Setelah Briva Per 1 Juli 2026)
+- Mapping approval (legacy codes `13xx`, `22xx`, `3110`, `41xx`, `5000`, `5001`, `51xx`)
+- Draft journals → validate → post (termasuk pairing transfer `Tabungan 538 -> Giro 304 Rp400jt` & `Tabungan 538 -> Kas Rp50jt`)
+- Reconciliation 3 rekening BRI (Per 31 Juli 2026)
+- Report generation (12 laporan & tie-out terhadap Neraca Akhir / Arus Kas / Rincian Kas Riil Juli 2026)
 
 **Gate:**
 
@@ -841,7 +842,7 @@ Gate: PASS / FAIL
 | L1 | MI Darwata Sindangbarang pada Kredit bank = PAYER/DEPOSITOR |
 | L2 | Kredit bank = IN; Debet bank = OUT |
 | L3 | RINCIAN MAKMUR adalah OUT OF SCOPE selamanya |
-| L4 | Maret 2026 adalah golden regression dataset |
+| L4 | Juli 2026 adalah golden regression dataset aktif (menggantikan draft Maret 2026) |
 | L5 | Bank statement harus melalui normalization/classification sebelum posting |
 
 ---
@@ -884,7 +885,7 @@ Kubernetes tidak diperlukan untuk MVP.
 Sebelum Phase 1 dimulai:
 
 1. ✅ **Setujui stack** (Vue 3 + Vite + Tailwind CSS + Laravel + PostgreSQL + Redis)
-2. ⏳ **Sediakan workbook Maret 2026** (`3. MARET 2026.xlsx`) untuk agent
+2. ⏳ **Sediakan file `.xlsx` workbook Juli 2026** untuk pipeline import Phase 13 (`P13.1`+)
 3. ⏳ **Kunci canonical COA mapping** untuk akun ambiguous (5000, 2500, 21xx/22xx)
 4. ⏳ **Dokumentasikan temporary policy** untuk 12 open decisions
 5. ✅ **Setujui Implementation Plan REV.1**

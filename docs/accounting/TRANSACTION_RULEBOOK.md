@@ -18,7 +18,7 @@ Buku aturan ini mendefinisikan secara pasti (deterministic) bagaimana suatu tran
 - **R12** Report dihasilkan dari data Ledger, BUKAN dari hardcode baris/kolom spreadsheet.
 - **R13** Sistem AI hanya bersifat merekomendasikan (suggests). Aturan yang diapprove (approved rules/humans) yang menentukan posting.
 - **R14** RINCIAN MAKMUR adalah OUT OF SCOPE.
-- **R15** Data Maret 2026 adalah golden regression fixture. Jurnal harus balance dan cocok dengan angka di dokumen sumber.
+- **R15** Data Juli 2026 adalah golden regression fixture aktif *(menggantikan draft Maret 2026 yang belum fix)*. Jurnal harus balance dan seluruh angka/selisih terhadap dokumen sumber harus tereksplisitasi & di-approve.
 
 ---
 
