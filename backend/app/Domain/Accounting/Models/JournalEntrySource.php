@@ -25,6 +25,14 @@ class JournalEntrySource extends Model
 
     public const TYPE_BUSINESS_TRANSACTION = 'business_transaction';
 
+    public const TYPE_FUND_ALLOCATION = 'fund_allocation';
+
+    public const TYPE_FUND_REALIZATION = 'fund_realization';
+
+    public const TYPE_FUND_RETURN = 'fund_return';
+
+    public const TYPE_FUND_CLOSURE = 'fund_closure';
+
     protected $table = 'journal_entry_sources';
 
     protected $fillable = [
