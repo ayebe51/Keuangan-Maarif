@@ -172,6 +172,42 @@ class CoaSeeder extends Seeder
             );
 
             Account::firstOrCreate(
+                ['organization_id' => $orgId, 'code' => '2130'],
+                [
+                    'parent_id' => $a2100->id,
+                    'account_type' => Account::TYPE_LIABILITY,
+                    'normal_balance' => Account::BALANCE_CREDIT,
+                    'name' => 'Alokasi PAT, UM & Ujian Madrasah',
+                    'is_postable' => true,
+                    'sort_order' => 53,
+                ]
+            );
+
+            Account::firstOrCreate(
+                ['organization_id' => $orgId, 'code' => '2140'],
+                [
+                    'parent_id' => $a2100->id,
+                    'account_type' => Account::TYPE_LIABILITY,
+                    'normal_balance' => Account::BALANCE_CREDIT,
+                    'name' => 'Alokasi LKS, Buku & Pengadaan',
+                    'is_postable' => true,
+                    'sort_order' => 54,
+                ]
+            );
+
+            Account::firstOrCreate(
+                ['organization_id' => $orgId, 'code' => '2150'],
+                [
+                    'parent_id' => $a2100->id,
+                    'account_type' => Account::TYPE_LIABILITY,
+                    'normal_balance' => Account::BALANCE_CREDIT,
+                    'name' => 'Alokasi SK & Operasional Khusus',
+                    'is_postable' => true,
+                    'sort_order' => 55,
+                ]
+            );
+
+            Account::firstOrCreate(
                 ['organization_id' => $orgId, 'code' => '2200'],
                 [
                     'parent_id' => $a2000->id,
@@ -257,6 +293,54 @@ class CoaSeeder extends Seeder
                 ]
             );
 
+            Account::firstOrCreate(
+                ['organization_id' => $orgId, 'code' => '4110'],
+                [
+                    'parent_id' => $a4000->id,
+                    'account_type' => Account::TYPE_REVENUE,
+                    'normal_balance' => Account::BALANCE_CREDIT,
+                    'name' => 'Pendapatan Administrasi & SK',
+                    'is_postable' => true,
+                    'sort_order' => 83,
+                ]
+            );
+
+            Account::firstOrCreate(
+                ['organization_id' => $orgId, 'code' => '4120'],
+                [
+                    'parent_id' => $a4000->id,
+                    'account_type' => Account::TYPE_REVENUE,
+                    'normal_balance' => Account::BALANCE_CREDIT,
+                    'name' => 'Pendapatan Pengadaan Barang (Batik & Buku)',
+                    'is_postable' => true,
+                    'sort_order' => 84,
+                ]
+            );
+
+            Account::firstOrCreate(
+                ['organization_id' => $orgId, 'code' => '4130'],
+                [
+                    'parent_id' => $a4000->id,
+                    'account_type' => Account::TYPE_REVENUE,
+                    'normal_balance' => Account::BALANCE_CREDIT,
+                    'name' => 'Pendapatan Kegiatan & MOPDIK',
+                    'is_postable' => true,
+                    'sort_order' => 85,
+                ]
+            );
+
+            Account::firstOrCreate(
+                ['organization_id' => $orgId, 'code' => '4300'],
+                [
+                    'parent_id' => $a4000->id,
+                    'account_type' => Account::TYPE_REVENUE,
+                    'normal_balance' => Account::BALANCE_CREDIT,
+                    'name' => 'Pendapatan Lain-lain',
+                    'is_postable' => true,
+                    'sort_order' => 86,
+                ]
+            );
+
             // 5. EXPENSE (5000)
             $a5000 = Account::firstOrCreate(
                 ['organization_id' => $orgId, 'code' => '5000'],
@@ -306,6 +390,54 @@ class CoaSeeder extends Seeder
                 ]
             );
 
+            Account::firstOrCreate(
+                ['organization_id' => $orgId, 'code' => '5110'],
+                [
+                    'parent_id' => $a5000->id,
+                    'account_type' => Account::TYPE_EXPENSE,
+                    'normal_balance' => Account::BALANCE_DEBIT,
+                    'name' => 'Beban Gaji & Kesejahteraan Karyawan',
+                    'is_postable' => true,
+                    'sort_order' => 94,
+                ]
+            );
+
+            Account::firstOrCreate(
+                ['organization_id' => $orgId, 'code' => '5120'],
+                [
+                    'parent_id' => $a5000->id,
+                    'account_type' => Account::TYPE_EXPENSE,
+                    'normal_balance' => Account::BALANCE_DEBIT,
+                    'name' => 'Beban Sosial, Rapat & Kegiatan',
+                    'is_postable' => true,
+                    'sort_order' => 95,
+                ]
+            );
+
+            Account::firstOrCreate(
+                ['organization_id' => $orgId, 'code' => '5130'],
+                [
+                    'parent_id' => $a5000->id,
+                    'account_type' => Account::TYPE_EXPENSE,
+                    'normal_balance' => Account::BALANCE_DEBIT,
+                    'name' => 'Beban Kontribusi & Kelembagaan',
+                    'is_postable' => true,
+                    'sort_order' => 96,
+                ]
+            );
+
+            Account::firstOrCreate(
+                ['organization_id' => $orgId, 'code' => '5400'],
+                [
+                    'parent_id' => $a5000->id,
+                    'account_type' => Account::TYPE_EXPENSE,
+                    'normal_balance' => Account::BALANCE_DEBIT,
+                    'name' => 'Beban Pengadaan Barang (Batik, Buku, MOPDIK)',
+                    'is_postable' => true,
+                    'sort_order' => 97,
+                ]
+            );
+
             // 6. Mapping Opening Balance Counterpart Account
             AccountMapping::firstOrCreate(
                 [
@@ -320,7 +452,7 @@ class CoaSeeder extends Seeder
                 ]
             );
 
-            // 7. Seed Fiscal Period 2026-03 (Maret 2026)
+            // 7. Seed Fiscal Period 2026-03 (legacy compat; GoldenJuli2026BaselineSeeder promotes 2026-07)
             FiscalPeriod::firstOrCreate(
                 [
                     'organization_id' => $orgId,
