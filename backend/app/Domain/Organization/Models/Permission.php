@@ -60,6 +60,14 @@ class Permission extends SpatiePermission
         'tuition.generate_batch',
         'tuition.approve',
 
+        // Attendance & Staff Honorarium (Phase 18)
+        'payroll.view',
+        'payroll.manage_master',
+        'payroll.manage_attendance',
+        'payroll.generate_run',
+        'payroll.approve',
+        'payroll.export',
+
         // Fund
         'fund.view',
         'fund.manage',

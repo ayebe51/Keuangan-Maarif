@@ -219,6 +219,30 @@ class CoaSeeder extends Seeder
                 ]
             );
 
+            Account::firstOrCreate(
+                ['organization_id' => $orgId, 'code' => '2300'],
+                [
+                    'parent_id' => $a2000->id,
+                    'account_type' => Account::TYPE_LIABILITY,
+                    'normal_balance' => Account::BALANCE_CREDIT,
+                    'name' => 'Utang Honor & Gaji Staff',
+                    'is_postable' => true,
+                    'sort_order' => 65,
+                ]
+            );
+
+            Account::firstOrCreate(
+                ['organization_id' => $orgId, 'code' => '2310'],
+                [
+                    'parent_id' => $a2000->id,
+                    'account_type' => Account::TYPE_LIABILITY,
+                    'normal_balance' => Account::BALANCE_CREDIT,
+                    'name' => 'Utang Pajak & Potongan Honor',
+                    'is_postable' => true,
+                    'sort_order' => 66,
+                ]
+            );
+
             // 3. EQUITY (3000)
             $a3000 = Account::firstOrCreate(
                 ['organization_id' => $orgId, 'code' => '3000'],

@@ -17,6 +17,7 @@ class DatabaseSeeder extends Seeder
             CoaSeeder::class,
             MasterDataSeeder::class,
             BillingTypeSeeder::class,
+            HonorComponentSeeder::class,
         ]);
     }
 }

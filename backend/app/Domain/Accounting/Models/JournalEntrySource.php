@@ -35,6 +35,10 @@ class JournalEntrySource extends Model
 
     public const TYPE_RECONCILIATION_ADJUSTMENT = 'reconciliation_adjustment';
 
+    public const TYPE_PAYROLL_RUN = 'payroll_run';
+
+    public const TYPE_PAYROLL_DISBURSEMENT = 'payroll_disbursement';
+
     protected $table = 'journal_entry_sources';
 
     protected $fillable = [
