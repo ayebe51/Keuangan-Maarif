@@ -10,6 +10,7 @@ use App\Domain\Bank\Models\BankTransaction;
 use App\Domain\Bank\Services\BankImportService;
 use App\Domain\Counterparty\Models\Counterparty;
 use App\Domain\Organization\Models\Organization;
+use App\Domain\Organization\Models\Role;
 use App\Domain\Organization\Services\TenantContext;
 use App\Models\User;
 use Database\Seeders\CoaSeeder;
@@ -67,6 +68,7 @@ class BankImportTest extends TestCase
             'password' => bcrypt('password123'),
             'is_active' => true,
         ]);
+        $this->adminB->assignRole(Role::findByName(Role::ACCOUNTING_ADMIN, 'sanctum'));
         TenantContext::setTenantId($this->orgA->id);
 
         $this->account308 = BankAccount::where('account_number', '0106-01-000308-30-8')->firstOrFail();
