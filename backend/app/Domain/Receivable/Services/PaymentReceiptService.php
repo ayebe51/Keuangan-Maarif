@@ -2,6 +2,7 @@
 
 namespace App\Domain\Receivable\Services;
 
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Audit\Services\AuditService;
 use App\Domain\Bank\Models\BankAccount;
 use App\Domain\Bank\Models\BankTransaction;
@@ -65,7 +66,7 @@ class PaymentReceiptService
 
             $date = Carbon::parse($bankTx->transaction_date);
             $receiptNumber = $this->numberGenerator->generate($orgId, $date);
-            $amount = number_format((float) $bankTx->amount, 2, '.', '');
+            $amount = Money::of($bankTx->amount)->getAmount();
 
             // Counterparty resolution
             $counterpartyId = $extraData['counterparty_id'] ?? $bankTx->counterparty_id;
@@ -161,7 +162,7 @@ class PaymentReceiptService
 
             $date = Carbon::parse($dto->receiptDate);
             $receiptNumber = $this->numberGenerator->generate($orgId, $date);
-            $amount = number_format((float) $dto->amount, 2, '.', '');
+            $amount = Money::of($dto->amount)->getAmount();
 
             $status = $counterparty ? PaymentReceiptStatus::IDENTIFIED : PaymentReceiptStatus::RECEIVED;
             $method = PaymentMethod::tryFrom($dto->paymentMethod) ?? PaymentMethod::BANK_TRANSFER;

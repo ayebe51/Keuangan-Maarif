@@ -2,6 +2,8 @@
 
 namespace App\Domain\Receivable\DTOs;
 
+use App\Domain\Accounting\ValueObjects\Money;
+
 readonly class RegisterPaymentReceiptDTO
 {
     public function __construct(
@@ -26,7 +28,7 @@ readonly class RegisterPaymentReceiptDTO
             organizationId: (int) $data['organization_id'],
             bankAccountId: (int) $data['bank_account_id'],
             receiptDate: (string) $data['receipt_date'],
-            amount: number_format((float) $data['amount'], 2, '.', ''),
+            amount: Money::of($data['amount'])->getAmount(),
             bankTransactionId: isset($data['bank_transaction_id']) ? (int) $data['bank_transaction_id'] : null,
             businessTransactionId: isset($data['business_transaction_id']) ? (int) $data['business_transaction_id'] : null,
             counterpartyId: isset($data['counterparty_id']) ? (int) $data['counterparty_id'] : null,

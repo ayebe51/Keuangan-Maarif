@@ -2,6 +2,7 @@
 
 namespace App\Domain\Receivable\DTOs;
 
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Receivable\Exceptions\InvalidInvoiceItemQuantityException;
 use App\Domain\Receivable\Exceptions\InvalidTariffAmountException;
 
@@ -30,7 +31,9 @@ class InvoiceItemDTO
 
     public static function fromArray(array $data): self
     {
-        $unitPrice = isset($data['unit_price']) ? number_format((float) $data['unit_price'], 2, '.', '') : '0.00';
+        $unitPrice = isset($data['unit_price'])
+            ? (is_numeric($data['unit_price']) ? Money::of((string) $data['unit_price'])->getAmount() : (string) $data['unit_price'])
+            : '0.00';
 
         return new self(
             billingTypeId: (int) ($data['billing_type_id'] ?? 0),

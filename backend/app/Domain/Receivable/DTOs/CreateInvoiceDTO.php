@@ -2,6 +2,7 @@
 
 namespace App\Domain\Receivable\DTOs;
 
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Receivable\Enums\ReceivableType;
 
 class CreateInvoiceDTO
@@ -31,7 +32,7 @@ class CreateInvoiceDTO
             }
         }
 
-        $discount = isset($data['discount_amount']) ? number_format((float) $data['discount_amount'], 2, '.', '') : '0.00';
+        $discount = isset($data['discount_amount']) ? Money::of($data['discount_amount'])->getAmount() : '0.00';
 
         return new self(
             organizationId: $organizationId,

@@ -2,6 +2,7 @@
 
 namespace App\Domain\Receivable\Services;
 
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Audit\Services\AuditService;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
@@ -108,7 +109,7 @@ class TariffService
                 if (! is_numeric($data['amount']) || bccomp((string) $data['amount'], '0.00', 2) < 0) {
                     throw new InvalidTariffAmountException("Nominal tarif harus berupa angka >= 0.00, diberikan: {$data['amount']}");
                 }
-                $tariff->amount = number_format((float) $data['amount'], 2, '.', '');
+                $tariff->amount = Money::of((string) $data['amount'])->getAmount();
             }
 
             $effectiveFrom = $data['effective_from'] ?? $tariff->effective_from->format('Y-m-d');

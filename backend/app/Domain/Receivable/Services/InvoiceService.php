@@ -6,6 +6,7 @@ use App\Domain\Accounting\Models\JournalEntry;
 use App\Domain\Accounting\Models\JournalEntrySource;
 use App\Domain\Accounting\Services\FiscalPeriodService;
 use App\Domain\Accounting\Services\JournalPostingService;
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Audit\Services\AuditService;
 use App\Domain\Counterparty\Models\Counterparty;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
@@ -192,7 +193,7 @@ class InvoiceService
             }
 
             if (isset($data['discount_amount'])) {
-                $invoice->discount_amount = number_format((float) $data['discount_amount'], 2, '.', '');
+                $invoice->discount_amount = Money::of($data['discount_amount'])->getAmount();
             }
 
             // Replace items if passed
@@ -558,7 +559,7 @@ class InvoiceService
                 }
 
                 // Append cancellation entry in subledger
-                $this->subledgerService->recordCancellation($lockedInvoice, $reason, $reversalJournalId, $actor);
+                $this->subledgerService->recordCancellation($lockedInvoice, $reason, $reversalJournalId, $actor, $effectiveCancelDate);
             }
 
             $lockedInvoice->status = InvoiceStatus::CANCELLED;

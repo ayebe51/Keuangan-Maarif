@@ -2,6 +2,7 @@
 
 namespace App\Domain\Receivable\DTOs;
 
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Receivable\Enums\SchoolLevel;
 use App\Domain\Receivable\Exceptions\InvalidTariffAmountException;
 use App\Domain\Receivable\Exceptions\InvalidTariffEffectiveRangeException;
@@ -31,7 +32,9 @@ class TariffVersionDTO
 
     public static function fromArray(array $data, int $organizationId): self
     {
-        $amount = isset($data['amount']) ? number_format((float) $data['amount'], 2, '.', '') : '0.00';
+        $amount = isset($data['amount'])
+            ? (is_numeric($data['amount']) ? Money::of((string) $data['amount'])->getAmount() : (string) $data['amount'])
+            : '0.00';
         $schoolLevel = isset($data['school_level'])
             ? ($data['school_level'] instanceof SchoolLevel ? $data['school_level'] : SchoolLevel::fromString($data['school_level']))
             : SchoolLevel::ALL;
