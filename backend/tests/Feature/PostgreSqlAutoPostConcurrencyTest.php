@@ -9,11 +9,64 @@ use App\Domain\Classification\Models\BusinessTransaction;
 use App\Domain\Organization\Services\TenantContext;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Spatie\Permission\Models\Permission;
 use Tests\TestCase;
 
 class PostgreSqlAutoPostConcurrencyTest extends TestCase
 {
+    private ?int $tempOrgId = null;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        TenantContext::reset();
+    }
+
+    protected function tearDown(): void
+    {
+        TenantContext::reset();
+
+        if ($this->tempOrgId !== null) {
+            try {
+                $conn = DB::connection('pgsql');
+                $dbName = $conn->selectOne('SELECT current_database() AS db')->db ?? '';
+                if ($dbName === 'maarif_keuangan_test') {
+                    $orgId = $this->tempOrgId;
+                    foreach ([
+                        'audit_logs',
+                        'journal_entry_sources',
+                        'journal_lines',
+                        'journal_entries',
+                        'business_transactions',
+                        'classification_suggestions',
+                        'classification_rules',
+                        'bank_transactions',
+                        'bank_accounts',
+                        'accounts',
+                        'fiscal_periods',
+                    ] as $table) {
+                        if (Schema::connection('pgsql')->hasTable($table)) {
+                            $conn->table($table)->where('organization_id', $orgId)->delete();
+                        }
+                    }
+                    $userIds = $conn->table('users')->where('organization_id', $orgId)->pluck('id');
+                    if ($userIds->isNotEmpty()) {
+                        $conn->table('model_has_permissions')->whereIn('model_id', $userIds)->delete();
+                        $conn->table('model_has_roles')->whereIn('model_id', $userIds)->delete();
+                    }
+                    $conn->table('users')->where('organization_id', $orgId)->delete();
+                    $conn->table('organizations')->where('id', $orgId)->delete();
+                }
+            } catch (\Throwable $e) {
+                fwrite(STDERR, 'P7.5 PG tearDown cleanup error: '.$e->getMessage().PHP_EOL);
+            }
+            $this->tempOrgId = null;
+        }
+
+        parent::tearDown();
+    }
+
     private function skipIfNotPostgreSql(): void
     {
         try {
@@ -45,18 +98,17 @@ class PostgreSqlAutoPostConcurrencyTest extends TestCase
      */
     private function getOrCreateFixtures(): array
     {
-        $org = DB::connection('pgsql')->table('organizations')->where('code', 'LP-MAARIF-CLP')->first();
-        if (! $org) {
-            $orgId = DB::connection('pgsql')->table('organizations')->insertGetId([
-                'name' => 'LP Ma\'arif NU PCNU Cilacap',
-                'code' => 'LP-MAARIF-CLP',
-                'type' => 'cabang',
-                'is_active' => true,
-                'created_at' => now(),
-                'updated_at' => now(),
-            ]);
-            $org = DB::connection('pgsql')->table('organizations')->where('id', $orgId)->first();
-        }
+        $suffix = uniqid('p75_');
+        $orgId = DB::connection('pgsql')->table('organizations')->insertGetId([
+            'name' => "Temp Org P75 PG {$suffix}",
+            'code' => "PG-P75-CONC-{$suffix}",
+            'type' => 'cabang',
+            'is_active' => true,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $this->tempOrgId = (int) $orgId;
+        $org = DB::connection('pgsql')->table('organizations')->where('id', $orgId)->first();
 
         // Ensure canonical permissions
         foreach (['journal.view', 'journal.create', 'journal.review', 'journal.approve', 'journal.post', 'journal.reverse'] as $perm) {
@@ -64,43 +116,34 @@ class PostgreSqlAutoPostConcurrencyTest extends TestCase
         }
 
         // Maker User (Import Operator)
-        $maker = User::withoutGlobalScopes()->where('email', 'p75_maker@maarif.test')->first();
-        if (! $maker) {
-            $maker = User::create([
-                'organization_id' => $org->id,
-                'name' => 'P75 Maker User',
-                'email' => 'p75_maker@maarif.test',
-                'password' => bcrypt('secret'),
-                'is_active' => true,
-            ]);
-            $maker->syncPermissions(['journal.view', 'journal.create']);
-        }
+        $maker = User::create([
+            'organization_id' => $org->id,
+            'name' => 'P75 Maker User',
+            'email' => "p75_maker_{$suffix}@maarif.test",
+            'password' => bcrypt('secret'),
+            'is_active' => true,
+        ]);
+        $maker->syncPermissions(['journal.view', 'journal.create']);
 
         // Rule Creator User
-        $ruleCreator = User::withoutGlobalScopes()->where('email', 'p75_creator@maarif.test')->first();
-        if (! $ruleCreator) {
-            $ruleCreator = User::create([
-                'organization_id' => $org->id,
-                'name' => 'P75 Rule Creator User',
-                'email' => 'p75_creator@maarif.test',
-                'password' => bcrypt('secret'),
-                'is_active' => true,
-            ]);
-            $ruleCreator->syncPermissions(['journal.view', 'journal.create']);
-        }
+        $ruleCreator = User::create([
+            'organization_id' => $org->id,
+            'name' => 'P75 Rule Creator User',
+            'email' => "p75_creator_{$suffix}@maarif.test",
+            'password' => bcrypt('secret'),
+            'is_active' => true,
+        ]);
+        $ruleCreator->syncPermissions(['journal.view', 'journal.create']);
 
         // Rule Approver User
-        $ruleApprover = User::withoutGlobalScopes()->where('email', 'p75_approver@maarif.test')->first();
-        if (! $ruleApprover) {
-            $ruleApprover = User::create([
-                'organization_id' => $org->id,
-                'name' => 'P75 Rule Approver User',
-                'email' => 'p75_approver@maarif.test',
-                'password' => bcrypt('secret'),
-                'is_active' => true,
-            ]);
-            $ruleApprover->syncPermissions(['journal.view', 'journal.review', 'journal.approve', 'journal.post']);
-        }
+        $ruleApprover = User::create([
+            'organization_id' => $org->id,
+            'name' => 'P75 Rule Approver User',
+            'email' => "p75_approver_{$suffix}@maarif.test",
+            'password' => bcrypt('secret'),
+            'is_active' => true,
+        ]);
+        $ruleApprover->syncPermissions(['journal.view', 'journal.review', 'journal.approve', 'journal.post']);
 
         // Fiscal period
         $period = DB::connection('pgsql')->table('fiscal_periods')
