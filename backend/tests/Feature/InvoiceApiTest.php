@@ -268,3 +268,267 @@ class InvoiceApiTest extends TestCase
             ->assertJsonPath('data.description', 'Update deskripsi draf')
             ->assertJsonPath('data.discount_amount', '15000.00');
     }
+
+    public function test_can_submit_invoice_for_approval(): void
+    {
+        Sanctum::actingAs($this->maker);
+
+        $period = FiscalPeriod::where('organization_id', $this->orgA->id)->firstOrFail();
+        $invoice = Receivable::create([
+            'organization_id' => $this->orgA->id,
+            'fiscal_period_id' => $period->id,
+            'counterparty_id' => $this->schoolA->id,
+            'receivable_number' => 'INV/TEST/004',
+            'receivable_type' => 'school_fee',
+            'issue_date' => '2026-03-01',
+            'due_date' => '2026-03-31',
+            'subtotal_amount' => '50000.00',
+            'original_amount' => '50000.00',
+            'outstanding_amount' => '50000.00',
+            'status' => InvoiceStatus::DRAFT->value,
+            'created_by' => $this->maker->id,
+        ]);
+
+        $invoice->items()->create([
+            'organization_id' => $this->orgA->id,
+            'billing_type_id' => $this->billingTypeA->id,
+            'item_name' => 'Iuran Item',
+            'quantity' => 1,
+            'unit_price' => '50000.00',
+            'amount' => '50000.00',
+        ]);
+
+        $response = $this->postJson("/api/v1/receivables/{$invoice->id}/submit");
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.status', 'pending_approval');
+    }
+
+    public function test_maker_cannot_approve_own_invoice(): void
+    {
+        Sanctum::actingAs($this->maker);
+
+        $period = FiscalPeriod::where('organization_id', $this->orgA->id)->firstOrFail();
+        $invoice = Receivable::create([
+            'organization_id' => $this->orgA->id,
+            'fiscal_period_id' => $period->id,
+            'counterparty_id' => $this->schoolA->id,
+            'receivable_number' => 'INV/TEST/005',
+            'receivable_type' => 'school_fee',
+            'issue_date' => '2026-03-01',
+            'due_date' => '2026-03-31',
+            'subtotal_amount' => '50000.00',
+            'original_amount' => '50000.00',
+            'outstanding_amount' => '50000.00',
+            'status' => InvoiceStatus::PENDING_APPROVAL->value,
+            'created_by' => $this->maker->id,
+        ]);
+
+        $invoice->items()->create([
+            'organization_id' => $this->orgA->id,
+            'billing_type_id' => $this->billingTypeA->id,
+            'item_name' => 'Item',
+            'quantity' => 1,
+            'unit_price' => '50000.00',
+            'amount' => '50000.00',
+        ]);
+
+        $response = $this->postJson("/api/v1/receivables/{$invoice->id}/approve");
+
+        $response->assertStatus(403);
+    }
+
+    public function test_separate_checker_can_approve_invoice(): void
+    {
+        Sanctum::actingAs($this->checker);
+
+        $period = FiscalPeriod::where('organization_id', $this->orgA->id)->firstOrFail();
+        $invoice = Receivable::create([
+            'organization_id' => $this->orgA->id,
+            'fiscal_period_id' => $period->id,
+            'counterparty_id' => $this->schoolA->id,
+            'receivable_number' => 'INV/TEST/006',
+            'receivable_type' => 'school_fee',
+            'issue_date' => '2026-03-01',
+            'due_date' => '2026-03-31',
+            'subtotal_amount' => '50000.00',
+            'original_amount' => '50000.00',
+            'outstanding_amount' => '50000.00',
+            'status' => InvoiceStatus::PENDING_APPROVAL->value,
+            'created_by' => $this->maker->id,
+        ]);
+
+        $invoice->items()->create([
+            'organization_id' => $this->orgA->id,
+            'billing_type_id' => $this->billingTypeA->id,
+            'item_name' => 'Item',
+            'quantity' => 1,
+            'unit_price' => '50000.00',
+            'amount' => '50000.00',
+        ]);
+
+        $response = $this->postJson("/api/v1/receivables/{$invoice->id}/approve");
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.status', 'approved')
+            ->assertJsonPath('data.approved_by', $this->checker->id);
+    }
+
+    public function test_can_issue_approved_invoice(): void
+    {
+        Sanctum::actingAs($this->checker);
+
+        $period = FiscalPeriod::where('organization_id', $this->orgA->id)->firstOrFail();
+        $invoice = Receivable::create([
+            'organization_id' => $this->orgA->id,
+            'fiscal_period_id' => $period->id,
+            'counterparty_id' => $this->schoolA->id,
+            'receivable_number' => 'INV/TEST/007',
+            'receivable_type' => 'school_fee',
+            'issue_date' => '2026-03-01',
+            'due_date' => '2026-03-31',
+            'subtotal_amount' => '50000.00',
+            'original_amount' => '50000.00',
+            'outstanding_amount' => '50000.00',
+            'status' => InvoiceStatus::APPROVED->value,
+            'created_by' => $this->maker->id,
+            'approved_by' => $this->checker->id,
+            'approved_at' => now(),
+        ]);
+
+        $invoice->items()->create([
+            'organization_id' => $this->orgA->id,
+            'billing_type_id' => $this->billingTypeA->id,
+            'item_name' => 'Iuran Rutin',
+            'quantity' => 1,
+            'unit_price' => '50000.00',
+            'amount' => '50000.00',
+        ]);
+
+        $response = $this->postJson("/api/v1/receivables/{$invoice->id}/issue");
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.status', 'issued')
+            ->assertJsonStructure(['data' => ['posted_journal_entry_id']]);
+    }
+
+    public function test_can_cancel_invoice(): void
+    {
+        Sanctum::actingAs($this->maker);
+
+        $period = FiscalPeriod::where('organization_id', $this->orgA->id)->firstOrFail();
+        $invoice = Receivable::create([
+            'organization_id' => $this->orgA->id,
+            'fiscal_period_id' => $period->id,
+            'counterparty_id' => $this->schoolA->id,
+            'receivable_number' => 'INV/TEST/008',
+            'receivable_type' => 'school_fee',
+            'issue_date' => '2026-03-01',
+            'due_date' => '2026-03-31',
+            'subtotal_amount' => '50000.00',
+            'original_amount' => '50000.00',
+            'outstanding_amount' => '50000.00',
+            'status' => InvoiceStatus::DRAFT->value,
+            'created_by' => $this->maker->id,
+        ]);
+
+        $response = $this->postJson("/api/v1/receivables/{$invoice->id}/cancel", [
+            'reason' => 'Dibatalkan karena salah input',
+        ]);
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.status', 'cancelled');
+    }
+
+    public function test_physical_destroy_is_prohibited(): void
+    {
+        Sanctum::actingAs($this->maker);
+
+        $period = FiscalPeriod::where('organization_id', $this->orgA->id)->firstOrFail();
+        $invoice = Receivable::create([
+            'organization_id' => $this->orgA->id,
+            'fiscal_period_id' => $period->id,
+            'counterparty_id' => $this->schoolA->id,
+            'receivable_number' => 'INV/TEST/009',
+            'receivable_type' => 'school_fee',
+            'issue_date' => '2026-03-01',
+            'due_date' => '2026-03-31',
+            'subtotal_amount' => '50000.00',
+            'original_amount' => '50000.00',
+            'outstanding_amount' => '50000.00',
+            'status' => InvoiceStatus::DRAFT->value,
+            'created_by' => $this->maker->id,
+        ]);
+
+        $response = $this->deleteJson("/api/v1/receivables/{$invoice->id}");
+
+        $response->assertStatus(405);
+    }
+
+    public function test_can_view_invoice_ledger(): void
+    {
+        Sanctum::actingAs($this->checker);
+
+        $period = FiscalPeriod::where('organization_id', $this->orgA->id)->firstOrFail();
+        $invoice = Receivable::create([
+            'organization_id' => $this->orgA->id,
+            'fiscal_period_id' => $period->id,
+            'counterparty_id' => $this->schoolA->id,
+            'receivable_number' => 'INV/TEST/010',
+            'receivable_type' => 'school_fee',
+            'issue_date' => '2026-03-01',
+            'due_date' => '2026-03-31',
+            'subtotal_amount' => '50000.00',
+            'original_amount' => '50000.00',
+            'outstanding_amount' => '50000.00',
+            'status' => InvoiceStatus::APPROVED->value,
+            'created_by' => $this->maker->id,
+            'approved_by' => $this->checker->id,
+            'approved_at' => now(),
+        ]);
+
+        $invoice->items()->create([
+            'organization_id' => $this->orgA->id,
+            'billing_type_id' => $this->billingTypeA->id,
+            'item_name' => 'Iuran Rutin',
+            'quantity' => 1,
+            'unit_price' => '50000.00',
+            'amount' => '50000.00',
+        ]);
+
+        // Issue via API
+        $this->postJson("/api/v1/receivables/{$invoice->id}/issue");
+
+        $response = $this->getJson("/api/v1/receivables/{$invoice->id}/ledger");
+
+        $response->assertStatus(200)
+            ->assertJsonPath('data.receivable_number', 'INV/TEST/010')
+            ->assertJsonPath('data.reconstructed_outstanding', '50000.00')
+            ->assertJsonCount(1, 'data.entries');
+    }
+
+    public function test_tenant_isolation_prevents_viewing_other_tenant_invoice(): void
+    {
+        $period = FiscalPeriod::where('organization_id', $this->orgA->id)->firstOrFail();
+        $invoiceA = Receivable::create([
+            'organization_id' => $this->orgA->id,
+            'fiscal_period_id' => $period->id,
+            'counterparty_id' => $this->schoolA->id,
+            'receivable_number' => 'INV/TEST/011',
+            'receivable_type' => 'school_fee',
+            'issue_date' => '2026-03-01',
+            'due_date' => '2026-03-31',
+            'subtotal_amount' => '50000.00',
+            'original_amount' => '50000.00',
+            'outstanding_amount' => '50000.00',
+            'status' => InvoiceStatus::DRAFT->value,
+            'created_by' => $this->maker->id,
+        ]);
+
+        Sanctum::actingAs($this->userB);
+        TenantContext::setTenantId($this->orgB->id);
+
+        $response = $this->getJson("/api/v1/receivables/{$invoiceA->id}");
+        $response->assertStatus(404);
+    }
+}
