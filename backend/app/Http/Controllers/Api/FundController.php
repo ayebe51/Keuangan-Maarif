@@ -3,7 +3,6 @@
 namespace App\Http\Controllers\Api;
 
 use App\Domain\Fund\Models\Fund;
-use App\Domain\Fund\Models\FundAllocation;
 use App\Domain\Fund\Services\FundService;
 use App\Domain\Fund\Services\FundSubledgerService;
 use App\Domain\Organization\Services\TenantContext;
@@ -176,107 +175,53 @@ class FundController extends Controller
 
     public function allocate(Request $request, int $id): JsonResponse
     {
-        if (! $this->canAllocate($request->user())) {
-            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin membuat alokasi dana.'], 403);
-        }
-
-        $tenantId = TenantContext::getTenantId();
-        $fund = Fund::where('organization_id', $tenantId)->findOrFail($id);
-
-        $validated = $request->validate([
-            'fiscal_period_id' => ['required', 'integer', 'exists:fiscal_periods,id'],
-            'allocated_amount' => ['required', 'numeric', 'min:0.01'],
-            'description' => ['nullable', 'string'],
-        ]);
-
-        $validated['organization_id'] = $tenantId;
-        $validated['fund_id'] = $fund->id;
-
-        $allocation = $this->fundService->createAllocation($validated, $request->user());
-
-        return response()->json([
-            'message' => 'Alokasi dana berhasil dibuat.',
-            'data' => $allocation->load('fiscalPeriod'),
-        ], 201);
+        return $this->legacyEndpointGoneResponse(
+            legacyEndpoint: 'POST /api/v1/funds/{id}/allocate',
+            replacementEndpoint: 'POST /api/v1/fund-allocations',
+            canonicalWorkflow: 'POST /api/v1/fund-allocations -> POST /api/v1/fund-allocations/{id}/submit -> POST /api/v1/fund-allocations/{id}/approve'
+        );
     }
 
     public function commit(Request $request, int $allocationId): JsonResponse
     {
-        if (! $this->canAllocate($request->user())) {
-            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin mencatat komitmen dana.'], 403);
-        }
-
-        $tenantId = TenantContext::getTenantId();
-        $allocation = FundAllocation::where('organization_id', $tenantId)->findOrFail($allocationId);
-
-        $validated = $request->validate([
-            'amount' => ['required', 'numeric', 'min:0.01'],
-        ]);
-
-        $updated = $this->fundService->commit(
-            $allocation,
-            $validated['amount'],
-            $request->user()
+        return $this->legacyEndpointGoneResponse(
+            legacyEndpoint: 'POST /api/v1/funds/allocations/{allocationId}/commit',
+            replacementEndpoint: 'POST /api/v1/fund-commitments',
+            canonicalWorkflow: 'POST /api/v1/fund-commitments -> POST /api/v1/fund-commitments/{id}/approve'
         );
-
-        return response()->json([
-            'message' => 'Komitmen dana berhasil dicatat.',
-            'data' => $updated,
-        ]);
     }
 
     public function disburse(Request $request, int $allocationId): JsonResponse
     {
-        if (! $this->canRealize($request->user())) {
-            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin mencatat pencairan dana.'], 403);
-        }
-
-        $tenantId = TenantContext::getTenantId();
-        $allocation = FundAllocation::where('organization_id', $tenantId)->findOrFail($allocationId);
-
-        $validated = $request->validate([
-            'amount' => ['required', 'numeric', 'min:0.01'],
-            'from_committed' => ['nullable', 'boolean'],
-        ]);
-
-        $fromCommitted = filter_var($request->input('from_committed', false), FILTER_VALIDATE_BOOLEAN);
-
-        $updated = $this->fundService->disburse(
-            $allocation,
-            $validated['amount'],
-            $fromCommitted,
-            $request->user()
+        return $this->legacyEndpointGoneResponse(
+            legacyEndpoint: 'POST /api/v1/funds/allocations/{allocationId}/disburse',
+            replacementEndpoint: 'POST /api/v1/fund-realizations',
+            canonicalWorkflow: 'POST /api/v1/fund-realizations -> POST /api/v1/fund-realizations/{id}/submit -> POST /api/v1/fund-realizations/{id}/approve'
         );
-
-        return response()->json([
-            'message' => 'Realisasi pencairan dana berhasil dicatat.',
-            'data' => $updated,
-        ]);
     }
 
     public function returnFunds(Request $request, int $allocationId): JsonResponse
     {
-        if (! $this->canReturn($request->user())) {
-            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin mencatat pengembalian dana.'], 403);
-        }
-
-        $tenantId = TenantContext::getTenantId();
-        $allocation = FundAllocation::where('organization_id', $tenantId)->findOrFail($allocationId);
-
-        $validated = $request->validate([
-            'amount' => ['required', 'numeric', 'min:0.01'],
-        ]);
-
-        $updated = $this->fundService->returnFunds(
-            $allocation,
-            $validated['amount'],
-            $request->user()
+        return $this->legacyEndpointGoneResponse(
+            legacyEndpoint: 'POST /api/v1/funds/allocations/{allocationId}/return',
+            replacementEndpoint: 'POST /api/v1/fund-returns',
+            canonicalWorkflow: 'POST /api/v1/fund-returns -> POST /api/v1/fund-returns/{id}/submit -> POST /api/v1/fund-returns/{id}/approve'
         );
+    }
 
+    private function legacyEndpointGoneResponse(
+        string $legacyEndpoint,
+        string $replacementEndpoint,
+        string $canonicalWorkflow
+    ): JsonResponse {
         return response()->json([
-            'message' => 'Pengembalian sisa dana berhasil dicatat.',
-            'data' => $updated,
-        ]);
+            'error' => 'LEGACY_FUND_ENDPOINT_GONE',
+            'code' => 'LEGACY_FUND_ENDPOINT_GONE',
+            'message' => "Endpoint legacy '{$legacyEndpoint}' telah dinonaktifkan permanen (TD-F03) karena melewati kontrol GL 21xx, Fund Subledger, dan Maker-Checker. Gunakan endpoint kanonik Phase 9 '{$replacementEndpoint}'.",
+            'deprecated_endpoint' => $legacyEndpoint,
+            'replacement_endpoint' => $replacementEndpoint,
+            'canonical_workflow' => $canonicalWorkflow,
+        ], 410);
     }
 
     public function summary(Request $request, int $id): JsonResponse
@@ -339,21 +284,6 @@ class FundController extends Controller
         }
 
         return $this->hasAllPermissions($user, ['master_data.manage', 'coa.manage']);
-    }
-
-    private function canAllocate(?User $user): bool
-    {
-        return $this->hasAnyPermission($user, ['fund.allocate']);
-    }
-
-    private function canRealize(?User $user): bool
-    {
-        return $this->hasAnyPermission($user, ['fund.realize']);
-    }
-
-    private function canReturn(?User $user): bool
-    {
-        return $this->hasAnyPermission($user, ['fund.return']);
     }
 
     /**

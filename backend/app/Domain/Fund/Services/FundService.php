@@ -3,7 +3,6 @@
 namespace App\Domain\Fund\Services;
 
 use App\Domain\Accounting\Models\Account;
-use App\Domain\Accounting\Models\FiscalPeriod;
 use App\Domain\Accounting\Services\AccountService;
 use App\Domain\Accounting\Services\FiscalPeriodService;
 use App\Domain\Accounting\ValueObjects\Money;
@@ -12,7 +11,6 @@ use App\Domain\Fund\Exceptions\FundAccountImmutableException;
 use App\Domain\Fund\Exceptions\FundHasActiveBalanceException;
 use App\Domain\Fund\Exceptions\InvalidFundControlAccountException;
 use App\Domain\Fund\Exceptions\InvalidFundWorkflowStateException;
-use App\Domain\Fund\Exceptions\NegativeFundBalanceException;
 use App\Domain\Fund\Models\Fund;
 use App\Domain\Fund\Models\FundAllocation;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
@@ -334,258 +332,48 @@ class FundService
         });
     }
 
+    /**
+     * @deprecated Permanently disabled under TD-F03 (P21.1). Use FundAllocationService (GL 21xx + Maker-Checker).
+     */
     public function createAllocation(array $data, ?User $user = null): FundAllocation
     {
-        return DB::transaction(function () use ($data, $user) {
-            $orgId = (int) $data['organization_id'];
-
-            $fund = Fund::withoutGlobalScopes()
-                ->where('id', $data['fund_id'])
-                ->lockForUpdate()
-                ->first();
-
-            if (! $fund || (int) $fund->organization_id !== $orgId) {
-                throw new CrossTenantViolationException('Fund not found or belongs to a different organization.');
-            }
-
-            if (! $fund->isActive()) {
-                throw new InvalidFundWorkflowStateException(
-                    "Tidak dapat membuat alokasi untuk Fund '{$fund->code}' yang tidak aktif atau sudah ditutup."
-                );
-            }
-
-            $effectiveDate = $data['effective_date'] ?? null;
-            if (! $effectiveDate && isset($data['fiscal_period_id'])) {
-                $fp = FiscalPeriod::withoutGlobalScopes()
-                    ->where('organization_id', $orgId)
-                    ->where('id', $data['fiscal_period_id'])
-                    ->first();
-                if (! $fp) {
-                    throw new CrossTenantViolationException('Fiscal period not found or belongs to a different organization.');
-                }
-                $effectiveDate = $fp->start_date->format('Y-m-d');
-            }
-            if (! $effectiveDate) {
-                $effectiveDate = now()->format('Y-m-d');
-            }
-
-            $period = $this->fiscalPeriodService->ensureDateInOpenPeriod(
-                $effectiveDate,
-                $orgId,
-                lockForUpdate: true
-            );
-
-            $allocated = Money::of($data['allocated_amount']);
-            if (! $allocated->isPositive()) {
-                throw new InvalidArgumentException('Allocated amount must be greater than zero.');
-            }
-
-            $allocation = FundAllocation::create([
-                'organization_id' => $orgId,
-                'fund_id' => $fund->id,
-                'fiscal_period_id' => $data['fiscal_period_id'] ?? $period->id,
-                'description' => $data['description'] ?? null,
-                'allocated_amount' => $allocated->getAmount(),
-                'committed_amount' => '0.00',
-                'disbursed_amount' => '0.00',
-                'returned_amount' => '0.00',
-                'status' => $data['status'] ?? FundAllocation::STATUS_ACTIVE,
-            ]);
-
-            if ($user) {
-                AuditService::log(
-                    action: 'FUND_ALLOCATION_CREATED',
-                    modelType: FundAllocation::class,
-                    modelId: $allocation->id,
-                    newValues: $allocation->toArray(),
-                    userId: $user->id,
-                    organizationId: $orgId
-                );
-            }
-
-            return $allocation;
-        });
+        throw new InvalidFundWorkflowStateException(
+            'Metode legacy FundService::createAllocation() telah dinonaktifkan permanen (TD-F03). Gunakan FundAllocationService agar alokasi tercatat di GL 21xx, fund_ledger_entries, dan Maker-Checker.'
+        );
     }
 
+    /**
+     * @deprecated Permanently disabled under TD-F03 (P21.1). Use FundCommitmentService (Maker-Checker + ledger).
+     */
     public function commit(FundAllocation $allocation, float|string $amount, ?User $user = null): FundAllocation
     {
-        return DB::transaction(function () use ($allocation, $amount, $user) {
-            $lockedAlloc = FundAllocation::withoutGlobalScopes()
-                ->where('id', $allocation->id)
-                ->lockForUpdate()
-                ->firstOrFail();
-
-            $fund = Fund::withoutGlobalScopes()
-                ->where('id', $lockedAlloc->fund_id)
-                ->lockForUpdate()
-                ->firstOrFail();
-
-            if (! $fund->isActive() || $lockedAlloc->status !== FundAllocation::STATUS_ACTIVE) {
-                throw new InvalidFundWorkflowStateException(
-                    "Alokasi dana #{$lockedAlloc->id} pada Fund '{$fund->code}' tidak dalam status aktif."
-                );
-            }
-
-            $amt = Money::of($amount);
-            if (! $amt->isPositive()) {
-                throw new InvalidArgumentException('Commit amount must be greater than zero.');
-            }
-
-            $available = Money::of($lockedAlloc->available_amount);
-            if ($amt->isGreaterThan($available)) {
-                throw new NegativeFundBalanceException(
-                    fundCode: $fund->code,
-                    attemptedAmount: $amt->getAmount(),
-                    availableAmount: $available->getAmount()
-                );
-            }
-
-            $before = $lockedAlloc->toArray();
-            $newCommitted = Money::of($lockedAlloc->committed_amount)->add($amt);
-            $lockedAlloc->committed_amount = $newCommitted->getAmount();
-            $lockedAlloc->save();
-
-            if ($user) {
-                AuditService::log(
-                    action: 'FUND_COMMITTED',
-                    modelType: FundAllocation::class,
-                    modelId: $lockedAlloc->id,
-                    oldValues: $before,
-                    newValues: $lockedAlloc->fresh()->toArray(),
-                    userId: $user->id,
-                    organizationId: $lockedAlloc->organization_id
-                );
-            }
-
-            return $lockedAlloc->fresh();
-        });
+        throw new InvalidFundWorkflowStateException(
+            'Metode legacy FundService::commit() telah dinonaktifkan permanen (TD-F03). Gunakan FundCommitmentService agar komitmen dana mematuhi Maker-Checker dan fund_ledger_entries.'
+        );
     }
 
+    /**
+     * @deprecated Permanently disabled under TD-F03 (P21.1). Use FundRealizationService (GL 21xx + Maker-Checker).
+     */
     public function disburse(
         FundAllocation $allocation,
         float|string $amount,
         bool $fromCommitted = false,
         ?User $user = null
     ): FundAllocation {
-        return DB::transaction(function () use ($allocation, $amount, $fromCommitted, $user) {
-            $lockedAlloc = FundAllocation::withoutGlobalScopes()
-                ->where('id', $allocation->id)
-                ->lockForUpdate()
-                ->firstOrFail();
-
-            $fund = Fund::withoutGlobalScopes()
-                ->where('id', $lockedAlloc->fund_id)
-                ->lockForUpdate()
-                ->firstOrFail();
-
-            if (! $fund->isActive() || $lockedAlloc->status !== FundAllocation::STATUS_ACTIVE) {
-                throw new InvalidFundWorkflowStateException(
-                    "Alokasi dana #{$lockedAlloc->id} pada Fund '{$fund->code}' tidak dalam status aktif."
-                );
-            }
-
-            $amt = Money::of($amount);
-            if (! $amt->isPositive()) {
-                throw new InvalidArgumentException('Disburse amount must be greater than zero.');
-            }
-
-            $before = $lockedAlloc->toArray();
-
-            if ($fromCommitted) {
-                $committed = Money::of($lockedAlloc->committed_amount);
-                if ($amt->isGreaterThan($committed)) {
-                    throw new NegativeFundBalanceException(
-                        fundCode: $fund->code,
-                        attemptedAmount: $amt->getAmount(),
-                        availableAmount: $committed->getAmount(),
-                        message: "Cannot disburse {$amt->getAmount()} from committed balance. Committed is only {$committed->getAmount()}."
-                    );
-                }
-                $newCommitted = $committed->subtract($amt);
-                $lockedAlloc->committed_amount = $newCommitted->getAmount();
-            } else {
-                $available = Money::of($lockedAlloc->available_amount);
-                if ($amt->isGreaterThan($available)) {
-                    throw new NegativeFundBalanceException(
-                        fundCode: $fund->code,
-                        attemptedAmount: $amt->getAmount(),
-                        availableAmount: $available->getAmount()
-                    );
-                }
-            }
-
-            $newDisbursed = Money::of($lockedAlloc->disbursed_amount)->add($amt);
-            $lockedAlloc->disbursed_amount = $newDisbursed->getAmount();
-            $lockedAlloc->save();
-
-            if ($user) {
-                AuditService::log(
-                    action: 'FUND_DISBURSED',
-                    modelType: FundAllocation::class,
-                    modelId: $lockedAlloc->id,
-                    oldValues: $before,
-                    newValues: $lockedAlloc->fresh()->toArray(),
-                    userId: $user->id,
-                    organizationId: $lockedAlloc->organization_id
-                );
-            }
-
-            return $lockedAlloc->fresh();
-        });
+        throw new InvalidFundWorkflowStateException(
+            'Metode legacy FundService::disburse() telah dinonaktifkan permanen (TD-F03). Gunakan FundRealizationService agar pencairan tercatat di GL 21xx, fund_ledger_entries, dan Maker-Checker.'
+        );
     }
 
+    /**
+     * @deprecated Permanently disabled under TD-F03 (P21.1). Use FundReturnService (GL 21xx + Maker-Checker).
+     */
     public function returnFunds(FundAllocation $allocation, float|string $amount, ?User $user = null): FundAllocation
     {
-        return DB::transaction(function () use ($allocation, $amount, $user) {
-            $lockedAlloc = FundAllocation::withoutGlobalScopes()
-                ->where('id', $allocation->id)
-                ->lockForUpdate()
-                ->firstOrFail();
-
-            $fund = Fund::withoutGlobalScopes()
-                ->where('id', $lockedAlloc->fund_id)
-                ->lockForUpdate()
-                ->firstOrFail();
-
-            if (! $fund->isActive() || $lockedAlloc->status !== FundAllocation::STATUS_ACTIVE) {
-                throw new InvalidFundWorkflowStateException(
-                    "Alokasi dana #{$lockedAlloc->id} pada Fund '{$fund->code}' tidak dalam status aktif."
-                );
-            }
-
-            $amt = Money::of($amount);
-            if (! $amt->isPositive()) {
-                throw new InvalidArgumentException('Return amount must be greater than zero.');
-            }
-
-            $disbursed = Money::of($lockedAlloc->disbursed_amount ?? '0.00');
-            $alreadyReturned = Money::of($lockedAlloc->returned_amount ?? '0.00');
-            $newReturned = $alreadyReturned->add($amt);
-
-            if ($newReturned->isGreaterThan($disbursed)) {
-                throw new InvalidArgumentException(
-                    "Pengembalian dana ({$amt->getAmount()}) melebihi total dana yang pernah dicairkan (disbursed: {$disbursed->getAmount()}, returned: {$alreadyReturned->getAmount()})."
-                );
-            }
-
-            $before = $lockedAlloc->toArray();
-            $lockedAlloc->returned_amount = $newReturned->getAmount();
-            $lockedAlloc->save();
-
-            if ($user) {
-                AuditService::log(
-                    action: 'FUND_RETURNED',
-                    modelType: FundAllocation::class,
-                    modelId: $lockedAlloc->id,
-                    oldValues: $before,
-                    newValues: $lockedAlloc->fresh()->toArray(),
-                    userId: $user->id,
-                    organizationId: $lockedAlloc->organization_id
-                );
-            }
-
-            return $lockedAlloc->fresh();
-        });
+        throw new InvalidFundWorkflowStateException(
+            'Metode legacy FundService::returnFunds() telah dinonaktifkan permanen (TD-F03). Gunakan FundReturnService agar pengembalian dana tercatat di GL 21xx, fund_ledger_entries, dan Maker-Checker.'
+        );
     }
 
     public function getSummary(Fund $fund): array

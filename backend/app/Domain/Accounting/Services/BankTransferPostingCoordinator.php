@@ -7,6 +7,7 @@ use App\Domain\Accounting\DTOs\TransferPairResult;
 use App\Domain\Accounting\Enums\PostingCategory;
 use App\Domain\Accounting\Enums\TransferPairingStatus;
 use App\Domain\Accounting\Exceptions\ClosedFiscalPeriodException;
+use App\Domain\Accounting\Exceptions\InvalidBankTransferContextException;
 use App\Domain\Accounting\Exceptions\InvalidTransferPairingException;
 use App\Domain\Accounting\Exceptions\InvalidWorkflowStateException;
 use App\Domain\Accounting\Exceptions\UnpairedTransferException;
