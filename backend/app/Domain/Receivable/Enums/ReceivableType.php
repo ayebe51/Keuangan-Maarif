@@ -8,6 +8,7 @@ enum ReceivableType: string
     case SYAHRIYAH = 'syahriyah';
     case SWL = 'swl';
     case INCIDENTAL = 'incidental';
+    case OPENING_BALANCE = 'opening_balance';
     case OTHER = 'other';
 
     public function label(): string
@@ -17,6 +18,7 @@ enum ReceivableType: string
             self::SYAHRIYAH => 'Syahriyah Madrasah',
             self::SWL => 'Sumbangan Wajib Lembaga (SWL)',
             self::INCIDENTAL => 'Tagihan Insidental/Kegiatan',
+            self::OPENING_BALANCE => 'Saldo Awal Piutang (Opening Balance)',
             self::OTHER => 'Lain-lain',
         };
     }

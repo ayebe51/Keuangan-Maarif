@@ -2,6 +2,9 @@
 
 namespace App\Domain\Receivable\Services;
 
+use App\Domain\Accounting\Exceptions\OpeningBalanceConfigurationException;
+use App\Domain\Accounting\Models\Account;
+use App\Domain\Accounting\Models\AccountMapping;
 use App\Domain\Accounting\Models\JournalEntry;
 use App\Domain\Accounting\Models\JournalEntrySource;
 use App\Domain\Accounting\Services\FiscalPeriodService;
@@ -14,6 +17,7 @@ use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
 use App\Domain\Receivable\Enums\InvoiceStatus;
+use App\Domain\Receivable\Enums\ReceivableType;
 use App\Domain\Receivable\Enums\SchoolLevel;
 use App\Domain\Receivable\Exceptions\EmptyInvoiceItemsException;
 use App\Domain\Receivable\Exceptions\ImmutableInvoiceException;
@@ -416,6 +420,7 @@ class InvoiceService
 
             $primaryBillingType = $items->first()->billingType;
             $receivableAccountId = $primaryBillingType->receivable_account_id;
+            $isOpeningBalance = $lockedInvoice->receivable_type === ReceivableType::OPENING_BALANCE->value;
 
             $lines = [];
             $lines[] = [
@@ -426,41 +431,51 @@ class InvoiceService
                 'receivable_id' => $lockedInvoice->id,
             ];
 
-            // Group credit lines by target_account_id
-            $creditGroups = [];
-            foreach ($items as $item) {
-                $targetAccId = $item->billingType->target_account_id;
-                if (! isset($creditGroups[$targetAccId])) {
-                    $creditGroups[$targetAccId] = [
-                        'account_id' => $targetAccId,
-                        'amount' => '0.00',
-                        'name' => $item->billingType->name,
+            if ($isOpeningBalance) {
+                $equityCounterpart = $this->resolveOpeningBalanceEquityAccount($orgId);
+                $lines[] = [
+                    'account_id' => $equityCounterpart->id,
+                    'debit' => '0.00',
+                    'credit' => (string) $lockedInvoice->original_amount,
+                    'description' => "Saldo Awal Piutang {$lockedInvoice->receivable_number} (Ekuitas Awal 3100)",
+                ];
+            } else {
+                // Group credit lines by target_account_id
+                $creditGroups = [];
+                foreach ($items as $item) {
+                    $targetAccId = $item->billingType->target_account_id;
+                    if (! isset($creditGroups[$targetAccId])) {
+                        $creditGroups[$targetAccId] = [
+                            'account_id' => $targetAccId,
+                            'amount' => '0.00',
+                            'name' => $item->billingType->name,
+                        ];
+                    }
+                    $creditGroups[$targetAccId]['amount'] = bcadd($creditGroups[$targetAccId]['amount'], (string) $item->amount, 2);
+                }
+
+                // Adjust discount proportionally or apply to primary credit group
+                $totalCredit = '0.00';
+                foreach ($creditGroups as $group) {
+                    $totalCredit = bcadd($totalCredit, $group['amount'], 2);
+                }
+
+                $discount = (string) $lockedInvoice->discount_amount;
+                foreach ($creditGroups as $group) {
+                    $creditAmount = $group['amount'];
+                    if (bccomp($discount, '0.00', 2) > 0 && bccomp($totalCredit, '0.00', 2) > 0) {
+                        // deduct discount
+                        $creditAmount = bcsub($creditAmount, $discount, 2);
+                        $discount = '0.00'; // applied
+                    }
+
+                    $lines[] = [
+                        'account_id' => $group['account_id'],
+                        'debit' => '0.00',
+                        'credit' => $creditAmount,
+                        'description' => "Pendapatan/Tagihan {$lockedInvoice->receivable_number} — {$group['name']}",
                     ];
                 }
-                $creditGroups[$targetAccId]['amount'] = bcadd($creditGroups[$targetAccId]['amount'], (string) $item->amount, 2);
-            }
-
-            // Adjust discount proportionally or apply to primary credit group
-            $totalCredit = '0.00';
-            foreach ($creditGroups as $group) {
-                $totalCredit = bcadd($totalCredit, $group['amount'], 2);
-            }
-
-            $discount = (string) $lockedInvoice->discount_amount;
-            foreach ($creditGroups as $group) {
-                $creditAmount = $group['amount'];
-                if (bccomp($discount, '0.00', 2) > 0 && bccomp($totalCredit, '0.00', 2) > 0) {
-                    // deduct discount
-                    $creditAmount = bcsub($creditAmount, $discount, 2);
-                    $discount = '0.00'; // applied
-                }
-
-                $lines[] = [
-                    'account_id' => $group['account_id'],
-                    'debit' => '0.00',
-                    'credit' => $creditAmount,
-                    'description' => "Pendapatan/Tagihan {$lockedInvoice->receivable_number} — {$group['name']}",
-                ];
             }
 
             // 2. Create Draft Journal Entry using invoice creator as maker
@@ -472,9 +487,11 @@ class InvoiceService
             $journalDraft = $this->journalPostingService->createDraft([
                 'organization_id' => $orgId,
                 'entry_date' => $lockedInvoice->issue_date->format('Y-m-d'),
-                'entry_type' => 'receivable',
+                'entry_type' => $isOpeningBalance ? JournalEntry::TYPE_OPENING_BALANCE : 'receivable',
                 'reference' => $lockedInvoice->receivable_number,
-                'description' => "Penerbitan Tagihan {$lockedInvoice->receivable_number} — {$lockedInvoice->counterparty->name}",
+                'description' => $isOpeningBalance
+                    ? "Saldo Awal Piutang {$lockedInvoice->receivable_number} — {$lockedInvoice->counterparty->name}"
+                    : "Penerbitan Tagihan {$lockedInvoice->receivable_number} — {$lockedInvoice->counterparty->name}",
                 'lines' => $lines,
             ], $journalMaker);
 
@@ -647,6 +664,42 @@ class InvoiceService
         }
 
         return SchoolLevel::ALL;
+    }
+
+    private function resolveOpeningBalanceEquityAccount(int $organizationId): Account
+    {
+        $mappedId = AccountMapping::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->where('mapping_type', 'opening_balance')
+            ->where('mapping_key', 'equity_counterpart')
+            ->where('is_active', true)
+            ->value('account_id');
+
+        $account = $mappedId
+            ? Account::withoutGlobalScopes()
+                ->where('organization_id', $organizationId)
+                ->where('id', $mappedId)
+                ->where('is_postable', true)
+                ->where('is_active', true)
+                ->first()
+            : null;
+
+        if (! $account) {
+            $account = Account::withoutGlobalScopes()
+                ->where('organization_id', $organizationId)
+                ->where('code', '3100')
+                ->where('is_postable', true)
+                ->where('is_active', true)
+                ->first();
+        }
+
+        if (! $account) {
+            throw new OpeningBalanceConfigurationException(
+                'Akun Ekuitas Saldo Awal (3100) belum dikonfigurasi untuk penerbitan saldo awal piutang.'
+            );
+        }
+
+        return $account;
     }
 
     private function ensureTenantAccess(int $organizationId): void
