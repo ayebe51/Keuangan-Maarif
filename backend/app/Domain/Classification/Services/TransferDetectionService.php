@@ -28,9 +28,30 @@ class TransferDetectionService
             }
         }
 
+        // Exclude external refund / excess transfer descriptions unless tagged with an internal counterparty
+        if (! $isInternalCounterparty && (
+            mb_stripos($desc, 'kelebihan transfer') !== false
+            || mb_stripos($desc, 'pengembalian') !== false
+        )) {
+            return null;
+        }
+
         // Check transfer keywords
         $hasTransferKeyword = false;
-        $keywords = ['trf', 'transfer', 'pindah buku', 'overboeking', 'pb ', 'pemindahbukuan'];
+        $keywords = [
+            'trf',
+            'transfer',
+            'pindah buku',
+            'pindah dana',
+            'pindahan dana',
+            'mutasi rekening',
+            'pemindahan dana',
+            'penarikan tunai',
+            'tarik tunai',
+            'overboeking',
+            'pb ',
+            'pemindahbukuan',
+        ];
         foreach ($keywords as $kw) {
             if (mb_stripos($desc, $kw) !== false) {
                 $hasTransferKeyword = true;
@@ -65,6 +86,30 @@ class TransferDetectionService
                 $mentionsOtherAccount = true;
                 $destinationBankId = $ba->id;
                 break;
+            }
+
+            if (
+                $ba->type === BankAccount::TYPE_CASH
+                && (mb_stripos($desc, 'penarikan tunai') !== false || mb_stripos($desc, 'tarik tunai') !== false || mb_stripos($desc, '[1101]') !== false)
+            ) {
+                $mentionsOtherAccount = true;
+                $destinationBankId = $ba->id;
+                break;
+            }
+
+            if ($ba->type === BankAccount::TYPE_SAVINGS && mb_stripos($desc, 'rekening tabungan') !== false) {
+                $mentionsOtherAccount = true;
+                $destinationBankId = $ba->id;
+                break;
+            }
+        }
+
+        // If still ambiguous between multiple giro accounts (e.g. "ke rekening giro"), match paired candidate if unique
+        if ($destinationBankId === null && mb_stripos($desc, 'rekening giro') !== false) {
+            $giroCandidates = $otherAccounts->where('type', BankAccount::TYPE_GIRO)->values();
+            if ($giroCandidates->count() === 1) {
+                $mentionsOtherAccount = true;
+                $destinationBankId = $giroCandidates->first()->id;
             }
         }
 

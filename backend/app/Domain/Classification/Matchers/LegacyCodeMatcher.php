@@ -8,6 +8,7 @@ use App\Domain\Classification\Contracts\LegacyCodeResolverInterface;
 use App\Domain\Classification\DTOs\ClassificationMatchResult;
 use App\Domain\Classification\Enums\BusinessTransactionType;
 use App\Domain\Classification\Enums\ClassificationMethod;
+use App\Domain\Fund\Models\Fund;
 
 class LegacyCodeMatcher implements LegacyCodeResolverInterface
 {
@@ -16,12 +17,15 @@ class LegacyCodeMatcher implements LegacyCodeResolverInterface
      */
     public function resolve(int $organizationId, string $description): ?array
     {
-        // Search for 4-digit code enclosed in brackets e.g. [1314] or standalone token e.g. "1314"
-        if (! preg_match('/\b(1\d{3}|2\d{3}|3\d{3}|4\d{3}|5\d{3})\b/', $description, $matches)) {
+        // Prefer explicit bracketed code token e.g. "[4135]" over academic years like "2025/2026"
+        $code = null;
+        if (preg_match('/\[(\d{4})\]/', $description, $bracketMatch)) {
+            $code = $bracketMatch[1];
+        } elseif (preg_match('/\b(1\d{3}|2\d{3}|3\d{3}|4\d{3}|5\d{3})\b/', $description, $matches)) {
+            $code = $matches[1];
+        } else {
             return null;
         }
-
-        $code = $matches[1];
 
         $mapping = AccountMapping::withoutGlobalScopes()
             ->where('organization_id', $organizationId)
@@ -87,6 +91,18 @@ class LegacyCodeMatcher implements LegacyCodeResolverInterface
             return null; // Direction mismatch, reject legacy mapping match
         }
 
+        $fundId = null;
+        if (str_starts_with((string) ($resolved['canonical_code'] ?? ''), '21')) {
+            $resolvedFundId = Fund::withoutGlobalScopes()
+                ->where('organization_id', $orgId)
+                ->where('legacy_code', $resolved['legacy_code'])
+                ->where('is_active', true)
+                ->value('id');
+            if ($resolvedFundId) {
+                $fundId = (int) $resolvedFundId;
+            }
+        }
+
         return new ClassificationMatchResult(
             isMatched: true,
             priority: 3,
@@ -95,6 +111,7 @@ class LegacyCodeMatcher implements LegacyCodeResolverInterface
             transactionType: $type,
             targetAccountId: $resolved['account_id'],
             counterpartyId: $transaction->counterparty_id,
+            fundId: $fundId,
             autoPostEligible: true,
             evidence: "Extracted legacy code '{$resolved['legacy_code']}' -> mapped to canonical account {$resolved['canonical_code']}",
             explanation: "Legacy code mapping successfully resolved to account {$resolved['canonical_code']}",
