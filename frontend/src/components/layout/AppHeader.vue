@@ -20,6 +20,7 @@ import { useNotificationStore } from '@/stores/notificationStore';
 import { usePermission } from '@/composables/usePermission';
 import { useTheme } from '@/composables/useTheme';
 import { prefersReducedMotion } from '@/plugins/motion';
+import { formatRoleLabel } from '@/types/admin';
 
 const route = useRoute();
 const router = useRouter();
@@ -206,7 +207,7 @@ async function handleSwitchOrganization(event: Event) {
             {{ auth.user?.name ?? 'Pengguna' }}
           </span>
           <span class="block text-[length:var(--fs-xs)] text-[var(--side-muted)] truncate">
-            {{ auth.roles[0] ?? 'ROLE' }}
+            {{ formatRoleLabel(auth.roles[0]) }}
           </span>
         </span>
       </RouterLink>

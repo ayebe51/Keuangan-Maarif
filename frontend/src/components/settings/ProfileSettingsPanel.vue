@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
-import { Building2, Calendar, LogOut, ShieldCheck } from 'lucide-vue-next';
+import { Building2, Calendar, KeyRound, LogOut, ShieldCheck } from 'lucide-vue-next';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import StatusPill from '@/components/ui/StatusPill.vue';
+import { extractApiError } from '@/services/api';
 import { useAuthStore } from '@/stores/authStore';
 import { useTenantStore } from '@/stores/tenantStore';
 import { useNotificationStore } from '@/stores/notificationStore';
 import { usePermission } from '@/composables/usePermission';
+import { formatRoleLabel } from '@/types/admin';
 
 const router = useRouter();
 const auth = useAuthStore();
@@ -28,6 +30,59 @@ const userInitials = computed(() => {
 const activeOrgName = computed(
   () => tenant.activeOrganization?.name ?? auth.user?.organization?.name ?? 'LP Ma\'arif NU PCNU Cilacap'
 );
+
+const roleLabelsText = computed(() =>
+  auth.roles.length > 0 ? auth.roles.map((r) => formatRoleLabel(r)).join(', ') : 'Pengguna'
+);
+
+const passwordForm = reactive({
+  current_password: '',
+  password: '',
+  password_confirmation: '',
+});
+const passwordSubmitting = ref(false);
+const passwordError = ref<string | null>(null);
+
+async function handleChangePassword() {
+  passwordError.value = null;
+  if (!passwordForm.current_password || !passwordForm.password || !passwordForm.password_confirmation) {
+    passwordError.value = 'Seluruh kolom kata sandi wajib diisi.';
+    return;
+  }
+  if (passwordForm.password.length < 8) {
+    passwordError.value = 'Kata sandi baru minimal 8 karakter.';
+    return;
+  }
+  if (passwordForm.password !== passwordForm.password_confirmation) {
+    passwordError.value = 'Konfirmasi kata sandi baru tidak cocok.';
+    return;
+  }
+  if (passwordForm.password === passwordForm.current_password) {
+    passwordError.value = 'Kata sandi baru harus berbeda dari kata sandi saat ini.';
+    return;
+  }
+
+  passwordSubmitting.value = true;
+  try {
+    const res = await auth.changePassword({
+      current_password: passwordForm.current_password,
+      password: passwordForm.password,
+      password_confirmation: passwordForm.password_confirmation,
+    });
+    passwordForm.current_password = '';
+    passwordForm.password = '';
+    passwordForm.password_confirmation = '';
+    notifications.push(res.message, 'good');
+  } catch (err) {
+    const info = extractApiError(err);
+    passwordError.value =
+      info.fieldErrors?.current_password?.[0] ??
+      info.fieldErrors?.password?.[0] ??
+      info.message;
+  } finally {
+    passwordSubmitting.value = false;
+  }
+}
 
 async function handleOrganizationChange(event: Event) {
   const orgId = Number((event.target as HTMLSelectElement).value);
@@ -61,7 +116,7 @@ async function handleLogout() {
           {{ auth.user?.name ?? 'Pengguna' }}
         </b>
         <small class="text-[length:var(--fs-sm)] text-[var(--muted)] flex flex-wrap items-center gap-2 mt-1">
-          <span>{{ auth.roles.join(', ') || 'USER' }}</span>
+          <span>{{ roleLabelsText }}</span>
           <span aria-hidden="true">·</span>
           <span>{{ activeOrgName }}</span>
           <StatusPill :tone="auth.isAuthenticated ? 'good' : 'neutral'">
@@ -83,10 +138,10 @@ async function handleLogout() {
 
       <div class="space-y-1.5">
         <span class="block text-[length:var(--fs-xs)] font-semibold text-[var(--ink-2)]">
-          Peran RBAC
+          Peran Operasional
         </span>
         <div class="maarif-input flex items-center text-[var(--ink)]">
-          {{ auth.roles.join(', ') || '—' }}
+          {{ roleLabelsText }}
         </div>
       </div>
 
@@ -165,9 +220,83 @@ async function handleLogout() {
         </span>
       </div>
 
-      <div class="pt-2 flex flex-wrap items-center justify-between gap-3">
+      <form
+        novalidate
+        class="pt-4 border-t border-[var(--line)] space-y-3"
+        @submit.prevent="handleChangePassword"
+      >
+        <div class="flex items-center gap-2">
+          <KeyRound class="w-4 h-4 text-[var(--accent-text)] shrink-0" aria-hidden="true" />
+          <div>
+            <b class="block text-[length:var(--fs-sm)] font-semibold text-[var(--ink)]">
+              Ubah Kata Sandi Akun
+            </b>
+            <small class="block text-[length:var(--fs-xs)] text-[var(--muted)]">
+              Perbarui kata sandi Anda secara mandiri; sesi login di perangkat lain akan otomatis dicabut.
+            </small>
+          </div>
+        </div>
+
+        <div
+          v-if="passwordError"
+          role="alert"
+          class="rounded-xl bg-[var(--bad-soft)] text-[var(--bad)] px-3.5 py-2.5 text-[length:var(--fs-xs)] font-semibold"
+        >
+          {{ passwordError }}
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          <div class="space-y-1.5">
+            <label for="prof-current-password" class="block text-[length:var(--fs-xs)] font-semibold text-[var(--ink-2)]">
+              Kata Sandi Saat Ini
+            </label>
+            <input
+              id="prof-current-password"
+              v-model="passwordForm.current_password"
+              type="password"
+              autocomplete="current-password"
+              placeholder="Masukkan sandi saat ini"
+              class="maarif-input"
+            />
+          </div>
+          <div class="space-y-1.5">
+            <label for="prof-new-password" class="block text-[length:var(--fs-xs)] font-semibold text-[var(--ink-2)]">
+              Kata Sandi Baru
+            </label>
+            <input
+              id="prof-new-password"
+              v-model="passwordForm.password"
+              type="password"
+              autocomplete="new-password"
+              placeholder="Minimal 8 karakter"
+              class="maarif-input"
+            />
+          </div>
+          <div class="space-y-1.5">
+            <label for="prof-confirm-password" class="block text-[length:var(--fs-xs)] font-semibold text-[var(--ink-2)]">
+              Konfirmasi Sandi Baru
+            </label>
+            <input
+              id="prof-confirm-password"
+              v-model="passwordForm.password_confirmation"
+              type="password"
+              autocomplete="new-password"
+              placeholder="Ulangi kata sandi baru"
+              class="maarif-input"
+            />
+          </div>
+        </div>
+
+        <div class="flex justify-end">
+          <AppButton type="submit" variant="primary" size="sm" :loading="passwordSubmitting">
+            Simpan Kata Sandi Baru
+          </AppButton>
+        </div>
+      </form>
+
+      <div class="pt-4 border-t border-[var(--line)] flex flex-wrap items-center justify-between gap-3">
         <p class="text-[length:var(--fs-xs)] text-[var(--muted)]">
-          Pengelolaan kredensial akun dan penetapan peran RBAC dilakukan oleh Super Admin pada modul Pengguna &amp; Audit.
+          Penetapan peran dan status akun operasional dikelola oleh Sekretaris / Administrator pada modul Pengguna &amp; Audit.
         </p>
         <AppButton variant="danger" size="md" @click="handleLogout">
           <LogOut class="w-4 h-4" aria-hidden="true" />

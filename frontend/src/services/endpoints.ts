@@ -3,6 +3,7 @@ export const API_ENDPOINTS = {
     login: '/auth/login',
     me: '/auth/me',
     logout: '/auth/logout',
+    changePassword: '/auth/change-password',
     switchOrganization: '/auth/switch-organization',
   },
   organizations: '/organizations',

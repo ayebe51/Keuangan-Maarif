@@ -57,7 +57,7 @@ watch(
           Pengguna, Organisasi &amp; Audit Trail
         </h1>
         <p class="text-sm text-[var(--muted)] mt-1">
-          Kelola 7 peran RBAC organisasi, profil LP Ma'arif NU PCNU Cilacap, dan telusuri rekam jejak audit sistem.
+          Kelola akun &amp; peran operasional (Ketua, Sekretaris, Staff Keuangan), profil LP Ma'arif NU PCNU Cilacap, dan jejak audit sistem.
         </p>
       </div>
     </div>

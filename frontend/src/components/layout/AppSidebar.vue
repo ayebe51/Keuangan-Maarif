@@ -8,6 +8,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { useTenantStore } from '@/stores/tenantStore';
 import { useUiStore } from '@/stores/uiStore';
 import { moveElasticPill, triggerIconBounce } from '@/plugins/motion';
+import { formatRoleLabel } from '@/types/admin';
 
 const route = useRoute();
 const router = useRouter();
@@ -223,7 +224,7 @@ async function handleLogout() {
       </p>
       <div class="promo__meta pt-1.5 border-t border-[var(--side-line)] flex items-center gap-1.5 text-[length:var(--fs-xs)] text-[var(--side-muted)]">
         <Shield class="w-3.5 h-3.5 text-[var(--accent-on-side)] shrink-0" aria-hidden="true" />
-        <span class="truncate">{{ auth.roles[0] ?? 'USER' }}</span>
+        <span class="truncate">{{ formatRoleLabel(auth.roles[0]) }}</span>
       </div>
     </div>
 

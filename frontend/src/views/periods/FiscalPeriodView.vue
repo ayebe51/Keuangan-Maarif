@@ -37,7 +37,7 @@ import type {
 const queryClient = useQueryClient();
 const tenant = useTenantStore();
 const notifications = useNotificationStore();
-const { hasAnyPermission, hasPermission } = usePermission();
+const { hasAnyPermission, hasPermission, canApproveRecord } = usePermission();
 const { formatRupiah } = useMoney();
 
 const activeTab = ref<'periods' | 'opening-balances'>('periods');
@@ -58,7 +58,7 @@ const canClosePeriod = computed(() => hasPermission('period.close'));
 const canReopenPeriod = computed(() => hasPermission('period.reopen'));
 
 const canRecordOb = computed(() => hasAnyPermission(['coa.manage', 'period.manage', 'journal.create']));
-const canProcessOb = computed(() => hasAnyPermission(['journal.post', 'period.manage', 'coa.manage']));
+const canProcessOb = computed(() => hasPermission('journal.post'));
 
 // Queries
 const periodsQuery = useQuery({
@@ -70,11 +70,13 @@ const periodsQuery = useQuery({
 const openingBalancesQuery = useQuery({
   queryKey: computed(() => ['opening-balances', tenant.activeOrganizationId]),
   queryFn: fetchOpeningBalances,
+  enabled: canViewPeriods,
 });
 
 const bankAccountsQuery = useQuery({
   queryKey: computed(() => ['bank-accounts-for-ob', tenant.activeOrganizationId]),
   queryFn: () => fetchBankAccounts({ is_active: true }),
+  enabled: canViewPeriods,
 });
 
 const postableAccountsQuery = useQuery({
@@ -518,6 +520,8 @@ const periodStatusTone = (status: string): 'good' | 'warn' | 'bad' | 'neutral' =
               v-if="canProcessOb && (row as unknown as OpeningBalanceSourceRecord).status !== 'posted'"
               size="sm"
               variant="primary"
+              :disabled="!canApproveRecord('journal.post', (row as unknown as OpeningBalanceSourceRecord).created_by).allowed"
+              :title="canApproveRecord('journal.post', (row as unknown as OpeningBalanceSourceRecord).created_by).reason ?? 'Posting saldo awal ke jurnal'"
               @click="openProcessOb(row as unknown as OpeningBalanceSourceRecord)"
             >
               Posting ke Jurnal

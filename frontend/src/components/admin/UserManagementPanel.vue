@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue';
-import { Edit3, Plus, RefreshCw, Trash2 } from 'lucide-vue-next';
+import { Edit3, Plus, Power, RefreshCw, Trash2 } from 'lucide-vue-next';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppField from '@/components/ui/AppField.vue';
@@ -21,6 +21,7 @@ import { useAuthStore } from '@/stores/authStore';
 import { useNotificationStore } from '@/stores/notificationStore';
 import {
   CANONICAL_ROLE_OPTIONS,
+  formatRoleLabel,
   type AdminUserRecord,
   type OrganizationAdminRecord,
 } from '@/types/admin';
@@ -32,6 +33,9 @@ const { hasPermission, hasAnyPermission, isSuperAdmin } = usePermission();
 const loading = ref(false);
 const users = ref<AdminUserRecord[]>([]);
 const organizations = ref<OrganizationAdminRecord[]>([]);
+const showInactiveUsers = ref(false);
+const showLegacyRoles = ref(false);
+const togglingId = ref<number | null>(null);
 
 const modalOpen = ref(false);
 const editingUser = ref<AdminUserRecord | null>(null);
@@ -44,7 +48,7 @@ const form = reactive({
   password: '',
   phone: '',
   is_active: true,
-  roles: ['ACCOUNTING_OPERATOR'] as string[],
+  roles: ['STAFF_KEUANGAN'] as string[],
 });
 
 const deleteOpen = ref(false);
@@ -54,10 +58,22 @@ const deleting = ref(false);
 const canCreate = computed(() => hasPermission('user.create'));
 const canUpdate = computed(() => hasAnyPermission(['user.update', 'user.assign_role']));
 const canAssignRole = computed(() => hasPermission('user.assign_role'));
-const canDelete = computed(() => hasAnyPermission(['user.delete', 'user.update']));
+const canDelete = computed(() => hasPermission('user.delete'));
 
-const assignableRoles = computed(() =>
-  CANONICAL_ROLE_OPTIONS.filter((r) => !r.superAdminOnly || isSuperAdmin.value)
+const operationalRoles = computed(() =>
+  CANONICAL_ROLE_OPTIONS.filter((r) => r.category === 'operational')
+);
+const legacyAndSystemRoles = computed(() =>
+  CANONICAL_ROLE_OPTIONS.filter(
+    (r) => r.category !== 'operational' && (!r.superAdminOnly || isSuperAdmin.value)
+  )
+);
+const inactiveCount = computed(() => users.value.filter((u) => !u.is_active).length);
+const visibleUsers = computed(() =>
+  showInactiveUsers.value ? users.value : users.value.filter((u) => u.is_active)
+);
+const isEditingSelf = computed(
+  () => editingUser.value !== null && editingUser.value.id === auth.user?.id
 );
 
 const columns: TableColumn[] = [
@@ -99,7 +115,8 @@ function openCreateModal() {
   form.password = '';
   form.phone = '';
   form.is_active = true;
-  form.roles = ['ACCOUNTING_OPERATOR'];
+  form.roles = ['STAFF_KEUANGAN'];
+  showLegacyRoles.value = false;
   formError.value = null;
   modalOpen.value = true;
 }
@@ -113,8 +130,33 @@ function openEditModal(u: AdminUserRecord) {
   form.phone = u.phone ?? '';
   form.is_active = u.is_active;
   form.roles = u.roles.map((r) => String(r.name));
+  showLegacyRoles.value = form.roles.some(
+    (r) => !['KETUA', 'SEKRETARIS', 'STAFF_KEUANGAN'].includes(r)
+  );
   formError.value = null;
   modalOpen.value = true;
+}
+
+async function toggleUserActive(u: AdminUserRecord) {
+  if (u.id === auth.user?.id) {
+    notify.push('Anda tidak dapat menonaktifkan akun Anda sendiri.', 'warn');
+    return;
+  }
+  togglingId.value = u.id;
+  try {
+    const res = await updateAdminUser(u.id, { is_active: !u.is_active });
+    notify.push(
+      u.is_active
+        ? `Akun ${u.email} dinonaktifkan dan tokennya dicabut.`
+        : res.message,
+      'good'
+    );
+    await loadData();
+  } catch (err) {
+    notify.push(extractApiError(err).message, 'bad');
+  } finally {
+    togglingId.value = null;
+  }
 }
 
 function toggleRole(roleName: string) {
@@ -198,12 +240,20 @@ onMounted(() => {
     <AppCard>
       <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div>
-          <h2 class="text-base font-semibold text-[var(--ink)]">Manajemen Pengguna &amp; 7 Role RBAC</h2>
+          <h2 class="text-base font-semibold text-[var(--ink)]">Manajemen Pengguna &amp; Peran Operasional</h2>
           <p class="text-xs text-[var(--muted)] mt-0.5">
-            Kelola akun staf keuangan, penugasan role terpisah (Maker vs Checker), dan status aktif pengguna.
+            Kelola akun operasional (Ketua, Sekretaris, Staff Keuangan), pemisahan tugas Maker vs Checker, dan status aktif akun.
           </p>
         </div>
         <div class="flex flex-wrap gap-2">
+          <AppButton
+            v-if="inactiveCount > 0"
+            variant="ghost"
+            size="sm"
+            @click="showInactiveUsers = !showInactiveUsers"
+          >
+            {{ showInactiveUsers ? 'Sembunyikan Nonaktif' : `Tampilkan Nonaktif (${inactiveCount})` }}
+          </AppButton>
           <AppButton v-if="canCreate" variant="primary" size="sm" @click="openCreateModal">
             <Plus :size="15" />
             Tambah Pengguna
@@ -217,7 +267,7 @@ onMounted(() => {
 
       <DataTable
         :columns="columns"
-        :rows="users as unknown as Record<string, unknown>[]"
+        :rows="visibleUsers as unknown as Record<string, unknown>[]"
         label="Daftar pengguna sistem dan role RBAC"
         empty-text="Belum ada pengguna terdaftar."
       >
@@ -240,7 +290,7 @@ onMounted(() => {
               plain
               tone="info"
             >
-              {{ role.name }}
+              {{ formatRoleLabel(role.name) }}
             </StatusPill>
             <span v-if="asUser(row).roles.length === 0" class="text-xs text-[var(--muted)]">
               Tanpa Role
@@ -257,6 +307,16 @@ onMounted(() => {
             <AppButton v-if="canUpdate" variant="secondary" size="sm" @click="openEditModal(asUser(row))">
               <Edit3 :size="14" />
               Ubah
+            </AppButton>
+            <AppButton
+              v-if="canUpdate && auth.user?.id !== asUser(row).id"
+              variant="ghost"
+              size="sm"
+              :loading="togglingId === asUser(row).id"
+              @click="toggleUserActive(asUser(row))"
+            >
+              <Power :size="14" :class="asUser(row).is_active ? 'text-[var(--warn)]' : 'text-[var(--good)]'" />
+              {{ asUser(row).is_active ? 'Nonaktifkan' : 'Aktifkan' }}
             </AppButton>
             <AppButton
               v-if="canDelete && auth.user?.id !== asUser(row).id"
@@ -313,15 +373,46 @@ onMounted(() => {
         </div>
 
         <label class="flex items-center gap-2 text-xs font-medium text-[var(--ink)]">
-          <input v-model="form.is_active" type="checkbox" />
-          <span>Akun Pengguna Aktif</span>
+          <input v-model="form.is_active" type="checkbox" :disabled="isEditingSelf" />
+          <span>
+            Akun Pengguna Aktif
+            <span v-if="isEditingSelf" class="text-[var(--muted)]">(akun sendiri tidak dapat dinonaktifkan)</span>
+          </span>
         </label>
 
-        <div v-if="canAssignRole" class="space-y-2">
-          <p class="text-xs font-semibold text-[var(--ink)]">Penugasan Role RBAC</p>
+        <div v-if="canAssignRole" class="space-y-2.5">
+          <p class="text-xs font-semibold text-[var(--ink)]">Peran Operasional Utama</p>
           <div class="space-y-1.5">
             <label
-              v-for="r in assignableRoles"
+              v-for="r in operationalRoles"
+              :key="r.name"
+              class="flex items-start gap-2.5 rounded-xl border border-[var(--line)] bg-[var(--card-2)] p-2.5 text-xs cursor-pointer"
+            >
+              <input
+                type="checkbox"
+                :checked="form.roles.includes(r.name)"
+                @change="toggleRole(r.name)"
+              />
+              <div>
+                <p class="font-semibold text-[var(--ink)]">{{ r.label }} ({{ r.name }})</p>
+                <p class="text-[var(--muted)]">{{ r.description }}</p>
+              </div>
+            </label>
+          </div>
+
+          <div class="pt-1">
+            <button
+              type="button"
+              class="text-xs font-semibold text-[var(--accent-text)] hover:underline cursor-pointer"
+              @click="showLegacyRoles = !showLegacyRoles"
+            >
+              {{ showLegacyRoles ? 'Sembunyikan Peran Teknis / Legacy' : 'Tampilkan Peran Teknis / Legacy' }}
+            </button>
+          </div>
+
+          <div v-if="showLegacyRoles" class="space-y-1.5">
+            <label
+              v-for="r in legacyAndSystemRoles"
               :key="r.name"
               class="flex items-start gap-2.5 rounded-xl border border-[var(--line)] bg-[var(--card-2)] p-2.5 text-xs cursor-pointer"
             >

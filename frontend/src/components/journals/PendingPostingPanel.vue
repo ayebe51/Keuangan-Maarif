@@ -91,7 +91,7 @@ const reverseSubmitting = ref(false);
 const canRunAutoPostBatch = computed(
   () =>
     hasPermission('journal.post') &&
-    (isSuperAdmin.value || hasRole('ACCOUNTING_ADMIN'))
+    (isSuperAdmin.value || hasRole('ACCOUNTING_ADMIN') || hasRole('SEKRETARIS'))
 );
 const canReview = computed(() => hasPermission('journal.review'));
 const canReverse = computed(() => hasPermission('journal.reverse'));

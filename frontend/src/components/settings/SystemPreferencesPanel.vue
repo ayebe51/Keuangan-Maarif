@@ -31,7 +31,9 @@ const landingOptions = computed(() => {
   return candidates.filter((c) => hasAnyPermission(c.perms));
 });
 
-const canViewPeriods = computed(() => hasAnyPermission(['period.view', 'period.manage']));
+const canViewPeriods = computed(() =>
+  hasAnyPermission(['period.manage', 'period.close', 'period.reopen'])
+);
 
 function handleLandingChange(event: Event) {
   const val = (event.target as HTMLSelectElement).value;

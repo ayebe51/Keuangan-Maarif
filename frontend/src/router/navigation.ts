@@ -95,7 +95,7 @@ export const NAV_ITEMS: NavItem[] = [
     group: 'Administrasi',
     to: '/master-data',
     icon: Database,
-    permissions: ['coa.view', 'coa.manage', 'master_data.view', 'master_data.manage', 'bank.view', 'bank.manage'],
+    permissions: ['coa.manage', 'master_data.view', 'master_data.manage', 'bank.manage'],
   },
   {
     id: 'periods',
@@ -104,12 +104,12 @@ export const NAV_ITEMS: NavItem[] = [
     group: 'Administrasi',
     to: '/periods',
     icon: CalendarClock,
-    permissions: ['period.view', 'period.manage', 'period.close', 'period.reopen'],
+    permissions: ['period.manage', 'period.close', 'period.reopen'],
   },
   {
     id: 'admin',
     label: 'Pengguna & Audit',
-    subtitle: 'Organisasi, manajemen 7 role RBAC & jejak audit',
+    subtitle: 'Organisasi, manajemen akun operasional & jejak audit',
     group: 'Administrasi',
     to: '/admin',
     icon: ShieldCheck,
