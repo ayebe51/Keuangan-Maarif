@@ -57,6 +57,14 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $trustedProxies = env('TRUSTED_PROXIES');
+        if (is_string($trustedProxies) && trim($trustedProxies) !== '') {
+            $trimmed = trim($trustedProxies);
+            $middleware->trustProxies(
+                at: $trimmed === '*' ? '*' : array_values(array_filter(array_map('trim', explode(',', $trimmed))))
+            );
+        }
+
         $middleware->alias([
             'tenant.resolve' => ResolveTenantMiddleware::class,
             'tenant.require' => RequireTenantMiddleware::class,
