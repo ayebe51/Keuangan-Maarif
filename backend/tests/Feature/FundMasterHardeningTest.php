@@ -8,10 +8,17 @@ use App\Domain\Accounting\Models\FiscalPeriod;
 use App\Domain\Accounting\Models\JournalEntry;
 use App\Domain\Accounting\Models\JournalLine;
 use App\Domain\Accounting\Services\AccountMappingResolver;
+use App\Domain\Bank\Models\BankAccount;
+use App\Domain\Fund\Exceptions\ExcessiveFundReturnException;
 use App\Domain\Fund\Exceptions\FundAccountImmutableException;
 use App\Domain\Fund\Exceptions\InvalidFundControlAccountException;
 use App\Domain\Fund\Exceptions\InvalidFundWorkflowStateException;
 use App\Domain\Fund\Models\Fund;
+use App\Domain\Fund\Models\FundAllocation;
+use App\Domain\Fund\Services\FundAllocationService;
+use App\Domain\Fund\Services\FundCommitmentService;
+use App\Domain\Fund\Services\FundRealizationService;
+use App\Domain\Fund\Services\FundReturnService;
 use App\Domain\Fund\Services\FundService;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Models\Organization;
@@ -256,13 +263,18 @@ class FundMasterHardeningTest extends TestCase
         ], $this->adminA);
         $this->assertSame($this->acc2120->id, $updated->account_id);
 
-        // Create allocation -> account_id is now IMMUTABLE
-        $this->fundService->createAllocation([
+        // Create canonical Phase 9 allocation -> account_id is now IMMUTABLE
+        $operatorA = User::where('email', 'operator@maarif-cilacap.org')->firstOrFail();
+        $allocationService = app(FundAllocationService::class);
+        $draftAlloc = $allocationService->createDraft([
             'organization_id' => $this->orgA->id,
             'fund_id' => $updated->id,
-            'fiscal_period_id' => $this->periodA->id,
+            'allocation_date' => '2026-03-05',
+            'source_type' => FundAllocation::SOURCE_INTERNAL_EARMARK,
             'allocated_amount' => '5000000.00',
-        ], $this->adminA);
+        ], $operatorA);
+        $allocationService->submit($draftAlloc->id, $operatorA);
+        $allocationService->approveAndPost($draftAlloc->id, $this->adminA);
 
         // Updating name is still allowed while active
         $renamed = $this->fundService->updateFund($updated, ['name' => 'Fund Uji Immutabilitas Renamed'], $this->adminA);
@@ -338,12 +350,21 @@ class FundMasterHardeningTest extends TestCase
             'account_id' => $this->acc2110->id,
         ], $this->adminA);
 
-        $allocation = $this->fundService->createAllocation([
+        $operatorA = User::where('email', 'operator@maarif-cilacap.org')->firstOrFail();
+        $bankAccount = BankAccount::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->firstOrFail();
+        $allocationService = app(FundAllocationService::class);
+        $commitmentService = app(FundCommitmentService::class);
+        $realizationService = app(FundRealizationService::class);
+
+        $draftAlloc = $allocationService->createDraft([
             'organization_id' => $this->orgA->id,
             'fund_id' => $activeFund->id,
-            'fiscal_period_id' => $this->periodA->id,
+            'allocation_date' => '2026-03-05',
+            'source_type' => FundAllocation::SOURCE_INTERNAL_EARMARK,
             'allocated_amount' => '10000000.00',
-        ], $this->adminA);
+        ], $operatorA);
+        $allocationService->submit($draftAlloc->id, $operatorA);
+        $allocation = $allocationService->approveAndPost($draftAlloc->id, $this->adminA);
 
         // Delete blocked via API
         $delRes = $this->deleteJson("/api/v1/funds/{$activeFund->id}", [], ['X-Tenant-ID' => (string) $this->orgA->id]);
@@ -356,12 +377,30 @@ class FundMasterHardeningTest extends TestCase
         $closeBlocked1->assertStatus(422)->assertJsonFragment(['error' => 'FUND_HAS_ACTIVE_BALANCE']);
 
         // Commit entire 10M (available = 0, but committed = 10M) -> close STILL blocked!
-        $this->fundService->commit($allocation, '10000000.00', $this->adminA);
+        $draftCommit = $commitmentService->createDraft([
+            'organization_id' => $this->orgA->id,
+            'fund_allocation_id' => $allocation->id,
+            'commitment_date' => '2026-03-06',
+            'committed_amount' => '10000000.00',
+            'description' => 'Komitmen penuh uji penutupan',
+        ], $operatorA);
+        $commitment = $commitmentService->approve($draftCommit->id, $this->adminA);
         $closeBlocked2 = $this->postJson("/api/v1/funds/{$activeFund->id}/close", [], ['X-Tenant-ID' => (string) $this->orgA->id]);
         $closeBlocked2->assertStatus(422)->assertJsonFragment(['error' => 'FUND_HAS_ACTIVE_BALANCE']);
 
         // Disburse full 10M from committed -> committed = 0, available = 0 -> close SUCCEEDS!
-        $this->fundService->disburse($allocation->fresh(), '10000000.00', true, $this->adminA);
+        $draftReal = $realizationService->createDraft([
+            'organization_id' => $this->orgA->id,
+            'fund_allocation_id' => $allocation->id,
+            'fund_commitment_id' => $commitment->id,
+            'from_committed' => true,
+            'realization_date' => '2026-03-07',
+            'bank_account_id' => $bankAccount->id,
+            'amount' => '10000000.00',
+            'description' => 'Realisasi penuh dari komitmen',
+        ], $operatorA);
+        $realizationService->submit($draftReal->id, $operatorA);
+        $realizationService->approveAndPost($draftReal->id, $this->adminA);
         $closeOk = $this->postJson("/api/v1/funds/{$activeFund->id}/close", [
             'reason' => 'Kegiatan selesai 100% dan dana nihil',
         ], ['X-Tenant-ID' => (string) $this->orgA->id]);
@@ -396,16 +435,42 @@ class FundMasterHardeningTest extends TestCase
             $this->assertStringContainsString('Strict Zero Deficit', $e->getMessage());
         }
 
-        // Phantom return (returned > disbursed) must be blocked
+        // Phantom return (returned > disbursed) must be blocked via canonical FundReturnService
+        $operatorA = User::where('email', 'operator@maarif-cilacap.org')->firstOrFail();
+        $bankAccount = BankAccount::withoutGlobalScopes()->where('organization_id', $this->orgA->id)->firstOrFail();
         $fund = Fund::where('organization_id', $this->orgA->id)->where('code', 'DANA-ABADI')->firstOrFail();
-        $allocation = $this->fundService->createAllocation([
+
+        $allocationService = app(FundAllocationService::class);
+        $draftAlloc = $allocationService->createDraft([
             'organization_id' => $this->orgA->id,
             'fund_id' => $fund->id,
-            'fiscal_period_id' => $this->periodA->id,
+            'allocation_date' => '2026-03-05',
+            'source_type' => FundAllocation::SOURCE_INTERNAL_EARMARK,
             'allocated_amount' => '5000000.00',
-        ], $this->adminA);
+        ], $operatorA);
+        $allocationService->submit($draftAlloc->id, $operatorA);
+        $allocation = $allocationService->approveAndPost($draftAlloc->id, $this->adminA);
 
-        $this->expectException(InvalidArgumentException::class);
-        $this->fundService->returnFunds($allocation, '1000000.00', $this->adminA);
+        $realizationService = app(FundRealizationService::class);
+        $draftReal = $realizationService->createDraft([
+            'organization_id' => $this->orgA->id,
+            'fund_allocation_id' => $allocation->id,
+            'realization_date' => '2026-03-06',
+            'bank_account_id' => $bankAccount->id,
+            'amount' => '500000.00',
+            'description' => 'Pencairan awal uji anti-phantom return',
+        ], $operatorA);
+        $realizationService->submit($draftReal->id, $operatorA);
+        $realization = $realizationService->approveAndPost($draftReal->id, $this->adminA);
+
+        $this->expectException(ExcessiveFundReturnException::class);
+        app(FundReturnService::class)->createDraft([
+            'organization_id' => $this->orgA->id,
+            'fund_realization_id' => $realization->id,
+            'return_date' => '2026-03-07',
+            'bank_account_id' => $bankAccount->id,
+            'amount' => '1000000.00',
+            'reason' => 'Coba kembalikan melebihi nilai pencairan',
+        ], $operatorA);
     }
 }

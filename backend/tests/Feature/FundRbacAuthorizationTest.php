@@ -4,8 +4,11 @@ namespace Tests\Feature;
 
 use App\Domain\Accounting\Models\Account;
 use App\Domain\Accounting\Models\FiscalPeriod;
+use App\Domain\Bank\Models\BankAccount;
 use App\Domain\Fund\Models\Fund;
-use App\Domain\Fund\Services\FundService;
+use App\Domain\Fund\Models\FundAllocation;
+use App\Domain\Fund\Services\FundAllocationService;
+use App\Domain\Fund\Services\FundRealizationService;
 use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Models\Role;
 use App\Domain\Organization\Services\TenantContext;
@@ -129,12 +132,34 @@ class FundRbacAuthorizationTest extends TestCase
 
     public function test_rsk_f07_read_only_roles_blocked_from_all_fund_mutations(): void
     {
-        $allocation = app(FundService::class)->createAllocation([
+        TenantContext::setTenantId($this->orgA->id);
+
+        $allocationService = app(FundAllocationService::class);
+        $draftAlloc = $allocationService->createDraft([
             'organization_id' => $this->orgA->id,
             'fund_id' => $this->fundA->id,
-            'fiscal_period_id' => $this->periodA->id,
+            'allocation_date' => '2026-03-05',
+            'source_type' => FundAllocation::SOURCE_INTERNAL_EARMARK,
             'allocated_amount' => '10000000.00',
-        ], $this->adminA);
+        ], $this->operatorA);
+        $allocationService->submit($draftAlloc->id, $this->operatorA);
+        $allocation = $allocationService->approveAndPost($draftAlloc->id, $this->approverA);
+
+        $bankAccount = BankAccount::withoutGlobalScopes()
+            ->where('organization_id', $this->orgA->id)
+            ->firstOrFail();
+
+        $realizationService = app(FundRealizationService::class);
+        $draftReal = $realizationService->createDraft([
+            'organization_id' => $this->orgA->id,
+            'fund_allocation_id' => $allocation->id,
+            'realization_date' => '2026-03-06',
+            'bank_account_id' => $bankAccount->id,
+            'amount' => '1000000.00',
+            'description' => 'Pencairan awal uji RBAC',
+        ], $this->operatorA);
+        $realizationService->submit($draftReal->id, $this->operatorA);
+        $realization = $realizationService->approveAndPost($draftReal->id, $this->approverA);
 
         $headers = ['X-Tenant-ID' => (string) $this->orgA->id];
 
@@ -146,7 +171,7 @@ class FundRbacAuthorizationTest extends TestCase
             $this->getJson("/api/v1/funds/{$this->fundA->id}", $headers)->assertStatus(200);
             $this->getJson("/api/v1/funds/{$this->fundA->id}/summary", $headers)->assertStatus(200);
 
-            // All write endpoints MUST return 403 Forbidden
+            // All master fund write endpoints MUST return 403 Forbidden
             $this->postJson('/api/v1/funds', [
                 'code' => 'UNAUTH-FUND',
                 'name' => 'Ilegal',
@@ -157,20 +182,59 @@ class FundRbacAuthorizationTest extends TestCase
             $this->deleteJson("/api/v1/funds/{$this->fundA->id}", [], $headers)->assertStatus(403);
             $this->postJson("/api/v1/funds/{$this->fundA->id}/close", [], $headers)->assertStatus(403);
 
-            $this->postJson("/api/v1/funds/{$this->fundA->id}/allocate", [
-                'fiscal_period_id' => $this->periodA->id,
+            // Canonical Phase 9 mutation endpoints MUST return 403 Forbidden for read-only & non-maker roles
+            $this->postJson('/api/v1/fund-allocations', [
+                'fund_id' => $this->fundA->id,
+                'allocation_date' => '2026-03-07',
+                'source_type' => FundAllocation::SOURCE_INTERNAL_EARMARK,
                 'allocated_amount' => '100000.00',
             ], $headers)->assertStatus(403);
 
-            $this->postJson("/api/v1/funds/allocations/{$allocation->id}/commit", ['amount' => '100000.00'], $headers)->assertStatus(403);
-            $this->postJson("/api/v1/funds/allocations/{$allocation->id}/disburse", ['amount' => '100000.00'], $headers)->assertStatus(403);
-            $this->postJson("/api/v1/funds/allocations/{$allocation->id}/return", ['amount' => '100000.00'], $headers)->assertStatus(403);
+            $this->postJson('/api/v1/fund-commitments', [
+                'fund_allocation_id' => $allocation->id,
+                'commitment_date' => '2026-03-07',
+                'committed_amount' => '100000.00',
+                'description' => 'Komitmen ilegal',
+            ], $headers)->assertStatus(403);
+
+            $this->postJson('/api/v1/fund-realizations', [
+                'fund_allocation_id' => $allocation->id,
+                'realization_date' => '2026-03-07',
+                'bank_account_id' => $bankAccount->id,
+                'amount' => '100000.00',
+                'description' => 'Realisasi ilegal',
+            ], $headers)->assertStatus(403);
+
+            $this->postJson('/api/v1/fund-returns', [
+                'fund_realization_id' => $realization->id,
+                'return_date' => '2026-03-08',
+                'bank_account_id' => $bankAccount->id,
+                'amount' => '100000.00',
+                'reason' => 'Pengembalian ilegal',
+            ], $headers)->assertStatus(403);
+
+            // Legacy Phase 4 endpoints MUST return 410 Gone (TD-F03)
+            $this->postJson("/api/v1/funds/{$this->fundA->id}/allocate", [
+                'fiscal_period_id' => $this->periodA->id,
+                'allocated_amount' => '100000.00',
+            ], $headers)->assertStatus(410)->assertJsonFragment(['error' => 'LEGACY_FUND_ENDPOINT_GONE']);
+
+            $this->postJson("/api/v1/funds/allocations/{$allocation->id}/commit", ['amount' => '100000.00'], $headers)
+                ->assertStatus(410)->assertJsonFragment(['error' => 'LEGACY_FUND_ENDPOINT_GONE']);
+            $this->postJson("/api/v1/funds/allocations/{$allocation->id}/disburse", ['amount' => '100000.00'], $headers)
+                ->assertStatus(410)->assertJsonFragment(['error' => 'LEGACY_FUND_ENDPOINT_GONE']);
+            $this->postJson("/api/v1/funds/allocations/{$allocation->id}/return", ['amount' => '100000.00'], $headers)
+                ->assertStatus(410)->assertJsonFragment(['error' => 'LEGACY_FUND_ENDPOINT_GONE']);
         }
     }
 
     public function test_operator_cannot_manage_fund_master_but_can_operate_allocations(): void
     {
         $headers = ['X-Tenant-ID' => (string) $this->orgA->id];
+        $bankAccount = BankAccount::withoutGlobalScopes()
+            ->where('organization_id', $this->orgA->id)
+            ->firstOrFail();
+
         Sanctum::actingAs($this->operatorA);
 
         // Blocked from master CRUD & close
@@ -184,15 +248,54 @@ class FundRbacAuthorizationTest extends TestCase
         $this->deleteJson("/api/v1/funds/{$this->fundA->id}", [], $headers)->assertStatus(403);
         $this->postJson("/api/v1/funds/{$this->fundA->id}/close", [], $headers)->assertStatus(403);
 
-        // Allowed to allocate, commit, disburse, and return (within disbursed)
-        $allocRes = $this->postJson("/api/v1/funds/{$this->fundA->id}/allocate", [
+        // Legacy Phase 4 endpoint returns 410 Gone
+        $this->postJson("/api/v1/funds/{$this->fundA->id}/allocate", [
             'fiscal_period_id' => $this->periodA->id,
             'allocated_amount' => '2000000.00',
+        ], $headers)->assertStatus(410)->assertJsonFragment(['error' => 'LEGACY_FUND_ENDPOINT_GONE']);
+
+        // Allowed to operate via canonical Phase 9 Maker-Checker endpoints
+        $allocRes = $this->postJson('/api/v1/fund-allocations', [
+            'fund_id' => $this->fundA->id,
+            'allocation_date' => '2026-03-05',
+            'source_type' => FundAllocation::SOURCE_INTERNAL_EARMARK,
+            'allocated_amount' => '2000000.00',
+            'description' => 'Alokasi kanonik Phase 9 oleh operator',
         ], $headers)->assertStatus(201);
 
         $allocId = $allocRes->json('data.id');
-        $this->postJson("/api/v1/funds/allocations/{$allocId}/disburse", ['amount' => '1000000.00'], $headers)->assertStatus(200);
-        $this->postJson("/api/v1/funds/allocations/{$allocId}/return", ['amount' => '250000.00'], $headers)->assertStatus(200);
+        $this->postJson("/api/v1/fund-allocations/{$allocId}/submit", [], $headers)->assertStatus(200);
+
+        // Checker approves allocation
+        Sanctum::actingAs($this->approverA);
+        $this->postJson("/api/v1/fund-allocations/{$allocId}/approve", [], $headers)->assertStatus(200);
+
+        // Operator creates & submits realization
+        Sanctum::actingAs($this->operatorA);
+        $realRes = $this->postJson('/api/v1/fund-realizations', [
+            'fund_allocation_id' => $allocId,
+            'realization_date' => '2026-03-06',
+            'bank_account_id' => $bankAccount->id,
+            'amount' => '1000000.00',
+            'description' => 'Pencairan kanonik Phase 9 oleh operator',
+        ], $headers)->assertStatus(201);
+
+        $realId = $realRes->json('data.id');
+        $this->postJson("/api/v1/fund-realizations/{$realId}/submit", [], $headers)->assertStatus(200);
+
+        // Checker approves realization
+        Sanctum::actingAs($this->approverA);
+        $this->postJson("/api/v1/fund-realizations/{$realId}/approve", [], $headers)->assertStatus(200);
+
+        // Operator creates return draft within disbursed amount
+        Sanctum::actingAs($this->operatorA);
+        $this->postJson('/api/v1/fund-returns', [
+            'fund_realization_id' => $realId,
+            'return_date' => '2026-03-07',
+            'bank_account_id' => $bankAccount->id,
+            'amount' => '250000.00',
+            'reason' => 'Pengembalian sisa dana LPJ kanonik Phase 9',
+        ], $headers)->assertStatus(201);
     }
 
     public function test_cross_tenant_api_isolation_on_fund_endpoints(): void

@@ -15,6 +15,7 @@ use App\Domain\Fund\Models\Fund;
 use App\Domain\Fund\Models\FundAllocation;
 use App\Domain\Fund\Models\FundLedgerEntry;
 use App\Domain\Fund\Services\FundAllocationService;
+use App\Domain\Fund\Services\FundCommitmentService;
 use App\Domain\Fund\Services\FundService;
 use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Models\Role;
@@ -365,7 +366,15 @@ class FundAllocationLifecycleTest extends TestCase
         $this->allocationService->submit($draft2->id, $this->operatorA);
         $active2 = $this->allocationService->approveAndPost($draft2->id, $this->approverA);
 
-        app(FundService::class)->commit($active2, '1000000.00', $this->operatorA);
+        $commitmentService = app(FundCommitmentService::class);
+        $draftCommit = $commitmentService->createDraft([
+            'organization_id' => $this->orgA->id,
+            'fund_allocation_id' => $active2->id,
+            'commitment_date' => '2026-03-12',
+            'committed_amount' => '1000000.00',
+            'description' => 'Komitmen aktif uji RSK-F18',
+        ], $this->operatorA);
+        $commitmentService->approve($draftCommit->id, $this->approverA);
 
         $this->expectException(FundHasActiveBalanceException::class);
         $this->allocationService->reverse($active2->id, $this->adminA, 'Coba reverse saat ada komitmen', '2026-03-13');
