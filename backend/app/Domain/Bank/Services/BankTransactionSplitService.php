@@ -22,6 +22,7 @@ use App\Domain\Counterparty\Models\Counterparty;
 use App\Domain\Fund\Models\Fund;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
+use App\Domain\Receivable\Models\PaymentReceipt;
 use App\Domain\Receivable\Models\Receivable;
 use App\Models\User;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -87,6 +88,24 @@ class BankTransactionSplitService
                         "Mutasi bank #{$bankTx->id} sudah diposting sebagai BusinessTransaction {$existingBt->transaction_number}."
                     );
                 }
+            }
+
+            $reconStatus = strtolower((string) ($bankTx->reconciliation_status?->value ?? $bankTx->reconciliation_status ?? ''));
+            if (in_array($reconStatus, ['reconciled', 'matched'], true)) {
+                throw new InvalidWorkflowStateException(
+                    "Mutasi bank #{$bankTx->id} sudah berstatus '{$reconStatus}' pada rekonsiliasi bank dan tidak dapat dipecah."
+                );
+            }
+
+            $hasReceipt = PaymentReceipt::withoutGlobalScopes()
+                ->where('organization_id', $orgId)
+                ->where('bank_transaction_id', $bankTx->id)
+                ->exists();
+
+            if ($hasReceipt) {
+                throw new InvalidWorkflowStateException(
+                    "Mutasi bank #{$bankTx->id} sudah tercatat sebagai PaymentReceipt Piutang Madrasah dan tidak dapat dipecah melalui Split 1-to-N."
+                );
             }
 
             // Replace any uncommitted draft splits cleanly
@@ -168,6 +187,52 @@ class BankTransactionSplitService
             );
 
             return $createdSplits;
+        });
+    }
+
+    /**
+     * Cancel and delete uncommitted draft splits for a BankTransaction.
+     */
+    public function cancelDraftSplits(int $bankTransactionId, User $actor): int
+    {
+        return DB::transaction(function () use ($bankTransactionId, $actor): int {
+            $bankTx = BankTransaction::withoutGlobalScopes()
+                ->where('id', $bankTransactionId)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $orgId = (int) $bankTx->organization_id;
+            $this->assertTenantAndActiveActor($actor, $orgId);
+
+            $hasPosted = BankTransactionSplit::withoutGlobalScopes()
+                ->where('bank_transaction_id', $bankTx->id)
+                ->where('status', BankTransactionSplit::STATUS_POSTED)
+                ->exists();
+
+            if ($hasPosted) {
+                throw new InvalidWorkflowStateException(
+                    "Mutasi bank #{$bankTx->id} memiliki split yang sudah diposting dan tidak dapat dibatalkan."
+                );
+            }
+
+            $deleted = BankTransactionSplit::withoutGlobalScopes()
+                ->where('bank_transaction_id', $bankTx->id)
+                ->where('status', BankTransactionSplit::STATUS_DRAFT)
+                ->delete();
+
+            if ($deleted > 0) {
+                AuditService::log(
+                    action: 'BANK_TRANSACTION_SPLIT_CANCELLED',
+                    modelType: BankTransaction::class,
+                    modelId: $bankTx->id,
+                    newValues: ['bank_transaction_id' => $bankTx->id, 'deleted_drafts' => $deleted],
+                    notes: "Draft split 1-to-N ({$deleted} baris) dibatalkan pada BankTransaction #{$bankTx->id}.",
+                    userId: $actor->id,
+                    organizationId: $orgId
+                );
+            }
+
+            return $deleted;
         });
     }
 

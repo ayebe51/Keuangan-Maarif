@@ -30,10 +30,12 @@ class BankTransactionController extends Controller
         $orgId = TenantContext::hasTenant() ? (int) TenantContext::getTenantId() : (int) $request->user()->organization_id;
 
         $query = BankTransaction::where('organization_id', $orgId)
+            ->withCount('splits')
             ->with([
                 'bankAccount:id,bank_name,account_number,account_name',
                 'counterparty:id,name,role,code',
                 'rawSource:id,source_file,source_sheet,source_row',
+                'splits:id,bank_transaction_id,split_sequence,amount,target_account_id,status,created_by,approved_by,posted_journal_entry_id',
             ]);
 
         if ($request->filled('bank_account_id')) {
@@ -93,11 +95,14 @@ class BankTransactionController extends Controller
         $orgId = TenantContext::hasTenant() ? (int) TenantContext::getTenantId() : (int) $request->user()->organization_id;
 
         $tx = BankTransaction::where('organization_id', $orgId)
+            ->withCount('splits')
             ->with([
                 'bankAccount',
                 'counterparty',
                 'rawSource',
                 'bankImport:id,filename,file_hash,format,created_at',
+                'splits.targetAccount:id,code,name',
+                'splits.counterparty:id,code,name',
             ])
             ->findOrFail($id);
 
@@ -195,6 +200,34 @@ class BankTransactionController extends Controller
         } catch (SegregationOfDutiesException $e) {
             return response()->json(['message' => $e->getMessage()], 403);
         } catch (InvalidArgumentException|InvalidWorkflowStateException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (AuthorizationException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
+    }
+
+    /**
+     * Cancel uncommitted draft 1-to-N splits for a bank transaction.
+     * DELETE /api/v1/bank-transactions/{id}/splits
+     */
+    public function cancelSplits(Request $request, int $id, BankTransactionSplitService $splitService): JsonResponse
+    {
+        $user = $request->user();
+        if (! $user || ! ($user->isSuperAdmin() || $user->hasPermissionTo('classification.review', 'sanctum') || $user->hasPermissionTo('classification.override', 'sanctum'))) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin membatalkan draft split transaksi bank.'], 403);
+        }
+
+        $orgId = TenantContext::hasTenant() ? (int) TenantContext::getTenantId() : (int) $user->organization_id;
+        $tx = BankTransaction::where('organization_id', $orgId)->findOrFail($id);
+
+        try {
+            $deleted = $splitService->cancelDraftSplits($tx->id, $user);
+
+            return response()->json([
+                'message' => 'Draft split 1-to-N berhasil dibatalkan.',
+                'deleted_count' => $deleted,
+            ]);
+        } catch (InvalidWorkflowStateException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         } catch (AuthorizationException $e) {
             return response()->json(['message' => $e->getMessage()], 403);
