@@ -33,7 +33,6 @@ class BillingTypeSeeder extends Seeder
 
             $accReceivable = Account::where('organization_id', $orgId)->where('code', '1210')->first();
             $accRevenueIuran = Account::where('organization_id', $orgId)->where('code', '4100')->first();
-            $accAsas = Account::where('organization_id', $orgId)->where('code', '2120')->first();
 
             if (! $accReceivable || ! $accRevenueIuran) {
                 return;
@@ -65,7 +64,8 @@ class BillingTypeSeeder extends Seeder
                     'name' => 'Sumbangan Wajib Lembaga - Modul ASAS',
                     'category' => BillingCategory::MANDATORY_CONTRIBUTION,
                     'billing_cycle' => BillingCycle::SEMESTER,
-                    'target_account_id' => $accAsas ? $accAsas->id : $accRevenueIuran->id,
+                    // Accounting Owner DEC-P22-006 Option A: Penagihan ke 4100; alokasi 2120 melalui AllocationPolicyEngine pasca lunas.
+                    'target_account_id' => $accRevenueIuran->id,
                     'receivable_account_id' => $accReceivable->id,
                     'revenue_recognition_mode' => RevenueRecognitionMode::FULL_ACCRUAL,
                     'description' => 'Sumbangan wajib semesteran penyelenggaraan Asesmen Sumatif Akhir Semester',
