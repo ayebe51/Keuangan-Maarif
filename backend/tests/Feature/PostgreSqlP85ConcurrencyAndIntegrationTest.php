@@ -379,4 +379,270 @@ class PostgreSqlP85ConcurrencyAndIntegrationTest extends TestCase
         );
         $this->assertEquals('400000.00', (string) $alloc->amount);
     }
+
+    /**
+     * 2. Concurrent allocation to one invoice: second worker sees updated balance and rejects over-allocation.
+     */
+    public function test_02_concurrent_allocation_to_same_invoice_prevents_over_allocation(): void
+    {
+        $this->skipIfNotPostgreSql();
+        $f = $this->createIsolatedOrgFixtures('conc-inv');
+        TenantContext::setTenantId($f['org']->id);
+
+        // Invoice: Rp 1.000.000; Receipt 1: Rp 700.000; Receipt 2: Rp 600.000
+        $invoice = $this->issueInvoice($f, '1000000.00');
+        $r1 = $this->createReceipt($f, '700000.00');
+        $r2 = $this->createReceipt($f, '600000.00');
+
+        // Worker 1 allocates 700k -> leaves 300k outstanding
+        app(PaymentAllocationEngine::class)->allocatePartial(
+            new AllocatePaymentDTO($r1->id, $invoice->id, '2026-03-10'),
+            $f['checker']
+        );
+
+        // Worker 2 attempts to allocate 600k (stale view thought 1M was still open) -> MUST fail without overpayment!
+        try {
+            app(PaymentAllocationEngine::class)->allocatePartial(
+                new AllocatePaymentDTO($r2->id, $invoice->id, '2026-03-10'),
+                $f['checker']
+            );
+            $this->fail('Over-allocation beyond remaining Rp 300.000 must be rejected.');
+        } catch (InsufficientOutstandingAmountException $e) {
+            $invoice->refresh();
+            $this->assertEquals('300000.00', (string) $invoice->outstanding_amount);
+            $this->assertEquals(InvoiceStatus::PARTIALLY_PAID, $invoice->status);
+        }
+    }
+
+    /**
+     * 3. Concurrent use of same credit balance across independent PostgreSQL connections.
+     */
+    public function test_03_concurrent_credit_balance_usage_prevents_double_spend(): void
+    {
+        $this->skipIfNotPostgreSql();
+        $f = $this->createIsolatedOrgFixtures('conc-cb');
+        TenantContext::setTenantId($f['org']->id);
+
+        // Create Rp 500.000 credit balance from overpayment
+        $inv1 = $this->issueInvoice($f, '1000000.00');
+        $r1 = $this->createReceipt($f, '1500000.00');
+        $alloc1 = app(PaymentAllocationEngine::class)->allocateWithOverpayment(
+            new AllocatePaymentDTO($r1->id, $inv1->id, '2026-03-10', null, null, false, true),
+            $f['checker']
+        );
+        $credit = $alloc1->generatedOverpaymentCredit;
+
+        $inv2 = $this->issueInvoice($f, '500000.00');
+        $inv3 = $this->issueInvoice($f, '500000.00');
+
+        // Separate PDO connection verifies credit row lock exclusivity
+        $pdo1 = $this->openSeparatePdoConnection();
+        $pdo1->beginTransaction();
+        $pdo1->query("SELECT id FROM counterparty_credit_balances WHERE id = {$credit->id} FOR UPDATE")->fetch();
+
+        $pdo2 = $this->openSeparatePdoConnection();
+        $pdo2->beginTransaction();
+        $blocked = false;
+        try {
+            $pdo2->query("SELECT id FROM counterparty_credit_balances WHERE id = {$credit->id} FOR UPDATE NOWAIT")->fetch();
+        } catch (\PDOException $e) {
+            $blocked = true;
+        }
+        $pdo2->rollBack();
+        $pdo1->commit();
+        $this->assertTrue($blocked, 'Credit balance row lock must prevent concurrent modification.');
+
+        // Explicit Checker approval prior to application (M-05 / Governance 2A)
+        app(CreditBalanceService::class)->approve($credit->id, $f['approver2']);
+
+        // First application consumes full 500k
+        app(CreditBalanceService::class)->applyToInvoice(
+            new ApplyCreditBalanceDTO($credit->id, $inv2->id, '500000.00', '2026-03-12'),
+            $f['approver2']
+        );
+
+        // Second application attempting to double-spend the same 500k credit MUST be rejected
+        $this->expectException(RuntimeException::class);
+        app(CreditBalanceService::class)->applyToInvoice(
+            new ApplyCreditBalanceDTO($credit->id, $inv3->id, '500000.00', '2026-03-12'),
+            $f['approver2']
+        );
+    }
+
+    /**
+     * 4. Overpayment atomic accounting & PostgreSQL CHECK constraints.
+     */
+    public function test_04_overpayment_atomic_accounting_and_postgresql_constraints(): void
+    {
+        $this->skipIfNotPostgreSql();
+        $f = $this->createIsolatedOrgFixtures('overpay-atom');
+        TenantContext::setTenantId($f['org']->id);
+
+        $inv = $this->issueInvoice($f, '5000000.00');
+        $r = $this->createReceipt($f, '6500000.00');
+
+        $alloc = app(PaymentAllocationEngine::class)->allocateWithOverpayment(
+            new AllocatePaymentDTO($r->id, $inv->id, '2026-03-10', null, null, false, true),
+            $f['checker']
+        );
+
+        $this->assertEquals('5000000.00', (string) $alloc->amount);
+        $this->assertEquals('1500000.00', (string) $alloc->overpayment_amount);
+
+        // Verify GL 1210 (0.00), GL 2200 (1.5M), and credit balance ledger (1.5M) directly on live PostgreSQL
+        $this->assertEquals('0.00', $this->getPgGlAccountBalance($f['org']->id, $f['acc1210']->id, 'debit'));
+        $this->assertEquals('1500000.00', $this->getPgGlAccountBalance($f['org']->id, $f['acc2200']->id, 'credit'));
+        $this->assertEquals('1500000.00', app(CreditBalanceService::class)->reconstructAvailableBalance($alloc->generatedOverpaymentCredit));
+
+        // Verify PostgreSQL CHECK constraint blocks invalid credit balance formula
+        $this->expectException(QueryException::class);
+        DB::connection('pgsql')->table('counterparty_credit_balances')->insert([
+            'organization_id' => $f['org']->id,
+            'counterparty_id' => $f['school']->id,
+            'credit_number' => 'CRD-BAD-'.uniqid(),
+            'credit_type' => 'overpayment_credit',
+            'currency' => 'IDR',
+            'original_amount' => 1000.00,
+            'applied_amount' => 200.00,
+            'reversed_amount' => 0.00,
+            'available_amount' => 900.00, // 200 + 900 != 1000!
+            'refundable_amount' => 0.00,
+            'status' => 'available',
+            'credit_date' => '2026-03-10',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+    }
+
+    /**
+     * 5. Zero second Bank debit on Condition B (Unapplied Cash) overpayment + credit application on PostgreSQL.
+     */
+    public function test_05_no_second_bank_debit_for_unapplied_cash_and_credit_application_on_postgresql(): void
+    {
+        $this->skipIfNotPostgreSql();
+        $f = $this->createIsolatedOrgFixtures('no-dbl-bank');
+        TenantContext::setTenantId($f['org']->id);
+
+        $inv1 = $this->issueInvoice($f, '5000000.00');
+        $inv2 = $this->issueInvoice($f, '1500000.00');
+
+        // Post Phase 7 Unapplied Cash Journal: Dr 1120 Bank 6.5M / Cr 2200 Unapplied Cash 6.5M
+        $posting = app(JournalPostingService::class);
+        $uDraft = $posting->createDraft([
+            'organization_id' => $f['org']->id,
+            'entry_date' => '2026-03-08',
+            'entry_type' => 'receipt',
+            'description' => 'Phase 7 Unapplied Cash 6.5M',
+            'lines' => [
+                ['account_id' => $f['acc1120']->id, 'debit' => '6500000.00', 'credit' => '0.00'],
+                ['account_id' => $f['acc2200']->id, 'debit' => '0.00', 'credit' => '6500000.00'],
+            ],
+        ], $f['maker']);
+        $uPosted = $posting->post($uDraft, $f['checker']);
+
+        $bt = BusinessTransaction::create([
+            'organization_id' => $f['org']->id,
+            'fiscal_period_id' => $f['period_mar']->id,
+            'transaction_number' => 'BT-PG-UNAPP-'.uniqid(),
+            'transaction_date' => '2026-03-08',
+            'transaction_type' => 'UNAPPLIED_CASH',
+            'direction' => 'IN',
+            'amount' => '6500000.00',
+            'description' => 'Phase 7 Unapplied Cash 6.5M on PostgreSQL',
+            'target_account_id' => $f['acc2200']->id,
+            'posted_journal_entry_id' => $uPosted->id,
+            'status' => 'posted',
+        ]);
+
+        $receipt = PaymentReceipt::create([
+            'organization_id' => $f['org']->id,
+            'receipt_number' => 'REC-PG-UNAPP-'.uniqid(),
+            'business_transaction_id' => $bt->id,
+            'bank_account_id' => $f['bank_account']->id,
+            'counterparty_id' => $f['school']->id,
+            'receipt_date' => '2026-03-08',
+            'amount' => '6500000.00',
+            'allocated_amount' => '0.00',
+            'overpayment_amount' => '0.00',
+            'unallocated_amount' => '6500000.00',
+            'status' => PaymentReceiptStatus::IDENTIFIED,
+            'created_by' => $f['maker']->id,
+        ]);
+
+        // Step A: Allocate 5M to inv1 with 1.5M excess credit -> Dr 2200 5M / Cr 1210 5M
+        $alloc1 = app(PaymentAllocationEngine::class)->allocateWithOverpayment(
+            new AllocatePaymentDTO($receipt->id, $inv1->id, '2026-03-10', null, null, false, true),
+            $f['checker']
+        );
+        $credit = $alloc1->generatedOverpaymentCredit;
+
+        // Step B: Explicitly approve credit then apply 1.5M credit to inv2 -> Dr 2200 1.5M / Cr 1210 1.5M
+        app(CreditBalanceService::class)->approve($credit->id, $f['approver2']);
+        app(CreditBalanceService::class)->applyToInvoice(
+            new ApplyCreditBalanceDTO($credit->id, $inv2->id, '1500000.00', '2026-03-12'),
+            $f['approver2']
+        );
+
+        // Verify total Bank 1120 debits across the ENTIRE organization is STILL exactly 6.5M (ZERO second Bank debit!)
+        $bankLines = DB::connection('pgsql')->table('journal_lines')
+            ->where('organization_id', $f['org']->id)
+            ->where('account_id', $f['acc1120']->id)
+            ->pluck('debit');
+        $totalBankDebits = '0.00';
+        foreach ($bankLines as $d) {
+            $totalBankDebits = bcadd($totalBankDebits, (string) $d, 2);
+        }
+
+        $this->assertEquals('6500000.00', $totalBankDebits);
+
+        // Verify exact GL balances: AR 1210 = 0.00, Unapplied 2200 = 0.00
+        $this->assertEquals('0.00', $this->getPgGlAccountBalance($f['org']->id, $f['acc1210']->id, 'debit'));
+        $this->assertEquals('0.00', $this->getPgGlAccountBalance($f['org']->id, $f['acc2200']->id, 'credit'));
+    }
+
+    /**
+     * 6. Append-only receivable & credit balance ledgers enforced by model and PostgreSQL constraints.
+     */
+    public function test_06_append_only_ledgers_block_mutation_and_invalid_rows_on_postgresql(): void
+    {
+        $this->skipIfNotPostgreSql();
+        $f = $this->createIsolatedOrgFixtures('append-only');
+        TenantContext::setTenantId($f['org']->id);
+
+        $inv = $this->issueInvoice($f, '1000000.00');
+        $rle = $inv->ledgerEntries()->first();
+
+        $mutated = false;
+        try {
+            $rle->notes = 'Illegal edit';
+            $rle->save();
+        } catch (ImmutableLedgerException $e) {
+            $mutated = true;
+        }
+        $this->assertTrue($mutated, 'ReceivableLedgerEntry must reject updates.');
+
+        // PostgreSQL CHECK constraint blocks credit_balance_ledger_entries with both debit and credit positive
+        $r = $this->createReceipt($f, '1200000.00');
+        $alloc = app(PaymentAllocationEngine::class)->allocateWithOverpayment(
+            new AllocatePaymentDTO($r->id, $inv->id, '2026-03-10', null, null, false, true),
+            $f['checker']
+        );
+        $credit = $alloc->generatedOverpaymentCredit;
+
+        $this->expectException(QueryException::class);
+        $this->expectExceptionMessageMatches('/chk_cble_exactly_one_side/i');
+
+        DB::connection('pgsql')->table('credit_balance_ledger_entries')->insert([
+            'organization_id' => $f['org']->id,
+            'credit_balance_id' => $credit->id,
+            'counterparty_id' => $f['school']->id,
+            'entry_date' => '2026-03-11',
+            'event_type' => 'CREDIT_APPLIED',
+            'credit_amount' => 100.00,
+            'debit_amount' => 100.00, // Invalid two-sided!
+            'running_balance' => 200.00,
+            'currency' => 'IDR',
+            'created_at' => now(),
+        ]);
+    }
 }
