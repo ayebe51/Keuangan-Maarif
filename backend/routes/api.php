@@ -127,6 +127,7 @@ Route::prefix('v1')->group(function () {
             Route::post('/payment-receipts/{id}/resolve-unapplied', [CreditBalanceController::class, 'resolveUnappliedReceipt'])->name('payment-receipts.resolve-unapplied');
             Route::apiResource('payment-receipts', PaymentReceiptController::class)->only(['index', 'store', 'show']);
 
+            Route::post('/receivable-allocations/auto-match', [PaymentAllocationController::class, 'autoMatch'])->name('receivable-allocations.auto-match');
             Route::post('/receivable-allocations/partial', [PaymentAllocationController::class, 'storePartial'])->name('receivable-allocations.partial');
             Route::post('/receivable-allocations/overpayment', [PaymentAllocationController::class, 'storeOverpayment'])->name('receivable-allocations.overpayment');
             Route::post('/receivable-allocations/{id}/reverse', [PaymentAllocationController::class, 'reverse'])->name('receivable-allocations.reverse');

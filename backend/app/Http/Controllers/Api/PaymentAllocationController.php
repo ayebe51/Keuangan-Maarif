@@ -20,6 +20,7 @@ use App\Domain\Receivable\Exceptions\PaymentReceiptSelfApprovalException;
 use App\Domain\Receivable\Models\PaymentReceipt;
 use App\Domain\Receivable\Models\Receivable;
 use App\Domain\Receivable\Services\PaymentAllocationEngine;
+use App\Domain\Receivable\Services\ReceivableBankMatchingService;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use Illuminate\Http\JsonResponse;
@@ -29,7 +30,8 @@ use InvalidArgumentException;
 class PaymentAllocationController extends Controller
 {
     public function __construct(
-        protected PaymentAllocationEngine $allocationEngine
+        protected PaymentAllocationEngine $allocationEngine,
+        protected ReceivableBankMatchingService $bankMatchingService
     ) {}
 
     /**
@@ -224,6 +226,91 @@ class PaymentAllocationController extends Controller
                 'allocations' => $history,
             ],
         ]);
+    }
+
+    /**
+     * Deterministically matches incoming bank/business transactions against eligible open invoices
+     * and optionally executes Phase 7 Auto-Post + Subledger Settlement for exact matches (P8.6).
+     */
+    public function autoMatch(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (! $this->canAllocate($user)) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin menjalankan pencocokan otomatis piutang.'], 403);
+        }
+
+        $validated = $request->validate([
+            'business_transaction_id' => 'nullable|integer',
+            'bank_transaction_id' => 'nullable|integer',
+            'business_transaction_ids' => 'nullable|array',
+            'business_transaction_ids.*' => 'integer',
+            'execute_auto_post' => 'nullable|boolean',
+            'limit' => 'nullable|integer|min:1|max:200',
+        ]);
+
+        $tenantId = (int) TenantContext::getTenantId();
+        $executeAutoPost = (bool) ($validated['execute_auto_post'] ?? true);
+
+        try {
+            if (! empty($validated['bank_transaction_id'])) {
+                $match = $this->bankMatchingService->matchBankTransaction((int) $validated['bank_transaction_id'], $user);
+                $result = $executeAutoPost && $match->isExactMatch()
+                    ? $this->bankMatchingService->matchAndAutoPost($match->businessTransactionId, true, $user)
+                    : [
+                        'business_transaction_id' => $match->businessTransactionId,
+                        'match_status' => $match->status->value,
+                        'match_reason_code' => $match->reasonCode,
+                        'match_message' => $match->message,
+                        'matched_receivable_id' => $match->matchedReceivableId,
+                        'candidate_receivable_ids' => $match->candidateReceivableIds,
+                        'counterparty_id' => $match->counterpartyId,
+                        'auto_post_attempted' => false,
+                        'auto_posted' => false,
+                        'auto_post_outcome' => null,
+                        'auto_post_reason_code' => null,
+                        'journal_entry_id' => null,
+                        'allocation_id' => null,
+                    ];
+
+                return response()->json([
+                    'message' => 'Evaluasi pencocokan transaksi bank ke piutang selesai.',
+                    'data' => $result,
+                ], 200);
+            }
+
+            if (! empty($validated['business_transaction_id'])) {
+                $result = $this->bankMatchingService->matchAndAutoPost(
+                    (int) $validated['business_transaction_id'],
+                    $executeAutoPost,
+                    $user
+                );
+
+                return response()->json([
+                    'message' => 'Evaluasi pencocokan transaksi ke piutang selesai.',
+                    'data' => $result,
+                ], 200);
+            }
+
+            $ids = array_map('intval', $validated['business_transaction_ids'] ?? []);
+            $limit = (int) ($validated['limit'] ?? 50);
+
+            $summary = $this->bankMatchingService->matchBatch(
+                organizationId: $tenantId,
+                businessTransactionIds: $ids,
+                executeAutoPost: $executeAutoPost,
+                limit: $limit,
+                actor: $user
+            );
+
+            return response()->json([
+                'message' => 'Evaluasi batch pencocokan transaksi bank ke piutang selesai.',
+                'data' => $summary,
+            ], 200);
+        } catch (CrossTenantViolationException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        } catch (InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
     }
 
     /**

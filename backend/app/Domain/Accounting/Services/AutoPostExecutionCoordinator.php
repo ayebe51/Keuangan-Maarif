@@ -9,6 +9,7 @@ use App\Domain\Classification\Models\BusinessTransaction;
 use App\Domain\Classification\Models\ClassificationRule;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
+use App\Domain\Receivable\Services\PaymentAllocationEngine;
 use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
@@ -18,7 +19,8 @@ class AutoPostExecutionCoordinator
     public function __construct(
         protected JournalPostingService $journalPostingService,
         protected AutoPostEligibilityPolicy $eligibilityPolicy,
-        protected JournalDraftGenerator $draftGenerator
+        protected JournalDraftGenerator $draftGenerator,
+        protected ?PaymentAllocationEngine $allocationEngine = null
     ) {}
 
     /**
@@ -108,10 +110,14 @@ class AutoPostExecutionCoordinator
 
             // Ensure Draft Journal exists
             $draft = $this->eligibilityPolicy->findLinkedDraft($tx);
+            $maker = null;
 
             if (! $draft) {
                 $maker = $this->resolveMakerForDraft($tx);
-                $draft = $this->draftGenerator->generate($tx, $maker);
+                $draftOptions = $tx->transaction_type === 'RECEIVABLE_PAYMENT' && $tx->matched_receivable_id
+                    ? ['receivable_id' => (int) $tx->matched_receivable_id]
+                    : [];
+                $draft = $this->draftGenerator->generate($tx, $maker, $draftOptions);
             }
 
             // Lock ClassificationRule
@@ -129,6 +135,15 @@ class AutoPostExecutionCoordinator
             // Delegate to Phase 3 Single Accounting Core
             $postedJournal = $this->journalPostingService->postSystemAutomated($draft, $auth);
 
+            // Atomically settle Receivable Subledger in the same DB transaction for RECEIVABLE_PAYMENT (P8.6)
+            $allocation = null;
+            if ($tx->transaction_type === 'RECEIVABLE_PAYMENT') {
+                $tx->refresh();
+                $receiptMaker = $maker ?? ($draft->created_by ? User::withoutGlobalScopes()->find($draft->created_by) : null);
+                $engine = $this->allocationEngine ?? app(PaymentAllocationEngine::class);
+                $allocation = $engine->recordAutomatedAllocation($tx, $postedJournal, (int) $rule->id, $receiptMaker);
+            }
+
             return [
                 'success' => true,
                 'outcome' => AutoPostDecisionOutcome::ELIGIBLE->value,
@@ -140,9 +155,12 @@ class AutoPostExecutionCoordinator
                     'entry_number' => $postedJournal->entry_number,
                     'posted_at' => $postedJournal->posted_at?->toISOString() ?? now()->toISOString(),
                     'rule_id' => $rule->id,
+                    'allocation_id' => $allocation?->id,
+                    'receivable_id' => $allocation?->receivable_id,
                 ],
-                'transaction' => $tx->fresh(['postedJournalEntry', 'bankTransaction']),
+                'transaction' => $tx->fresh(['postedJournalEntry', 'bankTransaction', 'matchedReceivable']),
                 'journal_entry' => $postedJournal,
+                'allocation' => $allocation,
             ];
         });
     }
