@@ -27,6 +27,7 @@ use App\Http\Controllers\Api\ProgramController;
 use App\Http\Controllers\Api\ReceivableAgingController;
 use App\Http\Controllers\Api\ReceivableController;
 use App\Http\Controllers\Api\ReceivableWaiverController;
+use App\Http\Controllers\Api\ReconciliationController;
 use App\Http\Controllers\Api\TariffController;
 use App\Http\Controllers\Api\TransactionCategoryController;
 use App\Http\Controllers\Api\TransactionClassificationController;
@@ -208,6 +209,31 @@ Route::prefix('v1')->group(function () {
             // Phase 5: Normalized Bank Transactions
             Route::get('/bank-transactions', [BankTransactionController::class, 'index'])->name('bank-transactions.index');
             Route::get('/bank-transactions/{id}', [BankTransactionController::class, 'show'])->name('bank-transactions.show');
+
+            // Phase 10: Bank Reconciliation & Statement-to-Ledger Control (P10.6)
+            Route::get('/reconciliations', [ReconciliationController::class, 'index'])->name('reconciliations.index');
+            Route::post('/reconciliations', [ReconciliationController::class, 'store'])->name('reconciliations.store');
+            Route::get('/reconciliations/{id}', [ReconciliationController::class, 'show'])->name('reconciliations.show');
+            Route::post('/reconciliations/{id}/refresh-balances', [ReconciliationController::class, 'refreshBalances'])->name('reconciliations.refresh-balances');
+            Route::post('/reconciliations/{id}/auto-match', [ReconciliationController::class, 'autoMatch'])->name('reconciliations.auto-match');
+            Route::get('/reconciliations/{id}/unmatched', [ReconciliationController::class, 'unmatched'])->name('reconciliations.unmatched');
+            Route::post('/reconciliations/{id}/items/manual-match', [ReconciliationController::class, 'manualMatch'])->name('reconciliations.items.manual-match');
+            Route::post('/reconciliations/{id}/items/aggregate-match', [ReconciliationController::class, 'aggregateMatch'])->name('reconciliations.items.aggregate-match');
+            Route::post('/reconciliations/{id}/items/groups/{groupId}/confirm', [ReconciliationController::class, 'confirmGroup'])->name('reconciliations.items.groups.confirm');
+            Route::post('/reconciliations/{id}/items/{itemId}/confirm', [ReconciliationController::class, 'confirmItem'])->name('reconciliations.items.confirm');
+            Route::post('/reconciliations/{id}/items/{itemId}/approve-manual', [ReconciliationController::class, 'approveManualMatch'])->name('reconciliations.items.approve-manual');
+            Route::post('/reconciliations/{id}/items/{itemId}/reject-manual', [ReconciliationController::class, 'rejectManualMatch'])->name('reconciliations.items.reject-manual');
+            Route::delete('/reconciliations/{id}/items/{itemId}', [ReconciliationController::class, 'unmatchItem'])->name('reconciliations.items.unmatch');
+            Route::post('/reconciliations/{id}/exceptions', [ReconciliationController::class, 'storeException'])->name('reconciliations.exceptions.store');
+            Route::post('/reconciliations/{id}/exceptions/{itemId}/approve', [ReconciliationController::class, 'approveException'])->name('reconciliations.exceptions.approve');
+            Route::post('/reconciliations/{id}/exceptions/{itemId}/reject', [ReconciliationController::class, 'rejectException'])->name('reconciliations.exceptions.reject');
+            Route::post('/reconciliations/{id}/exceptions/{itemId}/post-adjustment', [ReconciliationController::class, 'postAdjustment'])->name('reconciliations.exceptions.post-adjustment');
+            Route::post('/reconciliations/{id}/submit', [ReconciliationController::class, 'submit'])->name('reconciliations.submit');
+            Route::post('/reconciliations/{id}/approve', [ReconciliationController::class, 'approve'])->name('reconciliations.approve');
+            Route::post('/reconciliations/{id}/reject', [ReconciliationController::class, 'reject'])->name('reconciliations.reject');
+            Route::post('/reconciliations/{id}/reopen', [ReconciliationController::class, 'reopen'])->name('reconciliations.reopen');
+            Route::post('/reconciliations/{id}/cancel', [ReconciliationController::class, 'cancel'])->name('reconciliations.cancel');
+            Route::get('/reconciliations/{id}/report', [ReconciliationController::class, 'report'])->name('reconciliations.report');
 
             // Phase 6: Classification Rules Engine
             Route::post('/classification-rules/reorder', [ClassificationRuleController::class, 'reorder'])->name('classification-rules.reorder');
