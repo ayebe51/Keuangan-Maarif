@@ -9,6 +9,7 @@ use App\Domain\Accounting\Services\FiscalPeriodService;
 use App\Domain\Accounting\Services\JournalPostingService;
 use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Audit\Services\AuditService;
+use App\Domain\Fund\Services\AllocationCalculationService;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\Enums\InvoiceStatus;
@@ -198,7 +199,11 @@ class ReceivableWaiverService
             $orgId = (int) $probe->organization_id;
             $this->assertTenantAndActiveActor($approver, $orgId);
 
-            // Canonical Lock Order: Level 2 (receivables) -> receivable_waivers -> Level 5 (subledger) -> Level 6 (fiscal_periods)
+            $effectiveDate = $postingDate ?? $probe->waiver_date->format('Y-m-d');
+
+            // Canonical Lock Order: Level 0 (fiscal_periods) -> Level 2 (receivables) -> Level 3 (receivable_waivers) -> Level 5 (subledger) -> Level 6 (allocation_entitlements)
+            $this->fiscalPeriodService->ensureDateInOpenPeriod($effectiveDate, $orgId, lockForUpdate: true);
+
             $invoice = Receivable::withoutGlobalScopes()
                 ->with(['counterparty', 'items.billingType.receivableAccount'])
                 ->where('id', $probe->receivable_id)
@@ -245,13 +250,8 @@ class ReceivableWaiverService
                 );
             }
 
-            $effectiveDate = $postingDate ?? $waiver->waiver_date->format('Y-m-d');
-
-            // Level 5 lock before Level 6 fiscal period lock
+            // Level 5 lock: receivable_ledger_entries
             $this->subledgerService->lockLatestEntry($orgId, (int) $invoice->counterparty_id);
-
-            // Level 6 lock: enforce open fiscal period with FOR UPDATE against TOCTOU
-            $this->fiscalPeriodService->ensureDateInOpenPeriod($effectiveDate, $orgId, lockForUpdate: true);
 
             $expenseAccount = $this->resolveExpenseAccount($orgId, $waiver->expense_account_id);
             $receivableAccount = $this->resolveReceivableAccountForInvoice($invoice, $orgId);
@@ -334,6 +334,13 @@ class ReceivableWaiverService
                     : InvoiceStatus::PAID;
             }
             $invoice->save();
+
+            // P21.3 Full-Settlement Gate: release waiting entitlements ONLY when waiver completes PAID settlement
+            // (full write-off with paid_amount == 0 transitions to REVERSED and never releases entitlement gates)
+            if ($invoice->status === InvoiceStatus::PAID) {
+                app(AllocationCalculationService::class)
+                    ->releaseGatesForPaidReceivable((int) $invoice->id, $orgId);
+            }
 
             $waiver->waiver_date = $effectiveDate;
             $waiver->status = WaiverStatus::APPROVED;

@@ -72,28 +72,49 @@ class FundRealizationService
                 $idemKey = null;
             }
 
-            $allocation = FundAllocation::withoutGlobalScopes()
-                ->where('id', (int) $data['fund_allocation_id'])
-                ->lockForUpdate()
-                ->first();
+            $entitlementId = ! empty($data['allocation_entitlement_id']) ? (int) $data['allocation_entitlement_id'] : null;
+            $gateOverrideReason = isset($data['gate_override_reason']) ? trim((string) $data['gate_override_reason']) : null;
 
-            if (! $allocation || (int) $allocation->organization_id !== $orgId) {
+            // Non-locking probes so row locks are always acquired in canonical deadlock-free order:
+            // receivables -> funds -> fund_allocations -> fund_commitments -> allocation_entitlements
+            $probeAllocation = FundAllocation::withoutGlobalScopes()->find((int) $data['fund_allocation_id']);
+            if (! $probeAllocation || (int) $probeAllocation->organization_id !== $orgId) {
                 throw new CrossTenantViolationException('FundAllocation tidak ditemukan atau lintas organisasi.');
             }
 
-            if (! $allocation->isActive()) {
-                throw new InvalidFundWorkflowStateException(
-                    "Alokasi dana {$allocation->allocation_number} berstatus '{$allocation->status}' (harus 'active' untuk dicairkan)."
-                );
+            $lockedReceivable = null;
+            if ($entitlementId !== null) {
+                $probeEntitlement = AllocationEntitlement::withoutGlobalScopes()->find($entitlementId);
+                if (! $probeEntitlement || (int) $probeEntitlement->organization_id !== $orgId) {
+                    throw new CrossTenantViolationException("AllocationEntitlement #{$entitlementId} tidak ditemukan atau lintas organisasi.");
+                }
+                if ($probeEntitlement->receivable_id !== null) {
+                    $lockedReceivable = Receivable::withoutGlobalScopes()
+                        ->where('organization_id', $orgId)
+                        ->where('id', $probeEntitlement->receivable_id)
+                        ->lockForUpdate()
+                        ->first();
+                }
             }
 
             $fund = Fund::withoutGlobalScopes()
-                ->where('id', $allocation->fund_id)
+                ->where('id', $probeAllocation->fund_id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
             if (! $fund->isActive()) {
                 throw new InvalidFundWorkflowStateException("Fund '{$fund->code}' tidak aktif.");
+            }
+
+            $allocation = FundAllocation::withoutGlobalScopes()
+                ->where('id', $probeAllocation->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if (! $allocation->isActive()) {
+                throw new InvalidFundWorkflowStateException(
+                    "Alokasi dana {$allocation->allocation_number} berstatus '{$allocation->status}' (harus 'active' untuk dicairkan)."
+                );
             }
 
             $this->fundService->validateControlAccount((int) $fund->account_id, $orgId);
@@ -182,10 +203,8 @@ class FundRealizationService
                 }
             }
 
-            $entitlementId = ! empty($data['allocation_entitlement_id']) ? (int) $data['allocation_entitlement_id'] : null;
-            $gateOverrideReason = isset($data['gate_override_reason']) ? trim((string) $data['gate_override_reason']) : null;
             if ($entitlementId !== null) {
-                $this->assertEntitlementSettlementGate($orgId, $entitlementId, $amount, $gateOverrideReason, (int) $allocation->id);
+                $this->assertEntitlementSettlementGate($orgId, $entitlementId, $amount, $gateOverrideReason, (int) $allocation->id, $lockedReceivable);
             }
 
             $realizationNumber = $this->numberAllocator->allocate(
@@ -289,8 +308,20 @@ class FundRealizationService
 
             $effectiveDate = $postingDate ?? ($probe->realization_date ? $probe->realization_date->format('Y-m-d') : now()->format('Y-m-d'));
 
-            // Canonical Lock Order: 1. fiscal_periods -> 2. funds -> 3. fund_allocations -> 4. fund_commitments -> 5. fund_realizations -> 6. business_transactions
+            // Canonical Lock Order: 0. fiscal_periods -> 2. receivables (if entitlement-linked) -> 4. funds -> fund_allocations -> fund_commitments -> fund_realizations -> business_transactions -> 6. allocation_entitlements
             $period = $this->fiscalPeriodService->ensureDateInOpenPeriod($effectiveDate, $orgId, lockForUpdate: true);
+
+            $lockedReceivable = null;
+            if ($probe->allocation_entitlement_id !== null) {
+                $probeEntitlement = AllocationEntitlement::withoutGlobalScopes()->find((int) $probe->allocation_entitlement_id);
+                if ($probeEntitlement && $probeEntitlement->receivable_id !== null) {
+                    $lockedReceivable = Receivable::withoutGlobalScopes()
+                        ->where('organization_id', $orgId)
+                        ->where('id', $probeEntitlement->receivable_id)
+                        ->lockForUpdate()
+                        ->first();
+                }
+            }
 
             $fund = Fund::withoutGlobalScopes()
                 ->where('id', $probe->fund_id)
@@ -446,23 +477,16 @@ class FundRealizationService
             $allocation->disbursed_amount = Money::of($allocation->disbursed_amount)->add($amt)->getAmount();
             $allocation->save();
 
-            // 4b. Re-verify & update AllocationEntitlement if linked (Supplier Advance vs Full-Settlement Gate)
+            // 4b. Re-verify AllocationEntitlement under pessimistic row lock BEFORE marking posted
             if ($realization->allocation_entitlement_id !== null) {
-                $entitlement = $this->assertEntitlementSettlementGate(
+                $this->assertEntitlementSettlementGate(
                     $orgId,
                     (int) $realization->allocation_entitlement_id,
                     $amt,
                     $realization->gate_override_reason,
-                    (int) $allocation->id
+                    (int) $allocation->id,
+                    $lockedReceivable
                 );
-                $newDisbursed = bcadd((string) $entitlement->disbursed_amount, $amt->getAmount(), 2);
-                $entitlement->disbursed_amount = $newDisbursed;
-                $entitlement->settlement_gate_status = ($entitlement->is_supplier_advance_eligible && $entitlement->receivable?->status !== InvoiceStatus::PAID)
-                    ? AllocationEntitlement::GATE_ADVANCE_PAID
-                    : (bccomp($newDisbursed, (string) $entitlement->entitled_amount, 2) >= 0
-                        ? AllocationEntitlement::GATE_DISBURSED
-                        : AllocationEntitlement::GATE_ELIGIBLE);
-                $entitlement->save();
             }
 
             // 5. Update Realization state
@@ -475,6 +499,15 @@ class FundRealizationService
             $realization->posted_by_rule_id = null;
             $realization->posted_journal_entry_id = $postedJournal->id;
             $realization->save();
+
+            // 5b. Authoritatively sync entitlement disbursed_amount = SUM(valid POSTED realizations) & gate status
+            if ($realization->allocation_entitlement_id !== null) {
+                app(AllocationCalculationService::class)->syncEntitlementDisbursementFromPostedRealizations(
+                    entitlementId: (int) $realization->allocation_entitlement_id,
+                    organizationId: $orgId,
+                    lockedReceivable: $lockedReceivable
+                );
+            }
 
             // 6. Sync linked BusinessTransaction if present and unposted
             if ($businessTx !== null && ! $businessTx->isPosted()) {
@@ -613,8 +646,20 @@ class FundRealizationService
 
             $effectiveReversalDate = $reversalDate ?? now()->format('Y-m-d');
 
-            // Canonical Lock Order: 1. fiscal_periods -> 2. funds -> 3. fund_allocations -> 4. fund_commitments -> 5. fund_realizations
+            // Canonical Lock Order: 0. fiscal_periods -> 2. receivables (if entitlement-linked) -> 4. funds -> fund_allocations -> fund_commitments -> fund_realizations -> 6. allocation_entitlements
             $this->fiscalPeriodService->ensureDateInOpenPeriod($effectiveReversalDate, $orgId, lockForUpdate: true);
+
+            $lockedReceivable = null;
+            if ($probe->allocation_entitlement_id !== null) {
+                $probeEntitlement = AllocationEntitlement::withoutGlobalScopes()->find((int) $probe->allocation_entitlement_id);
+                if ($probeEntitlement && $probeEntitlement->receivable_id !== null) {
+                    $lockedReceivable = Receivable::withoutGlobalScopes()
+                        ->where('organization_id', $orgId)
+                        ->where('id', $probeEntitlement->receivable_id)
+                        ->lockForUpdate()
+                        ->first();
+                }
+            }
 
             $fund = Fund::withoutGlobalScopes()
                 ->where('id', $probe->fund_id)
@@ -690,6 +735,15 @@ class FundRealizationService
             $realization->reversed_at = now();
             $realization->reversal_reason = trim($reason);
             $realization->save();
+
+            // Authoritatively restore AllocationEntitlement disbursed_amount = SUM(valid POSTED realizations) & status
+            if ($realization->allocation_entitlement_id !== null) {
+                app(AllocationCalculationService::class)->syncEntitlementDisbursementFromPostedRealizations(
+                    entitlementId: (int) $realization->allocation_entitlement_id,
+                    organizationId: $orgId,
+                    lockedReceivable: $lockedReceivable
+                );
+            }
 
             // Append immutable REALIZATION_REVERSED entry
             $this->subledgerService->recordRealizationReversed(
@@ -1047,6 +1101,18 @@ class FundRealizationService
             return null;
         }
 
+        $lockedReceivable = null;
+        if ($realization->allocation_entitlement_id !== null) {
+            $probeEntitlement = AllocationEntitlement::withoutGlobalScopes()->find((int) $realization->allocation_entitlement_id);
+            if ($probeEntitlement && $probeEntitlement->receivable_id !== null) {
+                $lockedReceivable = Receivable::withoutGlobalScopes()
+                    ->where('organization_id', (int) $tx->organization_id)
+                    ->where('id', $probeEntitlement->receivable_id)
+                    ->lockForUpdate()
+                    ->first();
+            }
+        }
+
         $fund = Fund::withoutGlobalScopes()->where('id', $realization->fund_id)->lockForUpdate()->firstOrFail();
         $allocation = FundAllocation::withoutGlobalScopes()->where('id', $realization->fund_allocation_id)->lockForUpdate()->firstOrFail();
 
@@ -1071,6 +1137,14 @@ class FundRealizationService
         $realization->reversal_reason = trim($reason);
         $realization->save();
 
+        if ($realization->allocation_entitlement_id !== null) {
+            app(AllocationCalculationService::class)->syncEntitlementDisbursementFromPostedRealizations(
+                entitlementId: (int) $realization->allocation_entitlement_id,
+                organizationId: (int) $tx->organization_id,
+                lockedReceivable: $lockedReceivable
+            );
+        }
+
         $reversalDate = $reversalJournal->entry_date
             ? $reversalJournal->entry_date->format('Y-m-d')
             : now()->format('Y-m-d');
@@ -1092,10 +1166,11 @@ class FundRealizationService
         int $entitlementId,
         Money $requestedAmount,
         ?string $overrideReason,
-        ?int $expectedFundAllocationId = null
+        ?int $expectedFundAllocationId = null,
+        ?Receivable $lockedReceivable = null
     ): AllocationEntitlement {
         $entitlement = AllocationEntitlement::withoutGlobalScopes()
-            ->with(['policy', 'receivable'])
+            ->with(['policy'])
             ->where('id', $entitlementId)
             ->lockForUpdate()
             ->first();
@@ -1110,7 +1185,19 @@ class FundRealizationService
             );
         }
 
-        $remainingEntitlement = bcsub((string) $entitlement->entitled_amount, (string) $entitlement->disbursed_amount, 2);
+        // Authoritative remaining entitlement derived from valid POSTED realizations (BCMath)
+        $postedAmounts = FundRealization::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->where('allocation_entitlement_id', $entitlement->id)
+            ->where('status', FundRealization::STATUS_POSTED)
+            ->pluck('amount');
+
+        $postedDisbursed = '0.00';
+        foreach ($postedAmounts as $val) {
+            $postedDisbursed = bcadd($postedDisbursed, Money::of($val)->getAmount(), 2);
+        }
+
+        $remainingEntitlement = bcsub((string) $entitlement->entitled_amount, $postedDisbursed, 2);
         if (bccomp($requestedAmount->getAmount(), $remainingEntitlement, 2) > 0) {
             throw new InvalidFundWorkflowStateException(
                 "Nominal pencairan (Rp {$requestedAmount->getAmount()}) melebihi sisa hak alokasi '{$entitlement->recipient_code}' (Rp {$remainingEntitlement})."
@@ -1118,9 +1205,13 @@ class FundRealizationService
         }
 
         $policy = $entitlement->policy;
-        $receivable = $entitlement->receivable_id
-            ? Receivable::withoutGlobalScopes()->where('id', $entitlement->receivable_id)->lockForUpdate()->first()
-            : null;
+        $receivable = $lockedReceivable;
+        if ($receivable === null && $entitlement->receivable_id !== null) {
+            $receivable = Receivable::withoutGlobalScopes()
+                ->where('organization_id', $organizationId)
+                ->where('id', $entitlement->receivable_id)
+                ->first();
+        }
 
         // Supplier Advance (e.g. Percetakan) is allowed even while Receivable is not fully PAID
         if ($entitlement->is_supplier_advance_eligible && ($policy === null || $policy->allow_supplier_advance)) {

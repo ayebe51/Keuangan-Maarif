@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Domain\Fund\Services;
 
 use App\Domain\Accounting\Services\AccountService;
-use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Audit\Services\AuditService;
 use App\Domain\Fund\Enums\AllocationModel;
 use App\Domain\Fund\Exceptions\FundSelfApprovalException;
@@ -90,7 +89,7 @@ class AllocationPolicyService
                     throw new InvalidArgumentException("Rate mode '{$rateMode}' tidak valid.");
                 }
 
-                $rateVal = Money::of($rule['rate_value'] ?? '0', 4)->getAmount();
+                $rateVal = $this->normalizeRateValue($rule['rate_value'] ?? null);
                 if (bccomp($rateVal, '0.0000', 4) <= 0) {
                     throw new InvalidArgumentException('Nilai tarif / persentase (rate_value) wajib lebih besar dari nol.');
                 }
@@ -118,7 +117,7 @@ class AllocationPolicyService
                     'recipient_name' => trim((string) $rule['recipient_name']),
                     'is_supplier_advance_eligible' => (bool) ($rule['is_supplier_advance_eligible'] ?? false),
                     'rate_mode' => $rateMode,
-                    'rate_value' => (string) $rule['rate_value'],
+                    'rate_value' => $rateVal,
                     'target_fund_id' => $targetFundId,
                     'target_account_id' => $targetAccountId,
                     'sort_order' => (int) ($rule['sort_order'] ?? ($idx + 1)),
@@ -256,6 +255,31 @@ class AllocationPolicyService
             ->orderByDesc('effective_from')
             ->orderByDesc('id')
             ->first();
+    }
+
+    /**
+     * Validates and normalizes an allocation policy rate/percentage to exact 4-decimal scale
+     * using pure BCMath string arithmetic (separated from 2-decimal Money currency values).
+     */
+    private function normalizeRateValue(mixed $rawValue): string
+    {
+        if (is_int($rawValue)) {
+            $clean = (string) $rawValue;
+        } elseif (is_string($rawValue)) {
+            $clean = trim($rawValue);
+        } else {
+            throw new InvalidArgumentException(
+                'Format nilai tarif / persentase (rate_value) wajib berupa string desimal atau integer yang sah (maksimal 4 angka di belakang koma).'
+            );
+        }
+
+        if ($clean === '' || ! preg_match('/^\d+(\.\d{1,4})?$/', $clean)) {
+            throw new InvalidArgumentException(
+                "Format nilai tarif / persentase '{$clean}' tidak valid (gunakan angka desimal positif maksimal 4 angka di belakang koma)."
+            );
+        }
+
+        return bcadd($clean, '0', 4);
     }
 
     private function assertTenantAndActiveActor(User $actor, int $organizationId): void

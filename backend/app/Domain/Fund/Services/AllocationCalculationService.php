@@ -10,6 +10,7 @@ use App\Domain\Fund\Exceptions\InvalidFundWorkflowStateException;
 use App\Domain\Fund\Models\AllocationEntitlement;
 use App\Domain\Fund\Models\AllocationPolicy;
 use App\Domain\Fund\Models\AllocationPolicyRule;
+use App\Domain\Fund\Models\FundRealization;
 use App\Domain\Receivable\Enums\InvoiceStatus;
 use App\Domain\Receivable\Models\Receivable;
 use Illuminate\Support\Facades\DB;
@@ -85,11 +86,11 @@ class AllocationCalculationService
 
             if ($rule->rate_mode === AllocationPolicyRule::RATE_FIXED_PER_UNIT) {
                 $computed = bcmul((string) $units, (string) $rule->rate_value, 4);
-                $computed = $this->roundHalfUp($computed);
+                $computed = Money::roundHalfUp($computed, 2);
             } else {
-                // PERCENTAGE (rate_value 0..100, e.g. 50.0000 for 50%)
+                // PERCENTAGE (4-decimal rate_value 0.0001..100.0000, e.g. 50.0000 for 50% or 0.0025 for 0.0025%)
                 $fraction = bcdiv((string) $rule->rate_value, '100', 8);
-                $computed = $this->roundHalfUp(bcmul($basisAmount, $fraction, 6));
+                $computed = Money::roundHalfUp(bcmul($basisAmount, $fraction, 8), 2);
             }
 
             $totalAllocated = bcadd($totalAllocated, $computed, 2);
@@ -187,17 +188,163 @@ class AllocationCalculationService
 
     /**
      * Synchronizes entitlement gates when a Receivable reaches PAID (LUNAS).
+     * Idempotent and acquires deterministic row locks (ORDER BY id ASC FOR UPDATE).
      */
     public function releaseGatesForPaidReceivable(int $receivableId, int $organizationId): int
     {
-        return AllocationEntitlement::withoutGlobalScopes()
+        $receivable = Receivable::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->where('id', $receivableId)
+            ->first();
+
+        if (! $receivable || $receivable->status !== InvoiceStatus::PAID) {
+            return 0;
+        }
+
+        $entitlements = AllocationEntitlement::withoutGlobalScopes()
             ->where('organization_id', $organizationId)
             ->where('receivable_id', $receivableId)
             ->where('settlement_gate_status', AllocationEntitlement::GATE_WAITING_SETTLEMENT)
-            ->update([
-                'settlement_gate_status' => AllocationEntitlement::GATE_ELIGIBLE,
-                'updated_at' => now(),
-            ]);
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        $released = 0;
+        foreach ($entitlements as $entitlement) {
+            $entitlement->settlement_gate_status = AllocationEntitlement::GATE_ELIGIBLE;
+            $entitlement->save();
+            $released++;
+        }
+
+        return $released;
+    }
+
+    /**
+     * Re-locks undisbursed entitlement gates back to WAITING_SETTLEMENT when a previously PAID
+     * Receivable transitions back to an unpaid/partial state (e.g., after payment allocation reversal).
+     *
+     * Rules:
+     * - Never relocks if receivable is still PAID.
+     * - Never relocks supplier-advance-eligible entitlements or policies without requires_full_settlement.
+     * - Never modifies entitlements that already have disbursed_amount > 0.00 or active POSTED realizations.
+     * - Idempotent and acquires deterministic row locks (ORDER BY id ASC FOR UPDATE).
+     */
+    public function relockGatesForUnpaidReceivable(int $receivableId, int $organizationId): int
+    {
+        $receivable = Receivable::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->where('id', $receivableId)
+            ->first();
+
+        if (! $receivable || $receivable->status === InvoiceStatus::PAID) {
+            return 0;
+        }
+
+        $entitlements = AllocationEntitlement::withoutGlobalScopes()
+            ->with(['policy'])
+            ->where('organization_id', $organizationId)
+            ->where('receivable_id', $receivableId)
+            ->where('settlement_gate_status', AllocationEntitlement::GATE_ELIGIBLE)
+            ->orderBy('id')
+            ->lockForUpdate()
+            ->get();
+
+        $relocked = 0;
+        foreach ($entitlements as $entitlement) {
+            $policy = $entitlement->policy;
+
+            if ($policy !== null && ! $policy->requires_full_settlement) {
+                continue;
+            }
+
+            if ($entitlement->is_supplier_advance_eligible && ($policy === null || $policy->allow_supplier_advance)) {
+                continue;
+            }
+
+            if (bccomp((string) $entitlement->disbursed_amount, '0.00', 2) > 0) {
+                continue;
+            }
+
+            $hasPostedRealizations = FundRealization::withoutGlobalScopes()
+                ->where('organization_id', $organizationId)
+                ->where('allocation_entitlement_id', $entitlement->id)
+                ->where('status', FundRealization::STATUS_POSTED)
+                ->exists();
+
+            if ($hasPostedRealizations) {
+                continue;
+            }
+
+            $entitlement->settlement_gate_status = AllocationEntitlement::GATE_WAITING_SETTLEMENT;
+            $entitlement->save();
+            $relocked++;
+        }
+
+        return $relocked;
+    }
+
+    /**
+     * Authoritatively derives AllocationEntitlement::disbursed_amount and settlement_gate_status
+     * strictly from valid POSTED FundRealizations (disbursed_amount === SUM(posted realizations)).
+     *
+     * Caller MUST hold any required upstream locks (fiscal_periods, receivables, fund_realizations)
+     * before invoking this method to preserve the canonical deadlock-free lock order.
+     */
+    public function syncEntitlementDisbursementFromPostedRealizations(
+        int $entitlementId,
+        int $organizationId,
+        ?Receivable $lockedReceivable = null
+    ): AllocationEntitlement {
+        $entitlement = AllocationEntitlement::withoutGlobalScopes()
+            ->with(['policy'])
+            ->where('organization_id', $organizationId)
+            ->where('id', $entitlementId)
+            ->lockForUpdate()
+            ->firstOrFail();
+
+        $postedAmounts = FundRealization::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->where('allocation_entitlement_id', $entitlement->id)
+            ->where('status', FundRealization::STATUS_POSTED)
+            ->pluck('amount');
+
+        $postedSum = '0.00';
+        foreach ($postedAmounts as $amt) {
+            $postedSum = bcadd($postedSum, Money::of($amt)->getAmount(), 2);
+        }
+
+        $policy = $entitlement->policy;
+        $receivable = $lockedReceivable;
+        if ($receivable === null && $entitlement->receivable_id !== null) {
+            $receivable = Receivable::withoutGlobalScopes()
+                ->where('organization_id', $organizationId)
+                ->where('id', $entitlement->receivable_id)
+                ->first();
+        }
+
+        $isSupplierAdvance = $entitlement->is_supplier_advance_eligible && ($policy === null || $policy->allow_supplier_advance);
+        $isSettled = ($receivable === null || $receivable->status === InvoiceStatus::PAID);
+        $requiresFullSettlement = ($policy !== null && $policy->requires_full_settlement && ! $isSupplierAdvance && $receivable !== null);
+
+        if (bccomp($postedSum, '0.00', 2) === 0) {
+            $newStatus = ($requiresFullSettlement && ! $isSettled)
+                ? AllocationEntitlement::GATE_WAITING_SETTLEMENT
+                : AllocationEntitlement::GATE_ELIGIBLE;
+        } elseif ($isSupplierAdvance && ! $isSettled) {
+            $newStatus = AllocationEntitlement::GATE_ADVANCE_PAID;
+        } elseif (bccomp($postedSum, (string) $entitlement->entitled_amount, 2) >= 0) {
+            $newStatus = AllocationEntitlement::GATE_DISBURSED;
+        } elseif ($requiresFullSettlement && ! $isSettled) {
+            $newStatus = AllocationEntitlement::GATE_WAITING_SETTLEMENT;
+        } else {
+            $newStatus = AllocationEntitlement::GATE_ELIGIBLE;
+        }
+
+        $entitlement->disbursed_amount = $postedSum;
+        $entitlement->settlement_gate_status = $newStatus;
+        $entitlement->save();
+
+        return $entitlement->fresh(['policy', 'receivable']);
     }
 
     /**
@@ -233,14 +380,5 @@ class AllocationCalculationService
         }
 
         return $net;
-    }
-
-    private function roundHalfUp(string $decimal): string
-    {
-        $isNegative = str_starts_with($decimal, '-');
-        $abs = $isNegative ? substr($decimal, 1) : $decimal;
-        $scaled = bcadd($abs, '0.005', 2);
-
-        return ($isNegative && bccomp($scaled, '0.00', 2) > 0) ? "-{$scaled}" : $scaled;
     }
 }
