@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace App\Domain\Fund\Services;
 
+use App\Domain\Accounting\Services\AccountService;
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Audit\Services\AuditService;
 use App\Domain\Fund\Enums\AllocationModel;
 use App\Domain\Fund\Exceptions\FundSelfApprovalException;
 use App\Domain\Fund\Exceptions\InvalidFundWorkflowStateException;
 use App\Domain\Fund\Models\AllocationPolicy;
 use App\Domain\Fund\Models\AllocationPolicyRule;
+use App\Domain\Fund\Models\Fund;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
 use App\Models\User;
@@ -24,6 +27,10 @@ use InvalidArgumentException;
  */
 class AllocationPolicyService
 {
+    public function __construct(
+        protected AccountService $accountService
+    ) {}
+
     public function createDraft(array $data, User $maker): AllocationPolicy
     {
         return DB::transaction(function () use ($data, $maker) {
@@ -35,6 +42,26 @@ class AllocationPolicyService
                 throw new InvalidArgumentException("Model alokasi '{$model}' tidak valid.");
             }
 
+            $policyCode = trim((string) $data['policy_code']);
+            if ($policyCode === '') {
+                throw new InvalidArgumentException('Kode kebijakan (policy_code) wajib diisi.');
+            }
+
+            $existsCode = AllocationPolicy::withoutGlobalScopes()
+                ->where('organization_id', $orgId)
+                ->where('policy_code', $policyCode)
+                ->exists();
+
+            if ($existsCode) {
+                throw new InvalidFundWorkflowStateException("Kode kebijakan '{$policyCode}' sudah digunakan pada organisasi ini.");
+            }
+
+            $effectiveFrom = (string) $data['effective_from'];
+            $effectiveTo = $data['effective_to'] ?? null;
+            if ($effectiveTo !== null && (string) $effectiveTo < $effectiveFrom) {
+                throw new InvalidArgumentException('Tanggal effective_to tidak boleh lebih awal dari effective_from.');
+            }
+
             $rulesData = $data['rules'] ?? [];
             if (! is_array($rulesData) || empty($rulesData)) {
                 throw new InvalidArgumentException('Kebijakan alokasi wajib memiliki minimal 1 aturan penerima (rules).');
@@ -42,7 +69,7 @@ class AllocationPolicyService
 
             $policy = AllocationPolicy::create([
                 'organization_id' => $orgId,
-                'policy_code' => trim((string) $data['policy_code']),
+                'policy_code' => $policyCode,
                 'name' => trim((string) $data['name']),
                 'academic_year' => trim((string) $data['academic_year']),
                 'effective_from' => $data['effective_from'],
@@ -63,6 +90,25 @@ class AllocationPolicyService
                     throw new InvalidArgumentException("Rate mode '{$rateMode}' tidak valid.");
                 }
 
+                $rateVal = Money::of($rule['rate_value'] ?? '0', 4)->getAmount();
+                if (bccomp($rateVal, '0.0000', 4) <= 0) {
+                    throw new InvalidArgumentException('Nilai tarif / persentase (rate_value) wajib lebih besar dari nol.');
+                }
+                if ($rateMode === AllocationPolicyRule::RATE_PERCENTAGE && bccomp($rateVal, '100.0000', 4) > 0) {
+                    throw new InvalidArgumentException("Persentase alokasi ({$rateVal}%) tidak boleh melebihi 100%.");
+                }
+
+                $targetAccountId = (int) ($rule['target_account_id'] ?? 0);
+                $this->accountService->ensurePostable($targetAccountId, $orgId);
+
+                $targetFundId = ! empty($rule['target_fund_id']) ? (int) $rule['target_fund_id'] : null;
+                if ($targetFundId !== null) {
+                    $fund = Fund::withoutGlobalScopes()->find($targetFundId);
+                    if (! $fund || (int) $fund->organization_id !== $orgId) {
+                        throw new CrossTenantViolationException("Fund #{$targetFundId} tidak valid atau lintas organisasi.");
+                    }
+                }
+
                 AllocationPolicyRule::create([
                     'organization_id' => $orgId,
                     'allocation_policy_id' => $policy->id,
@@ -73,8 +119,8 @@ class AllocationPolicyService
                     'is_supplier_advance_eligible' => (bool) ($rule['is_supplier_advance_eligible'] ?? false),
                     'rate_mode' => $rateMode,
                     'rate_value' => (string) $rule['rate_value'],
-                    'target_fund_id' => isset($rule['target_fund_id']) ? (int) $rule['target_fund_id'] : null,
-                    'target_account_id' => (int) $rule['target_account_id'],
+                    'target_fund_id' => $targetFundId,
+                    'target_account_id' => $targetAccountId,
                     'sort_order' => (int) ($rule['sort_order'] ?? ($idx + 1)),
                 ]);
             }
@@ -137,6 +183,48 @@ class AllocationPolicyService
                 modelId: $policy->id,
                 oldValues: $before,
                 newValues: $policy->fresh()->toArray(),
+                userId: $checker->id,
+                organizationId: $orgId
+            );
+
+            return $policy->fresh(['rules']);
+        });
+    }
+
+    public function reject(int $policyId, User $checker, string $reason): AllocationPolicy
+    {
+        return DB::transaction(function () use ($policyId, $checker, $reason) {
+            $cleanReason = trim($reason);
+            if ($cleanReason === '') {
+                throw new InvalidArgumentException('Alasan penolakan kebijakan alokasi wajib diisi.');
+            }
+
+            $policy = AllocationPolicy::withoutGlobalScopes()->where('id', $policyId)->lockForUpdate()->firstOrFail();
+            $orgId = (int) $policy->organization_id;
+            $this->assertTenantAndActiveActor($checker, $orgId);
+
+            if ((int) $policy->created_by === (int) $checker->id) {
+                throw new FundSelfApprovalException((int) $checker->id, $policy->policy_code);
+            }
+
+            if ($policy->status !== AllocationPolicy::STATUS_PENDING_APPROVAL) {
+                throw new InvalidFundWorkflowStateException("Kebijakan '{$policy->policy_code}' harus berstatus pending_approval untuk ditolak.");
+            }
+
+            $before = $policy->toArray();
+            $policy->status = AllocationPolicy::STATUS_REJECTED;
+            $policy->notes = $policy->notes
+                ? "{$policy->notes}\n[Ditolak] {$cleanReason}"
+                : "[Ditolak] {$cleanReason}";
+            $policy->save();
+
+            AuditService::log(
+                action: 'ALLOCATION_POLICY_REJECTED',
+                modelType: AllocationPolicy::class,
+                modelId: $policy->id,
+                oldValues: $before,
+                newValues: $policy->fresh()->toArray(),
+                notes: $cleanReason,
                 userId: $checker->id,
                 organizationId: $orgId
             );

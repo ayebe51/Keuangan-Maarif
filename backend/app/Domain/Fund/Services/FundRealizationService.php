@@ -185,7 +185,7 @@ class FundRealizationService
             $entitlementId = ! empty($data['allocation_entitlement_id']) ? (int) $data['allocation_entitlement_id'] : null;
             $gateOverrideReason = isset($data['gate_override_reason']) ? trim((string) $data['gate_override_reason']) : null;
             if ($entitlementId !== null) {
-                $this->assertEntitlementSettlementGate($orgId, $entitlementId, $amount, $gateOverrideReason);
+                $this->assertEntitlementSettlementGate($orgId, $entitlementId, $amount, $gateOverrideReason, (int) $allocation->id);
             }
 
             $realizationNumber = $this->numberAllocator->allocate(
@@ -452,7 +452,8 @@ class FundRealizationService
                     $orgId,
                     (int) $realization->allocation_entitlement_id,
                     $amt,
-                    $realization->gate_override_reason
+                    $realization->gate_override_reason,
+                    (int) $allocation->id
                 );
                 $newDisbursed = bcadd((string) $entitlement->disbursed_amount, $amt->getAmount(), 2);
                 $entitlement->disbursed_amount = $newDisbursed;
@@ -1090,7 +1091,8 @@ class FundRealizationService
         int $organizationId,
         int $entitlementId,
         Money $requestedAmount,
-        ?string $overrideReason
+        ?string $overrideReason,
+        ?int $expectedFundAllocationId = null
     ): AllocationEntitlement {
         $entitlement = AllocationEntitlement::withoutGlobalScopes()
             ->with(['policy', 'receivable'])
@@ -1100,6 +1102,12 @@ class FundRealizationService
 
         if (! $entitlement || (int) $entitlement->organization_id !== $organizationId) {
             throw new CrossTenantViolationException("AllocationEntitlement #{$entitlementId} tidak ditemukan atau lintas organisasi.");
+        }
+
+        if ($expectedFundAllocationId !== null && $entitlement->fund_allocation_id !== null && (int) $entitlement->fund_allocation_id !== $expectedFundAllocationId) {
+            throw new InvalidFundWorkflowStateException(
+                "Hak alokasi '{$entitlement->recipient_code}' (#{$entitlement->id}) terikat ke alokasi dana #{$entitlement->fund_allocation_id}, bukan alokasi #{$expectedFundAllocationId}."
+            );
         }
 
         $remainingEntitlement = bcsub((string) $entitlement->entitled_amount, (string) $entitlement->disbursed_amount, 2);

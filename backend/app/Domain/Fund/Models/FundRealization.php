@@ -111,6 +111,11 @@ class FundRealization extends Model
         return $this->belongsTo(AllocationEntitlement::class, 'allocation_entitlement_id');
     }
 
+    public function entitlement(): BelongsTo
+    {
+        return $this->allocationEntitlement();
+    }
+
     public function fiscalPeriod(): BelongsTo
     {
         return $this->belongsTo(FiscalPeriod::class, 'fiscal_period_id');
