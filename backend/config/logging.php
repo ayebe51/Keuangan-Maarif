@@ -1,5 +1,6 @@
 <?php
 
+use App\Support\Logging\StructuredJsonTap;
 use Monolog\Handler\NullHandler;
 use Monolog\Handler\StreamHandler;
 use Monolog\Handler\SyslogUdpHandler;
@@ -70,6 +71,33 @@ return [
             'path' => storage_path('logs/laravel.log'),
             'level' => env('LOG_LEVEL', 'debug'),
             'max_files' => env('LOG_DAILY_DAYS', 14),
+            'replace_placeholders' => true,
+        ],
+
+        'json_structured' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/maarif-structured.log'),
+            'level' => env('LOG_LEVEL', 'info'),
+            'max_files' => (int) env('LOG_STRUCTURED_DAYS', 30),
+            'tap' => [StructuredJsonTap::class],
+            'replace_placeholders' => true,
+        ],
+
+        'security' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/security.log'),
+            'level' => 'info',
+            'max_files' => (int) env('LOG_SECURITY_DAYS', 90),
+            'tap' => [StructuredJsonTap::class],
+            'replace_placeholders' => true,
+        ],
+
+        'jobs' => [
+            'driver' => 'daily',
+            'path' => storage_path('logs/jobs.log'),
+            'level' => 'info',
+            'max_files' => (int) env('LOG_JOBS_DAYS', 30),
+            'tap' => [StructuredJsonTap::class],
             'replace_placeholders' => true,
         ],
 

@@ -10,6 +10,7 @@ use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
 class AuthController extends Controller
@@ -25,18 +26,35 @@ class AuthController extends Controller
         $user = User::with(['organization', 'roles.permissions'])->where('email', $validated['email'])->first();
 
         if (! $user || ! Hash::check($validated['password'], $user->password)) {
+            Log::channel('security')->warning('Failed authentication attempt', [
+                'email' => $validated['email'],
+                'ip' => $request->ip(),
+            ]);
+
             throw ValidationException::withMessages([
                 'email' => ['Kredensial yang diberikan tidak cocok dengan data kami.'],
             ]);
         }
 
         if (! $user->is_active) {
+            Log::channel('security')->warning('Blocked login for inactive user', [
+                'user_id' => $user->id,
+                'email' => $user->email,
+                'ip' => $request->ip(),
+            ]);
+
             return response()->json([
                 'message' => 'Akun Anda dinonaktifkan. Silakan hubungi administrator.',
             ], 403);
         }
 
         if ($user->organization && ! $user->organization->is_active && ! $user->isSuperAdmin()) {
+            Log::channel('security')->warning('Blocked login for inactive organization', [
+                'user_id' => $user->id,
+                'organization_id' => $user->organization_id,
+                'ip' => $request->ip(),
+            ]);
+
             return response()->json([
                 'message' => 'Organisasi Anda sedang dinonaktifkan. Silakan hubungi administrator.',
             ], 403);

@@ -30,6 +30,7 @@ use App\Http\Controllers\Api\ReceivableController;
 use App\Http\Controllers\Api\ReceivableWaiverController;
 use App\Http\Controllers\Api\ReconciliationController;
 use App\Http\Controllers\Api\ReportController;
+use App\Http\Controllers\Api\SystemHealthController;
 use App\Http\Controllers\Api\TariffController;
 use App\Http\Controllers\Api\TransactionCategoryController;
 use App\Http\Controllers\Api\TransactionClassificationController;
@@ -38,10 +39,15 @@ use Illuminate\Support\Facades\Route;
 
 Route::prefix('v1')->group(function () {
     // Public routes
-    Route::post('/auth/login', [AuthController::class, 'login'])->name('auth.login');
+    Route::get('/health', [SystemHealthController::class, 'liveness'])->name('health.liveness');
+    Route::post('/auth/login', [AuthController::class, 'login'])
+        ->middleware('throttle:auth-login')
+        ->name('auth.login');
 
     // Protected routes (Sanctum)
     Route::middleware('auth:sanctum')->group(function () {
+        // System Health & Readiness Telemetry (SUPER_ADMIN or audit.view)
+        Route::get('/admin/system-health', [SystemHealthController::class, 'systemHealth'])->name('admin.system-health');
         // Auth endpoints
         Route::get('/auth/me', [AuthController::class, 'me'])->name('auth.me');
         Route::post('/auth/logout', [AuthController::class, 'logout'])->name('auth.logout');
@@ -83,7 +89,9 @@ Route::prefix('v1')->group(function () {
             // Opening Balances
             Route::get('/opening-balances', [OpeningBalanceController::class, 'index'])->name('opening-balances.index');
             Route::post('/opening-balances', [OpeningBalanceController::class, 'store'])->name('opening-balances.store');
-            Route::post('/opening-balances/{id}/process', [OpeningBalanceController::class, 'process'])->name('opening-balances.process');
+            Route::post('/opening-balances/{id}/process', [OpeningBalanceController::class, 'process'])
+                ->middleware('throttle:batch-mutation')
+                ->name('opening-balances.process');
 
             // Master Data: Bank Accounts
             Route::apiResource('bank-accounts', BankAccountController::class);
@@ -156,7 +164,9 @@ Route::prefix('v1')->group(function () {
             Route::get('/reports/cash-flow', [ReportController::class, 'cashFlow'])->name('reports.cash-flow');
             Route::get('/reports/real-cash-breakdown', [ReportController::class, 'realCashBreakdown'])->name('reports.real-cash-breakdown');
             Route::get('/reports/drill-down', [ReportController::class, 'drillDown'])->name('reports.drill-down');
-            Route::get('/reports/{reportType}/export', [ReportController::class, 'export'])->name('reports.export');
+            Route::get('/reports/{reportType}/export', [ReportController::class, 'export'])
+                ->middleware('throttle:report-export')
+                ->name('reports.export');
 
             // Master Data: Programs
             Route::apiResource('programs', ProgramController::class);
@@ -221,7 +231,9 @@ Route::prefix('v1')->group(function () {
             Route::post('/receivable-waivers/{id}/reject', [ReceivableWaiverController::class, 'reject'])->name('receivable-waivers.reject');
 
             // Phase 5: Bank Ingestion & Statement Import Engine
-            Route::post('/bank-imports', [BankImportController::class, 'store'])->name('bank-imports.store');
+            Route::post('/bank-imports', [BankImportController::class, 'store'])
+                ->middleware('throttle:bank-import')
+                ->name('bank-imports.store');
             Route::get('/bank-imports', [BankImportController::class, 'index'])->name('bank-imports.index');
             Route::get('/bank-imports/{id}', [BankImportController::class, 'show'])->name('bank-imports.show');
             Route::get('/bank-imports/{id}/raw-sources', [BankImportController::class, 'rawSources'])->name('bank-imports.raw-sources');
@@ -261,7 +273,9 @@ Route::prefix('v1')->group(function () {
             Route::apiResource('classification-rules', ClassificationRuleController::class);
 
             // Phase 6: Transaction Classification Pipeline & Review Queue
-            Route::post('/transactions/classify-batch', [TransactionClassificationController::class, 'classifyBatch'])->name('transactions.classify-batch');
+            Route::post('/transactions/classify-batch', [TransactionClassificationController::class, 'classifyBatch'])
+                ->middleware('throttle:batch-mutation')
+                ->name('transactions.classify-batch');
             Route::post('/transactions/{id}/classify', [TransactionClassificationController::class, 'classifySingle'])->name('transactions.classify');
             Route::get('/transactions/unclassified', [TransactionClassificationController::class, 'getUnclassified'])->name('transactions.unclassified');
             Route::get('/transactions/suggestions', [TransactionClassificationController::class, 'getSuggestions'])->name('transactions.suggestions');
@@ -277,7 +291,9 @@ Route::prefix('v1')->group(function () {
             Route::get('/business-transactions/posting-exceptions', [BusinessTransactionPostingController::class, 'postingExceptions'])->name('business-transactions.posting-exceptions');
             Route::get('/business-transactions/transfer-queue', [BusinessTransactionPostingController::class, 'transferReviewQueue'])->name('business-transactions.transfer-queue');
             Route::get('/business-transactions/unapplied-cash-queue', [BusinessTransactionPostingController::class, 'unappliedCashQueue'])->name('business-transactions.unapplied-cash-queue');
-            Route::post('/business-transactions/auto-post-batch', [BusinessTransactionPostingController::class, 'autoPostBatch'])->name('business-transactions.auto-post-batch');
+            Route::post('/business-transactions/auto-post-batch', [BusinessTransactionPostingController::class, 'autoPostBatch'])
+                ->middleware('throttle:batch-mutation')
+                ->name('business-transactions.auto-post-batch');
             Route::post('/business-transactions/detect-transfer-pairs', [BusinessTransactionPostingController::class, 'detectTransferPairs'])->name('business-transactions.detect-transfer-pairs');
             Route::get('/business-transactions/{id}', [BusinessTransactionController::class, 'show'])->name('business-transactions.show');
             Route::post('/business-transactions/{id}/approve-and-post', [BusinessTransactionPostingController::class, 'approveAndPost'])->name('business-transactions.approve-and-post');
