@@ -217,22 +217,27 @@ export interface DashboardReportResponse {
 
 export interface CashFlowReportResponse {
   report_type: 'cash-flow';
-  as_of_date: string;
+  as_of_date?: string;
   summary: {
-    opening_cash: string;
+    opening_cash?: string;
+    opening_cash_balance?: string;
     total_inflows: string;
     total_outflows: string;
     net_cash_change: string;
-    ending_cash: string;
-    gl_ending_cash: string;
+    ending_cash?: string;
+    computed_ending_cash_balance?: string;
+    gl_ending_cash?: string;
+    gl_ending_cash_balance?: string;
     variance: string;
-    is_tied_to_gl: boolean;
+    is_tied_to_gl?: boolean;
+    is_reconciled_to_gl?: boolean;
   };
   sections: Record<
     string,
     {
       items: Array<{ description?: string; amount?: string; entry_date?: string }>;
       total: string;
+      gross_transfer_volume?: string;
     }
   >;
 }

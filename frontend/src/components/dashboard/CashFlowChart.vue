@@ -26,33 +26,34 @@ interface ChartBarItem {
   itemCount: number;
 }
 
-const activeBarKey = ref<string>('operating_in');
-const plotRef = ref<HTMLElement | null>(null);
-
 const sectionConfigs = [
   {
-    key: 'operating_in',
+    key: 'operating_inflows',
+    altKey: 'operating_in',
     label: 'Kas Masuk Operasional',
     shortLabel: 'Masuk Ops',
     toneClass: 'text-[var(--credit-text)]',
     dotColor: 'var(--accent)',
   },
   {
-    key: 'operating_out',
+    key: 'operating_outflows',
+    altKey: 'operating_out',
     label: 'Kas Keluar Operasional',
     shortLabel: 'Keluar Ops',
     toneClass: 'text-[var(--debit-text)]',
     dotColor: 'var(--bad)',
   },
   {
-    key: 'restricted_fund',
+    key: 'restricted_fund_flows',
+    altKey: 'restricted_fund',
     label: 'Arus Dana Terikat (21xx)',
     shortLabel: 'Dana 21xx',
     toneClass: 'text-[var(--warn)]',
     dotColor: 'var(--warn)',
   },
   {
-    key: 'transfer',
+    key: 'inter_account_transfers',
+    altKey: 'transfer',
     label: 'Transfer Antar Rekening',
     shortLabel: 'Transfer',
     toneClass: 'text-[var(--ink-2)]',
@@ -60,11 +61,33 @@ const sectionConfigs = [
   },
 ] as const;
 
+const activeBarKey = ref<string>('operating_inflows');
+const plotRef = ref<HTMLElement | null>(null);
+
+const isTiedToGl = computed(() =>
+  Boolean(props.cashFlow?.summary?.is_reconciled_to_gl ?? props.cashFlow?.summary?.is_tied_to_gl ?? false)
+);
+
+const openingCashDisplay = computed(
+  () => props.cashFlow?.summary?.opening_cash_balance ?? props.cashFlow?.summary?.opening_cash ?? '0.00'
+);
+
+const endingCashDisplay = computed(
+  () =>
+    props.cashFlow?.summary?.gl_ending_cash_balance
+    ?? props.cashFlow?.summary?.computed_ending_cash_balance
+    ?? props.cashFlow?.summary?.ending_cash
+    ?? props.cashFlow?.summary?.gl_ending_cash
+    ?? '0.00'
+);
+
 const bars = computed<ChartBarItem[]>(() => {
   if (!props.cashFlow) return [];
   const raw = sectionConfigs.map((cfg) => {
-    const sec = props.cashFlow?.sections?.[cfg.key];
-    const amount = sec?.total ?? '0.00';
+    const sec = props.cashFlow?.sections?.[cfg.key] ?? props.cashFlow?.sections?.[cfg.altKey];
+    const amount = cfg.key === 'inter_account_transfers'
+      ? (sec?.gross_transfer_volume ?? sec?.total ?? '0.00')
+      : (sec?.total ?? '0.00');
     const cents = parseMoneyToCents(amount);
     const absCents = cents < 0n ? -cents : cents;
     return {
@@ -161,8 +184,8 @@ function stepBar(delta: number) {
           Komposisi arus masuk, keluar, dana terikat, dan transfer antar rekening.
         </p>
       </div>
-      <StatusPill v-if="cashFlow" :tone="cashFlow.summary.is_tied_to_gl ? 'good' : 'warn'">
-        {{ cashFlow.summary.is_tied_to_gl ? 'Sesuai Buku Besar (11xx)' : 'Ada Selisih GL' }}
+      <StatusPill v-if="cashFlow" :tone="isTiedToGl ? 'good' : 'warn'">
+        {{ isTiedToGl ? 'Sesuai Buku Besar (11xx)' : 'Ada Selisih GL' }}
       </StatusPill>
     </div>
 
@@ -189,7 +212,7 @@ function stepBar(delta: number) {
         <div class="maarif-card-sub px-3.5 py-2.5">
           <div class="text-[length:var(--fs-xs)] text-[var(--muted)]">Saldo Awal</div>
           <div class="text-[length:var(--fs-md)] font-bold text-[var(--ink)] font-mono-num mt-0.5">
-            {{ formatRupiah(cashFlow.summary.opening_cash) }}
+            {{ formatRupiah(openingCashDisplay) }}
           </div>
         </div>
         <div class="maarif-card-sub px-3.5 py-2.5">
@@ -208,7 +231,7 @@ function stepBar(delta: number) {
         <div class="maarif-card-sub px-3.5 py-2.5 col-span-2 sm:col-span-1">
           <div class="text-[length:var(--fs-xs)] text-[var(--muted)]">Saldo Akhir</div>
           <div class="text-[length:var(--fs-md)] font-bold text-[var(--ink)] font-mono-num mt-0.5">
-            {{ formatRupiah(cashFlow.summary.ending_cash) }}
+            {{ formatRupiah(endingCashDisplay) }}
           </div>
         </div>
       </div>

@@ -676,13 +676,13 @@ class ReportDrillDownService
         }
 
         $realMap = empty($realIds) ? collect() : FundRealization::withoutGlobalScopes()
-            ->with(['fundAllocation:id,allocation_number,fund_id', 'fundAllocation.fund:id,code,name'])
+            ->with(['allocation:id,allocation_number,fund_id', 'allocation.fund:id,code,name'])
             ->where('organization_id', $organizationId)
             ->whereIn('id', array_unique($realIds))
             ->get()->keyBy('id');
 
         $retMap = empty($retIds) ? collect() : FundReturn::withoutGlobalScopes()
-            ->with(['fundAllocation:id,allocation_number,fund_id', 'fundAllocation.fund:id,code,name'])
+            ->with(['allocation:id,allocation_number,fund_id', 'allocation.fund:id,code,name'])
             ->where('organization_id', $organizationId)
             ->whereIn('id', array_unique($retIds))
             ->get()->keyBy('id');
@@ -790,7 +790,7 @@ class ReportDrillDownService
                             'realization_number' => $real->realization_number,
                             'realization_date' => $real->realization_date?->format('Y-m-d'),
                             'amount' => Money::of($real->amount)->getAmount(),
-                            'fund_code' => $real->fundAllocation?->fund?->code,
+                            'fund_code' => $real->allocation?->fund?->code,
                         ];
                     }
                 } elseif ($src->source_type === JournalEntrySource::TYPE_FUND_RETURN) {
@@ -802,7 +802,7 @@ class ReportDrillDownService
                             'return_number' => $ret->return_number,
                             'return_date' => $ret->return_date?->format('Y-m-d'),
                             'amount' => Money::of($ret->amount)->getAmount(),
-                            'fund_code' => $ret->fundAllocation?->fund?->code,
+                            'fund_code' => $ret->allocation?->fund?->code,
                         ];
                     }
                 } elseif ($src->source_type === 'receivable') {
