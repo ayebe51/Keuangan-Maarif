@@ -27,6 +27,7 @@ class PostgresTestCleanup
         'attendance_records' => 'trg_attendance_records_locked_immutable',
         'payroll_runs' => 'trg_payroll_runs_approved_immutable',
         'payroll_disbursements' => 'trg_payroll_disbursements_posted_immutable',
+        'attendance_scan_events' => 'trg_attendance_scan_events_immutable',
     ];
 
     /**
