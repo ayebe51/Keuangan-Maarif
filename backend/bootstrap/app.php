@@ -35,6 +35,8 @@ use App\Domain\Reconciliation\Exceptions\ImmutableReconciliationException;
 use App\Domain\Reconciliation\Exceptions\InvalidReconciliationWorkflowException;
 use App\Domain\Reconciliation\Exceptions\ReconciliationImbalanceException;
 use App\Domain\Reconciliation\Exceptions\ReconciliationSelfApprovalException;
+use App\Domain\Report\Exceptions\InvalidReportFilterException;
+use App\Domain\Report\Exceptions\UnsupportedExportFormatException;
 use App\Http\Middleware\AuditMiddleware;
 use App\Http\Middleware\RequireTenantMiddleware;
 use App\Http\Middleware\ResolveTenantMiddleware;
@@ -359,5 +361,20 @@ return Application::configure(basePath: dirname(__DIR__))
                 'error' => 'UNSUPPORTED_BANK_FORMAT',
                 'format' => $e->format,
             ], 415);
+        });
+
+        $exceptions->render(function (InvalidReportFilterException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'INVALID_REPORT_FILTER',
+            ], 422);
+        });
+
+        $exceptions->render(function (UnsupportedExportFormatException $e, Request $request) {
+            return response()->json([
+                'message' => $e->getMessage(),
+                'error' => 'UNSUPPORTED_EXPORT_FORMAT',
+                'format' => $e->format,
+            ], 422);
         });
     })->create();
