@@ -81,9 +81,9 @@ class GoldenJuli2026BaselineSeeder extends Seeder
             // 2. Ensure canonical BankAccounts are linked to 1110, 1120, 1130, 1140
             $bankBindings = [
                 'KAS-TUNAI-01' => '1110',
-                '0106-01-000308-30-8' => '1120',
-                '0106-01-000304-30-0' => '1130',
-                '0106-01-000538-53-8' => '1140',
+                '010601003863308' => '1120',
+                '010601002332304' => '1130',
+                '010601006013538' => '1140',
             ];
 
             foreach ($bankBindings as $accNum => $coaCode) {
@@ -252,6 +252,8 @@ class GoldenJuli2026BaselineSeeder extends Seeder
             ['code' => 'MTS-MIFHUDA-KPG', 'role' => Counterparty::ROLE_SCHOOL, 'name' => 'MTs Miftahul Huda Karangpucung', 'aliases' => ['MTs Miftahul Huda Karangpucung']],
             ['code' => 'MTS-NURULHUDA-KPG', 'role' => Counterparty::ROLE_SCHOOL, 'name' => 'MTs Nurul Huda Karangpucung', 'aliases' => ['MTs Nurul Huda Karangpucung']],
             ['code' => 'MTS-PATIMUAN', 'role' => Counterparty::ROLE_SCHOOL, 'name' => "MTs Ma'arif Patimuan", 'aliases' => ["MTs Ma'arif Patimuan"]],
+            ['code' => 'MTS-NH-PATIMUAN', 'role' => Counterparty::ROLE_SCHOOL, 'name' => 'MTs Nurul Huda Patimuan', 'aliases' => ['MTs Nurul Huda Patimuan', 'NH Patimuan']],
+            ['code' => 'MTS-MAFATIHUL-KPG', 'role' => Counterparty::ROLE_SCHOOL, 'name' => 'MTs Mafatikhul Huda', 'aliases' => ['MTs Mafatikhul Huda', 'Mafatikhul Huda']],
             ['code' => 'MTS-CIMANGGU', 'role' => Counterparty::ROLE_SCHOOL, 'name' => "MTs Ma'arif NU Cimanggu", 'aliases' => ["MTs Ma'arif NU Cimanggu"]],
             ['code' => 'MTS-SIDAREJA', 'role' => Counterparty::ROLE_SCHOOL, 'name' => "MTs Ma'arif NU Sidareja", 'aliases' => ["MTs Ma'arif NU Sidareja"]],
             ['code' => 'MTS-GANDRUNG-02', 'role' => Counterparty::ROLE_SCHOOL, 'name' => "MTs Ma'arif 02 Gandrungmangu", 'aliases' => ["MTS Ma'arif 02 Gandrungmangu"]],
@@ -360,6 +362,8 @@ class GoldenJuli2026BaselineSeeder extends Seeder
             ['code' => 'FND-2217-LKS2-25', 'legacy_code' => '2217', 'name' => 'Alokasi Ops LKS Ke-NU-an II MTs 2025/2026', 'coa' => '2140', 'year' => '2025/2026', 'budget' => '9000000.00'],
             ['code' => 'FND-2218-PATUM-25', 'legacy_code' => '2218', 'name' => 'Alokasi Ops PAT & UM ke-NU-an MI 2025/2026', 'coa' => '2130', 'year' => '2025/2026', 'budget' => '17232412.00'],
             ['code' => 'FND-2220-PAT15-25', 'legacy_code' => '2220', 'name' => 'Alokasi Ops PAT MI kls 1-5 2025/2026', 'coa' => '2130', 'year' => '2025/2026', 'budget' => '233793700.00'],
+            ['code' => 'FND-2221-SK-26', 'legacy_code' => '2221', 'name' => 'Alokasi Ops SK Guru 2026 (Porsi 50%)', 'coa' => '2150', 'year' => '2026/2027', 'budget' => '22550000.00'],
+            ['code' => 'FND-SAKOMA', 'legacy_code' => '4126', 'name' => 'Dana Kegiatan SAKOMA PC LP Ma\'arif', 'coa' => '2150', 'year' => '2025/2026', 'budget' => '25502240.00'],
             ['code' => 'FND-HIST-BRIVA', 'legacy_code' => '21xx', 'name' => 'Akumulasi Alokasi Ops Historis (2016–2025)', 'coa' => '2150', 'year' => '2016/2025', 'budget' => '1022828693.80'],
         ];
 

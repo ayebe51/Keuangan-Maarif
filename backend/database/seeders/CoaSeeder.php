@@ -122,6 +122,18 @@ class CoaSeeder extends Seeder
                 ]
             );
 
+            Account::firstOrCreate(
+                ['organization_id' => $orgId, 'code' => '1220'],
+                [
+                    'parent_id' => $a1200->id,
+                    'account_type' => Account::TYPE_ASSET,
+                    'normal_balance' => Account::BALANCE_DEBIT,
+                    'name' => 'Piutang Karyawan / Kasbon',
+                    'is_postable' => true,
+                    'sort_order' => 32,
+                ]
+            );
+
             // 2. LIABILITIES & FUNDS (2000)
             $a2000 = Account::firstOrCreate(
                 ['organization_id' => $orgId, 'code' => '2000'],
@@ -493,12 +505,12 @@ class CoaSeeder extends Seeder
             );
 
             // 8. Seed Bank Accounts & Mappings (if bank_accounts table exists)
-            $bankGiro308 = DB::table('bank_accounts')->where('organization_id', $orgId)->where('account_number', '0106-01-000308-30-8')->first();
+            $bankGiro308 = DB::table('bank_accounts')->where('organization_id', $orgId)->where('account_number', '010601003863308')->first();
             if (! $bankGiro308) {
                 $bId = DB::table('bank_accounts')->insertGetId([
                     'organization_id' => $orgId,
                     'bank_name' => 'Bank BRI',
-                    'account_number' => '0106-01-000308-30-8',
+                    'account_number' => '010601003863308',
                     'account_name' => 'LP MAARIF NU CILACAP (GIRO 308)',
                     'type' => 'giro',
                     'is_active' => true,
@@ -518,12 +530,12 @@ class CoaSeeder extends Seeder
                 ['is_active' => true]
             );
 
-            $bankGiro304 = DB::table('bank_accounts')->where('organization_id', $orgId)->where('account_number', '0106-01-000304-30-0')->first();
+            $bankGiro304 = DB::table('bank_accounts')->where('organization_id', $orgId)->where('account_number', '010601002332304')->first();
             if (! $bankGiro304) {
                 $bId304 = DB::table('bank_accounts')->insertGetId([
                     'organization_id' => $orgId,
                     'bank_name' => 'Bank BRI',
-                    'account_number' => '0106-01-000304-30-0',
+                    'account_number' => '010601002332304',
                     'account_name' => 'LP MAARIF NU CILACAP (GIRO 304)',
                     'type' => 'giro',
                     'is_active' => true,
@@ -543,12 +555,12 @@ class CoaSeeder extends Seeder
                 ['is_active' => true]
             );
 
-            $bankTab538 = DB::table('bank_accounts')->where('organization_id', $orgId)->where('account_number', '0106-01-000538-53-8')->first();
+            $bankTab538 = DB::table('bank_accounts')->where('organization_id', $orgId)->where('account_number', '010601006013538')->first();
             if (! $bankTab538) {
                 $bId538 = DB::table('bank_accounts')->insertGetId([
                     'organization_id' => $orgId,
                     'bank_name' => 'Bank BRI',
-                    'account_number' => '0106-01-000538-53-8',
+                    'account_number' => '010601006013538',
                     'account_name' => 'LP MAARIF NU CILACAP (TABUNGAN 538)',
                     'type' => 'savings',
                     'is_active' => true,
