@@ -24,6 +24,10 @@ use App\Http\Controllers\Api\OpeningBalanceController;
 use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\PaymentAllocationController;
 use App\Http\Controllers\Api\PaymentReceiptController;
+use App\Http\Controllers\Api\PayrollAttendanceController;
+use App\Http\Controllers\Api\PayrollDisbursementController;
+use App\Http\Controllers\Api\PayrollMasterController;
+use App\Http\Controllers\Api\PayrollRunController;
 use App\Http\Controllers\Api\ProgramController;
 use App\Http\Controllers\Api\ReceivableAgingController;
 use App\Http\Controllers\Api\ReceivableController;
@@ -293,6 +297,80 @@ Route::prefix('v1')->group(function () {
                 Route::get('/reports/matrix/export', [TuitionPaymentAndReportController::class, 'exportMatrix'])
                     ->middleware('throttle:report-export')
                     ->name('reports.matrix.export');
+            });
+
+            // Phase 18: Staff Attendance & Honorarium Module
+            Route::prefix('payroll')->name('payroll.')->group(function () {
+                // Master Staff, Components, Schemes & Assignments
+                Route::get('/staff', [PayrollMasterController::class, 'staffIndex'])->name('staff.index');
+                Route::post('/staff', [PayrollMasterController::class, 'staffStore'])->name('staff.store');
+                Route::put('/staff/{staffId}', [PayrollMasterController::class, 'staffUpdate'])->name('staff.update');
+
+                Route::get('/components', [PayrollMasterController::class, 'componentsIndex'])->name('components.index');
+                Route::post('/components', [PayrollMasterController::class, 'componentsStore'])->name('components.store');
+                Route::put('/components/{componentId}', [PayrollMasterController::class, 'componentsUpdate'])->name('components.update');
+
+                Route::get('/schemes', [PayrollMasterController::class, 'schemesIndex'])->name('schemes.index');
+                Route::post('/schemes', [PayrollMasterController::class, 'schemesStore'])->name('schemes.store');
+                Route::post('/schemes/{schemeId}/submit', [PayrollMasterController::class, 'schemesSubmit'])->name('schemes.submit');
+                Route::post('/schemes/{schemeId}/approve', [PayrollMasterController::class, 'schemesApprove'])->name('schemes.approve');
+                Route::post('/schemes/{schemeId}/reject', [PayrollMasterController::class, 'schemesReject'])->name('schemes.reject');
+
+                Route::get('/assignments', [PayrollMasterController::class, 'assignmentsIndex'])->name('assignments.index');
+                Route::post('/assignments', [PayrollMasterController::class, 'assignmentsStore'])->name('assignments.store');
+                Route::post('/assignments/{assignmentId}/approve', [PayrollMasterController::class, 'assignmentsApprove'])->name('assignments.approve');
+
+                // Attendance Periods, Daily Records & Machine Import
+                Route::get('/attendance/periods', [PayrollAttendanceController::class, 'periodsIndex'])->name('attendance.periods.index');
+                Route::post('/attendance/periods', [PayrollAttendanceController::class, 'periodsStore'])->name('attendance.periods.store');
+                Route::get('/attendance/periods/{periodId}/records', [PayrollAttendanceController::class, 'recordsIndex'])->name('attendance.periods.records');
+                Route::post('/attendance/periods/{periodId}/bulk-upsert', [PayrollAttendanceController::class, 'recordsBulkUpsert'])
+                    ->middleware('throttle:batch-mutation')
+                    ->name('attendance.periods.bulk-upsert');
+                Route::post('/attendance/periods/{periodId}/import', [PayrollAttendanceController::class, 'recordsImport'])
+                    ->middleware('throttle:bank-import')
+                    ->name('attendance.periods.import');
+                Route::post('/attendance/periods/{periodId}/submit', [PayrollAttendanceController::class, 'periodsSubmit'])->name('attendance.periods.submit');
+                Route::post('/attendance/periods/{periodId}/approve', [PayrollAttendanceController::class, 'periodsApprove'])->name('attendance.periods.approve');
+                Route::post('/attendance/periods/{periodId}/reopen', [PayrollAttendanceController::class, 'periodsReopen'])->name('attendance.periods.reopen');
+
+                // Payroll Runs & Slip Downloads
+                Route::get('/runs', [PayrollRunController::class, 'index'])->name('runs.index');
+                Route::post('/runs', [PayrollRunController::class, 'store'])
+                    ->middleware('throttle:batch-mutation')
+                    ->name('runs.store');
+                Route::get('/runs/{runId}', [PayrollRunController::class, 'show'])->name('runs.show');
+                Route::post('/runs/{runId}/approve-and-post', [PayrollRunController::class, 'approveAndPost'])
+                    ->middleware('throttle:batch-mutation')
+                    ->name('runs.approve-and-post');
+                Route::post('/runs/{runId}/cancel', [PayrollRunController::class, 'cancel'])->name('runs.cancel');
+                Route::get('/runs/{runId}/items/{itemId}/slip-pdf', [PayrollRunController::class, 'exportSlipPdf'])
+                    ->middleware('throttle:report-export')
+                    ->name('runs.items.slip-pdf');
+                Route::get('/runs/{runId}/slips-pdf', [PayrollRunController::class, 'exportBatchSlipsPdf'])
+                    ->middleware('throttle:report-export')
+                    ->name('runs.slips-pdf');
+
+                // Self-Service Slips (OD-P18-05)
+                Route::get('/my-slips', [PayrollRunController::class, 'mySlips'])->name('my-slips.index');
+                Route::get('/my-slips/{itemId}/pdf', [PayrollRunController::class, 'mySlipPdf'])
+                    ->middleware('throttle:report-export')
+                    ->name('my-slips.pdf');
+
+                // Disbursements, Reconciliation 2300 & Bank Link
+                Route::get('/disbursements', [PayrollDisbursementController::class, 'index'])->name('disbursements.index');
+                Route::post('/disbursements', [PayrollDisbursementController::class, 'store'])
+                    ->middleware('throttle:batch-mutation')
+                    ->name('disbursements.store');
+                Route::post('/disbursements/{disbursementId}/approve-and-post', [PayrollDisbursementController::class, 'approveAndPost'])
+                    ->middleware('throttle:batch-mutation')
+                    ->name('disbursements.approve-and-post');
+                Route::post('/disbursements/{disbursementId}/link-bank-transaction', [PayrollDisbursementController::class, 'linkBankTransaction'])
+                    ->name('disbursements.link-bank-transaction');
+                Route::get('/disbursements/{disbursementId}/export-xlsx', [PayrollDisbursementController::class, 'exportDisbursementXlsx'])
+                    ->middleware('throttle:report-export')
+                    ->name('disbursements.export-xlsx');
+                Route::get('/reconciliation', [PayrollDisbursementController::class, 'reconciliation'])->name('reconciliation');
             });
 
             // Phase 5: Bank Ingestion & Statement Import Engine

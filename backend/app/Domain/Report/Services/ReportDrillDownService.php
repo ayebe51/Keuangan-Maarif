@@ -17,6 +17,8 @@ use App\Domain\Fund\Models\FundRealization;
 use App\Domain\Fund\Models\FundReturn;
 use App\Domain\Fund\Services\FundPositionService;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
+use App\Domain\Payroll\Models\PayrollDisbursement;
+use App\Domain\Payroll\Models\PayrollRun;
 use App\Domain\Receivable\Models\Receivable;
 use App\Domain\Receivable\Models\ReceivableAllocation;
 use App\Domain\Reconciliation\Models\ReconciliationItem;
@@ -641,6 +643,8 @@ class ReportDrillDownService
         $recIds = [];
         $recAllocIds = [];
         $reconItemIds = [];
+        $payrollRunIds = [];
+        $payrollDisbIds = [];
 
         foreach ($sources as $src) {
             if ($src->business_transaction_id !== null) {
@@ -660,6 +664,10 @@ class ReportDrillDownService
                 $recAllocIds[] = (int) $src->source_id;
             } elseif ($src->source_type === JournalEntrySource::TYPE_RECONCILIATION_ADJUSTMENT) {
                 $reconItemIds[] = (int) $src->source_id;
+            } elseif ($src->source_type === JournalEntrySource::TYPE_PAYROLL_RUN) {
+                $payrollRunIds[] = (int) $src->source_id;
+            } elseif ($src->source_type === JournalEntrySource::TYPE_PAYROLL_DISBURSEMENT) {
+                $payrollDisbIds[] = (int) $src->source_id;
             }
         }
 
@@ -710,6 +718,24 @@ class ReportDrillDownService
             ->where('organization_id', $organizationId)
             ->whereIn('id', array_unique($reconItemIds))
             ->get()->keyBy('id');
+
+        $payrollRunMap = empty($payrollRunIds) ? collect() : PayrollRun::withoutGlobalScopes()
+            ->with(['attendancePeriod:id,code,name'])
+            ->where('organization_id', $organizationId)
+            ->whereIn('id', array_unique($payrollRunIds))
+            ->get()->keyBy('id');
+
+        $payrollDisbMap = empty($payrollDisbIds) ? collect() : PayrollDisbursement::withoutGlobalScopes()
+            ->with(['payrollRun:id,run_number', 'bankAccount:id,bank_name,account_number'])
+            ->where('organization_id', $organizationId)
+            ->whereIn('id', array_unique($payrollDisbIds))
+            ->get()->keyBy('id');
+
+        foreach ($payrollDisbMap as $pd) {
+            if ($pd->matched_business_transaction_id !== null) {
+                $btIds[] = (int) $pd->matched_business_transaction_id;
+            }
+        }
 
         $btMap = empty($btIds) ? collect() : BusinessTransaction::withoutGlobalScopes()
             ->with([
@@ -842,6 +868,34 @@ class ReportDrillDownService
                             'item_type' => $ri->item_type,
                             'amount' => Money::of($ri->amount)->getAmount(),
                         ];
+                    }
+                } elseif ($src->source_type === JournalEntrySource::TYPE_PAYROLL_RUN) {
+                    $pr = $payrollRunMap->get((int) $src->source_id);
+                    if ($pr) {
+                        $node['domain_record'] = [
+                            'type' => 'payroll_run',
+                            'id' => $pr->id,
+                            'run_number' => $pr->run_number,
+                            'accrual_date' => $pr->accrual_date?->format('Y-m-d'),
+                            'attendance_period_code' => $pr->attendancePeriod?->code,
+                            'recognized_expense' => Money::of($pr->total_recognized_expense)->getAmount(),
+                            'net_payable' => Money::of($pr->total_net_payable)->getAmount(),
+                        ];
+                    }
+                } elseif ($src->source_type === JournalEntrySource::TYPE_PAYROLL_DISBURSEMENT) {
+                    $pd = $payrollDisbMap->get((int) $src->source_id);
+                    if ($pd) {
+                        $node['domain_record'] = [
+                            'type' => 'payroll_disbursement',
+                            'id' => $pd->id,
+                            'disbursement_number' => $pd->disbursement_number,
+                            'disbursement_date' => $pd->disbursement_date?->format('Y-m-d'),
+                            'run_number' => $pd->payrollRun?->run_number,
+                            'total_amount' => Money::of($pd->total_amount)->getAmount(),
+                        ];
+                        if ($linkedBt === null && $pd->matched_business_transaction_id !== null) {
+                            $linkedBt = $btMap->get((int) $pd->matched_business_transaction_id);
+                        }
                     }
                 }
 
