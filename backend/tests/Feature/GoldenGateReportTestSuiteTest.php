@@ -29,7 +29,6 @@ use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
-use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\Enums\BillingCategory;
 use App\Domain\Receivable\Enums\BillingCycle;
 use App\Domain\Receivable\Models\BillingType;
@@ -62,6 +61,7 @@ use Database\Seeders\OrganizationSeeder;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use PhpOffice\PhpSpreadsheet\IOFactory;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 /**
@@ -293,15 +293,18 @@ class GoldenGateReportTestSuiteTest extends TestCase
         $invoice = app(InvoiceService::class)->issue($invApp, $this->approver);
 
         // School pays 4,000,000.00 for a 3,000,000.00 invoice -> 3M settles 1210, 1M enters Unapplied Cash 2200
-        $receipt = app(PaymentReceiptService::class)->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->org->id,
-            'bank_account_id' => $this->giro308->id,
-            'counterparty_id' => $this->school->id,
-            'receipt_date' => '2026-03-08',
-            'amount' => '4000000.00',
-            'reference_number' => 'PAY-OVER-04',
-            'description' => 'Pembayaran Lebih SPP',
-        ]), $this->operator);
+        $receipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            app(PaymentReceiptService::class),
+            $this->org->id,
+            $this->giro308->id,
+            '4000000.00',
+            '2026-03-08',
+            $this->operator,
+            $this->school->id,
+            'Pembayaran Lebih SPP',
+            null,
+            'PAY-OVER-04'
+        );
 
         app(PaymentAllocationEngine::class)->allocateWithOverpayment(
             AllocatePaymentDTO::fromArray([

@@ -605,8 +605,8 @@ class ReportDrillDownService
             'allocations' => $rec->allocations->map(fn (ReceivableAllocation $alloc) => [
                 'id' => $alloc->id,
                 'allocation_date' => $alloc->allocation_date?->format('Y-m-d'),
-                'allocated_amount' => Money::of($alloc->allocated_amount)->getAmount(),
-                'status' => $alloc->status,
+                'allocated_amount' => Money::of($alloc->amount)->getAmount(),
+                'status' => $alloc->status instanceof \BackedEnum ? $alloc->status->value : (string) $alloc->status,
                 'journal_entry_id' => $alloc->journal_entry_id,
                 'evidence_chain' => $alloc->journal_entry_id
                     ? ($evidenceByEntry[(int) $alloc->journal_entry_id] ?? [])
@@ -850,7 +850,7 @@ class ReportDrillDownService
                             'type' => 'receivable_allocation',
                             'id' => $ra->id,
                             'allocation_date' => $ra->allocation_date?->format('Y-m-d'),
-                            'allocated_amount' => Money::of($ra->allocated_amount)->getAmount(),
+                            'allocated_amount' => Money::of($ra->amount)->getAmount(),
                             'receivable_number' => $ra->receivable?->receivable_number,
                             'counterparty_name' => $ra->receivable?->counterparty?->name,
                         ];

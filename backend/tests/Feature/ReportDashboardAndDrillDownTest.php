@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Domain\Accounting\Models\Account;
 use App\Domain\Accounting\Models\FiscalPeriod;
 use App\Domain\Accounting\Models\JournalEntry;
+use App\Domain\Accounting\Models\JournalEntrySource;
 use App\Domain\Accounting\Services\BusinessTransactionPostingCoordinator;
 use App\Domain\Accounting\Services\JournalDraftGenerator;
 use App\Domain\Accounting\Services\JournalPostingService;
@@ -23,6 +24,7 @@ use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Models\Role;
 use App\Domain\Organization\Services\TenantContext;
+use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
 use App\Domain\Receivable\Enums\BillingCategory;
@@ -30,7 +32,10 @@ use App\Domain\Receivable\Enums\BillingCycle;
 use App\Domain\Receivable\Enums\InvoiceStatus;
 use App\Domain\Receivable\Models\BillingType;
 use App\Domain\Receivable\Models\Receivable;
+use App\Domain\Receivable\Models\ReceivableAllocation;
 use App\Domain\Receivable\Services\InvoiceService;
+use App\Domain\Receivable\Services\PaymentAllocationEngine;
+use App\Domain\Receivable\Services\PaymentReceiptService;
 use App\Domain\Reconciliation\Services\ReconciliationMatchingEngine;
 use App\Domain\Reconciliation\Services\ReconciliationSessionService;
 use App\Domain\Report\DTOs\ReportFilterDTO;
@@ -43,6 +48,8 @@ use Database\Seeders\MasterDataSeeder;
 use Database\Seeders\OrganizationSeeder;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 class ReportDashboardAndDrillDownTest extends TestCase
@@ -623,6 +630,266 @@ class ReportDashboardAndDrillDownTest extends TestCase
         $this->assertSame('-2000000.00', $tightDeficit['cash_position']['cash_after_active_programs']);
         $this->assertSame('0.00', $tightDeficit['cash_position']['spendable_free_cash']);
         $this->assertSame('TIGHT_DEFICIT', $tightDeficit['cash_position']['liquidity_status']);
+    }
+
+    public function test_receivable_allocation_drill_down_returns_exact_two_decimal_amount_enforces_isolation_and_is_read_only(): void
+    {
+        TenantContext::setTenantId((int) $this->orgA->id);
+
+        // 1. Issue an invoice for Org A (Rp 250,000.50) and allocate a verified partial payment of Rp 125,000.50
+        $school = Counterparty::withoutGlobalScopes()
+            ->where('organization_id', $this->orgA->id)
+            ->where('role', Counterparty::ROLE_SCHOOL)
+            ->firstOrFail();
+
+        $billingType = BillingType::create([
+            'organization_id' => $this->orgA->id,
+            'code' => 'SPP-P215A',
+            'name' => 'Iuran Bulanan P21.5A',
+            'category' => BillingCategory::ROUTINE->value,
+            'billing_cycle' => BillingCycle::MONTHLY->value,
+            'target_account_id' => $this->acc4100->id,
+            'receivable_account_id' => $this->acc1210->id,
+            'is_active' => true,
+            'created_by' => $this->adminA->id,
+        ]);
+
+        $invoiceService = app(InvoiceService::class);
+        $invDraft = $invoiceService->createDraft(new CreateInvoiceDTO(
+            organizationId: $this->orgA->id,
+            counterpartyId: $school->id,
+            receivableType: 'school_fee',
+            issueDate: '2026-03-10',
+            dueDate: '2026-03-31',
+            billingPeriod: '2026-03',
+            items: [new InvoiceItemDTO($billingType->id, null, 'SPP Maret P21.5A', 1, '250000.50')],
+            bankAccountId: $this->giro308->id
+        ), $this->operatorA);
+        $invSub = $invoiceService->submitForApproval($invDraft, $this->operatorA);
+        $invApp = $invoiceService->approve($invSub, $this->approverA);
+        $issuedInvoice = $invoiceService->issue($invApp, $this->approverA);
+
+        $receipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            receiptService: app(PaymentReceiptService::class),
+            organizationId: $this->orgA->id,
+            bankAccountId: $this->giro308->id,
+            amount: '125000.50',
+            receiptDate: '2026-03-15',
+            actor: $this->operatorA,
+            counterpartyId: $school->id,
+            description: 'Pembayaran parsial SPP P21.5A',
+            payerName: $school->name,
+            referenceNumber: 'REF-P215A-001',
+        );
+
+        $allocation = app(PaymentAllocationEngine::class)->allocate(new AllocatePaymentDTO(
+            paymentReceiptId: $receipt->id,
+            invoiceId: $issuedInvoice->id,
+            allocationDate: '2026-03-15',
+            notes: 'Alokasi parsial presisi 2 desimal',
+            allocationAmount: '125000.50',
+            allowPartial: true,
+        ), $this->approverA);
+
+        $this->assertSame('125000.50', (string) $allocation->amount);
+        $this->assertNotNull($allocation->journal_entry_id);
+
+        // Snapshot DB counts before GET drill-down calls to verify strict read-only behavior
+        $beforeCounts = [
+            'journal_entries' => DB::table('journal_entries')->count(),
+            'receivable_allocations' => DB::table('receivable_allocations')->count(),
+            'receivables' => DB::table('receivables')->count(),
+            'audit_logs' => DB::table('audit_logs')->count(),
+        ];
+
+        $filterA = ReportFilterDTO::fromArray($this->orgA->id, ['fiscal_period_id' => $this->periodMar->id]);
+        $drillService = app(ReportDrillDownService::class);
+
+        // 2. Drill-down by journal_entry -> Level 3 domain_record must report exact 125000.50 (NOT 0.00!)
+        $jeDrill = $drillService->drillDown(
+            $filterA,
+            ReportDrillDownService::TARGET_JOURNAL_ENTRY,
+            (int) $allocation->journal_entry_id,
+            $this->viewerA
+        );
+
+        $recAllocEvidence = collect($jeDrill['evidence_chain'])
+            ->first(fn (array $node) => ($node['source_type'] ?? null) === 'receivable_allocation');
+
+        $this->assertNotNull($recAllocEvidence, 'Expected receivable_allocation evidence node on settlement journal.');
+        $this->assertSame('receivable_allocation', $recAllocEvidence['domain_record']['type']);
+        $this->assertSame($allocation->id, $recAllocEvidence['domain_record']['id']);
+        $this->assertSame('125000.50', $recAllocEvidence['domain_record']['allocated_amount']);
+        $this->assertNotSame('0.00', $recAllocEvidence['domain_record']['allocated_amount']);
+        $this->assertSame($issuedInvoice->receivable_number, $recAllocEvidence['domain_record']['receivable_number']);
+        $this->assertSame($school->name, $recAllocEvidence['domain_record']['counterparty_name']);
+
+        // 3. Drill-down by receivable -> allocations[] AND nested evidence_chain must both report exact 125000.50
+        $recDrill = $drillService->drillDown(
+            $filterA,
+            ReportDrillDownService::TARGET_RECEIVABLE,
+            $issuedInvoice->id,
+            $this->viewerA
+        );
+
+        $this->assertCount(1, $recDrill['allocations']);
+        $this->assertSame($allocation->id, $recDrill['allocations'][0]['id']);
+        $this->assertSame('125000.50', $recDrill['allocations'][0]['allocated_amount']);
+        $this->assertSame('allocated', $recDrill['allocations'][0]['status']);
+        $nestedEvidence = collect($recDrill['allocations'][0]['evidence_chain'])
+            ->first(fn (array $node) => ($node['source_type'] ?? null) === 'receivable_allocation');
+        $this->assertNotNull($nestedEvidence);
+        $this->assertSame('125000.50', $nestedEvidence['domain_record']['allocated_amount']);
+
+        // 4. Drill-down via HTTP GET API endpoint (backward-compatible JSON key `allocated_amount`)
+        $httpRes = $this->actingAs($this->viewerA, 'sanctum')
+            ->withHeader('X-Organization-Id', (string) $this->orgA->id)
+            ->getJson('/api/v1/reports/drill-down?target_type=journal_entry&target_id='.$allocation->journal_entry_id.'&fiscal_period_id='.$this->periodMar->id);
+
+        $httpRes->assertOk();
+        $httpEvidence = collect($httpRes->json('evidence_chain'))
+            ->first(fn (array $node) => ($node['source_type'] ?? null) === 'receivable_allocation');
+        $this->assertNotNull($httpEvidence);
+        $this->assertSame('125000.50', $httpEvidence['domain_record']['allocated_amount']);
+
+        // 5. Verify zero database mutations from GET drill-down
+        $afterCounts = [
+            'journal_entries' => DB::table('journal_entries')->count(),
+            'receivable_allocations' => DB::table('receivable_allocations')->count(),
+            'receivables' => DB::table('receivables')->count(),
+            'audit_logs' => DB::table('audit_logs')->count(),
+        ];
+        $this->assertSame($beforeCounts, $afterCounts);
+
+        // 6. Missing / non-existent receivable_allocation source_id degrades cleanly to domain_record = null
+        $orphanSource = JournalEntrySource::create([
+            'organization_id' => $this->orgA->id,
+            'journal_entry_id' => $allocation->journal_entry_id,
+            'source_type' => 'receivable_allocation',
+            'source_id' => 999999999,
+            'leg_role' => JournalEntrySource::ROLE_SECONDARY,
+        ]);
+        $jeDrillWithOrphan = $drillService->drillDown(
+            $filterA,
+            ReportDrillDownService::TARGET_JOURNAL_ENTRY,
+            (int) $allocation->journal_entry_id,
+            $this->viewerA
+        );
+        $orphanNode = collect($jeDrillWithOrphan['evidence_chain'])
+            ->first(fn (array $node) => ($node['source_id'] ?? null) === 999999999);
+        $this->assertNotNull($orphanNode);
+        $this->assertNull($orphanNode['domain_record']);
+        $orphanSource->delete();
+
+        // 7. Cross-tenant isolation: Org B allocation cannot be resolved by Org A even if source_id points to Org B
+        $cpB = Counterparty::create([
+            'organization_id' => $this->orgB->id,
+            'code' => 'MAD-B-P215A',
+            'name' => 'Madrasah Rahasia Org B',
+            'role' => Counterparty::ROLE_SCHOOL,
+            'is_active' => true,
+        ]);
+        $periodB = FiscalPeriod::create([
+            'organization_id' => $this->orgB->id,
+            'code' => '2026-03',
+            'name' => 'Maret 2026 B',
+            'fiscal_year' => 2026,
+            'period_number' => 3,
+            'start_date' => '2026-03-01',
+            'end_date' => '2026-03-31',
+            'status' => FiscalPeriod::STATUS_OPEN,
+        ]);
+        $adminB = $this->createUser('admin-b-p215a@test.org', Role::ACCOUNTING_ADMIN, $this->orgB->id);
+        $approverB = $this->createUser('app-b-p215a@test.org', Role::APPROVER, $this->orgB->id);
+        $accBankB = Account::create([
+            'organization_id' => $this->orgB->id,
+            'code' => '1120-B215A',
+            'name' => 'Bank B P215A',
+            'account_type' => Account::TYPE_ASSET,
+            'normal_balance' => Account::BALANCE_DEBIT,
+            'is_postable' => true,
+            'is_active' => true,
+        ]);
+        $accArB = Account::create([
+            'organization_id' => $this->orgB->id,
+            'code' => '1210-B215A',
+            'name' => 'Piutang B P215A',
+            'account_type' => Account::TYPE_ASSET,
+            'normal_balance' => Account::BALANCE_DEBIT,
+            'is_postable' => true,
+            'is_active' => true,
+        ]);
+        TenantContext::setTenantId((int) $this->orgB->id);
+        $draftB = $this->journalPostingService->createDraft([
+            'organization_id' => $this->orgB->id,
+            'entry_date' => '2026-03-15',
+            'entry_type' => JournalEntry::TYPE_RECEIPT,
+            'reference' => 'B-ALLOC-JE-01',
+            'description' => 'Pelunasan Rahasia Org B',
+            'lines' => [
+                ['account_id' => $accBankB->id, 'debit' => '888888.88', 'credit' => '0.00'],
+                ['account_id' => $accArB->id, 'debit' => '0.00', 'credit' => '888888.88'],
+            ],
+        ], $adminB);
+        $postedB = $this->journalPostingService->post($draftB, $approverB);
+        TenantContext::setTenantId((int) $this->orgA->id);
+
+        $recB = Receivable::create([
+            'organization_id' => $this->orgB->id,
+            'fiscal_period_id' => $periodB->id,
+            'counterparty_id' => $cpB->id,
+            'receivable_number' => 'INV-B-P215A',
+            'receivable_type' => 'school_fee',
+            'billing_period' => '2026-03',
+            'issue_date' => '2026-03-01',
+            'due_date' => '2026-03-31',
+            'subtotal_amount' => '888888.88',
+            'discount_amount' => '0.00',
+            'original_amount' => '888888.88',
+            'paid_amount' => '888888.88',
+            'waived_amount' => '0.00',
+            'outstanding_amount' => '0.00',
+            'status' => InvoiceStatus::PAID,
+            'created_by' => $adminB->id,
+        ]);
+        $allocB = ReceivableAllocation::create([
+            'organization_id' => $this->orgB->id,
+            'receivable_id' => $recB->id,
+            'journal_entry_id' => $postedB->id,
+            'allocation_number' => 'ALLOC-B-P215A-001',
+            'allocation_date' => '2026-03-15',
+            'amount' => '888888.88',
+            'overpayment_amount' => '0.00',
+            'allocation_type' => 'payment_receipt',
+            'status' => 'allocated',
+            'created_by' => $adminB->id,
+        ]);
+
+        // Even if a JournalEntrySource in Org A erroneously referenced Org B's allocation ID, organization_id scoping blocks leakage
+        $crossRefSource = JournalEntrySource::create([
+            'organization_id' => $this->orgA->id,
+            'journal_entry_id' => $allocation->journal_entry_id,
+            'source_type' => 'receivable_allocation',
+            'source_id' => $allocB->id,
+            'leg_role' => JournalEntrySource::ROLE_SECONDARY,
+        ]);
+        $jeDrillCrossCheck = $drillService->drillDown(
+            $filterA,
+            ReportDrillDownService::TARGET_JOURNAL_ENTRY,
+            (int) $allocation->journal_entry_id,
+            $this->viewerA
+        );
+        $crossNode = collect($jeDrillCrossCheck['evidence_chain'])
+            ->first(fn (array $node) => ($node['source_id'] ?? null) === $allocB->id);
+        $this->assertNotNull($crossNode);
+        $this->assertNull($crossNode['domain_record'], 'Org B ReceivableAllocation MUST NOT leak into Org A drill-down.');
+        $this->assertStringNotContainsString('888888.88', json_encode($jeDrillCrossCheck));
+        $this->assertStringNotContainsString('Madrasah Rahasia Org B', json_encode($jeDrillCrossCheck));
+        $crossRefSource->delete();
+
+        // Direct drill-down on Org B's receivable from Org A is rejected
+        $this->expectException(CrossTenantViolationException::class);
+        $drillService->drillDown($filterA, ReportDrillDownService::TARGET_RECEIVABLE, $recB->id, $this->viewerA);
     }
 
     private function account(string $code): Account
