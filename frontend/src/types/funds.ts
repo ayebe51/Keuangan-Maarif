@@ -114,12 +114,16 @@ export interface FundPositionRow {
   fund_code: string;
   fund_name: string;
   fund_type?: string;
-  allocated_amount: string;
-  committed_amount: string;
-  disbursed_amount: string;
-  returned_amount: string;
-  available_amount: string;
-  gl_carrying_balance: string;
+  allocated?: string;
+  committed?: string;
+  disbursed?: string;
+  returned?: string;
+  allocated_amount?: string;
+  committed_amount?: string;
+  disbursed_amount?: string;
+  returned_amount?: string;
+  available_amount?: string;
+  gl_carrying_balance?: string;
 }
 
 export interface FundPositionReport {
@@ -129,7 +133,14 @@ export interface FundPositionReport {
 }
 
 export interface FundGlReconciliationReport {
-  is_reconciled: boolean;
+  is_reconciled?: boolean;
+  reconciliation_status?: 'BALANCED' | 'DISCREPANCY_DETECTED' | string;
+  summary?: {
+    total_gl_control_balance?: string;
+    total_fund_subledger_balance?: string;
+    total_discrepancy?: string;
+    is_balanced?: boolean;
+  };
   subledger_total?: string;
   gl_21xx_total?: string;
   variance?: string;

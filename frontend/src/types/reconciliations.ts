@@ -39,11 +39,15 @@ export interface ReconciliationRecord {
   period_start: string;
   period_end: string;
   statement_opening_balance: string | null;
-  statement_ending_balance: string | null;
+  statement_ending_balance?: string | null;
+  bank_balance?: string | null;
   book_opening_balance?: string | null;
   book_ending_balance?: string | null;
+  book_balance?: string | null;
   adjusted_bank_balance?: string | null;
   adjusted_book_balance?: string | null;
+  difference?: string | null;
+  unexplained_difference?: string | null;
   variance_amount?: string | null;
   status: ReconciliationSessionStatus;
   notes?: string | null;

@@ -36,15 +36,29 @@ const positionRows = ref<FundPositionRow[]>([]);
 
 usePageMotion(panelRef, [positionRows, funds]);
 
+function pickPosAmount(
+  row: FundPositionRow,
+  canonical: 'allocated' | 'committed' | 'disbursed' | 'returned',
+  legacy: 'allocated_amount' | 'committed_amount' | 'disbursed_amount' | 'returned_amount'
+): string {
+  return row[canonical] ?? row[legacy] ?? '0.00';
+}
+
+const isFundGlBalanced = computed(() => {
+  const rec = reconciliation.value;
+  if (!rec) return false;
+  return rec.is_reconciled === true || rec.summary?.is_balanced === true || rec.reconciliation_status === 'BALANCED';
+});
+
 const fundTotals = computed(() => {
   let allocCents = 0n;
   let disbursedCents = 0n;
   let availCents = 0n;
   for (const r of positionRows.value) {
-    const a = parseMoneyToCents(r.allocated_amount);
-    const c = parseMoneyToCents(r.committed_amount);
-    const d = parseMoneyToCents(r.disbursed_amount);
-    const ret = parseMoneyToCents(r.returned_amount);
+    const a = parseMoneyToCents(pickPosAmount(r, 'allocated', 'allocated_amount'));
+    const c = parseMoneyToCents(pickPosAmount(r, 'committed', 'committed_amount'));
+    const d = parseMoneyToCents(pickPosAmount(r, 'disbursed', 'disbursed_amount'));
+    const ret = parseMoneyToCents(pickPosAmount(r, 'returned', 'returned_amount'));
     allocCents += a;
     disbursedCents += d;
     availCents += a - c - d + ret;
@@ -57,9 +71,9 @@ const fundTotals = computed(() => {
 });
 
 function disbursementRatio(row: FundPositionRow): number {
-  const a = parseMoneyToCents(row.allocated_amount);
+  const a = parseMoneyToCents(pickPosAmount(row, 'allocated', 'allocated_amount'));
   if (a <= 0n) return 0;
-  const d = parseMoneyToCents(row.disbursed_amount);
+  const d = parseMoneyToCents(pickPosAmount(row, 'disbursed', 'disbursed_amount'));
   if (d <= 0n) return 0;
   return Math.max(0.05, Math.min(1, Number((d * 100n) / a) / 100));
 }
@@ -127,10 +141,10 @@ function computeAvailable(pos: FundPositionRow): string {
   if (pos.available_amount !== undefined && pos.available_amount !== null) {
     return pos.available_amount;
   }
-  const alloc = parseMoneyToCents(pos.allocated_amount);
-  const comm = parseMoneyToCents(pos.committed_amount);
-  const disb = parseMoneyToCents(pos.disbursed_amount);
-  const ret = parseMoneyToCents(pos.returned_amount);
+  const alloc = parseMoneyToCents(pickPosAmount(pos, 'allocated', 'allocated_amount'));
+  const comm = parseMoneyToCents(pickPosAmount(pos, 'committed', 'committed_amount'));
+  const disb = parseMoneyToCents(pickPosAmount(pos, 'disbursed', 'disbursed_amount'));
+  const ret = parseMoneyToCents(pickPosAmount(pos, 'returned', 'returned_amount'));
   return centsToDecimalString(alloc - comm - disb + ret);
 }
 
@@ -247,8 +261,8 @@ onMounted(() => {
         <span class="font-semibold text-[var(--ink)]">
           Rekonsiliasi Subledger Dana vs Akun Kontrol GL 21xx
         </span>
-        <StatusPill :tone="reconciliation.is_reconciled ? 'good' : 'bad'">
-          {{ reconciliation.is_reconciled ? 'Tie-Out 100% Seimbang (21xx)' : 'Terdapat Selisih GL 21xx' }}
+        <StatusPill :tone="isFundGlBalanced ? 'good' : 'bad'">
+          {{ isFundGlBalanced ? 'Tie-Out 100% Seimbang (21xx)' : 'Terdapat Selisih GL 21xx' }}
         </StatusPill>
       </div>
 
@@ -294,17 +308,23 @@ onMounted(() => {
             <p class="text-xs text-[var(--ink-2)]">{{ asPos(row).fund_name }}</p>
           </div>
         </template>
-        <template #cell-allocated_amount="{ row }">{{ formatRupiah(asPos(row).allocated_amount) }}</template>
-        <template #cell-committed_amount="{ row }">{{ formatRupiah(asPos(row).committed_amount) }}</template>
+        <template #cell-allocated_amount="{ row }">
+          {{ formatRupiah(pickPosAmount(asPos(row), 'allocated', 'allocated_amount')) }}
+        </template>
+        <template #cell-committed_amount="{ row }">
+          {{ formatRupiah(pickPosAmount(asPos(row), 'committed', 'committed_amount')) }}
+        </template>
         <template #cell-disbursed_amount="{ row }">
           <div class="space-y-1">
-            <span>{{ formatRupiah(asPos(row).disbursed_amount) }}</span>
+            <span>{{ formatRupiah(pickPosAmount(asPos(row), 'disbursed', 'disbursed_amount')) }}</span>
             <span class="meter" aria-hidden="true">
               <i :data-ratio="disbursementRatio(asPos(row))" />
             </span>
           </div>
         </template>
-        <template #cell-returned_amount="{ row }">{{ formatRupiah(asPos(row).returned_amount) }}</template>
+        <template #cell-returned_amount="{ row }">
+          {{ formatRupiah(pickPosAmount(asPos(row), 'returned', 'returned_amount')) }}
+        </template>
         <template #cell-available_amount="{ row }">
           <span class="font-bold text-[var(--good)]">
             {{ formatRupiah(computeAvailable(asPos(row))) }}

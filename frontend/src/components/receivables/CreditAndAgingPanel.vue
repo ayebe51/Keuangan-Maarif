@@ -67,6 +67,12 @@ const canReverseCredit = computed(() =>
   hasAnyPermission(['journal.reverse', 'journal.approve'])
 );
 
+const isReceivableGlBalanced = computed(() => {
+  const rec = reconciliation.value;
+  if (!rec) return false;
+  return rec.is_reconciled === true || rec.reconciliation_status === 'BALANCED';
+});
+
 const creditColumns: TableColumn[] = [
   { key: 'counterparty', label: 'Lembaga / Madrasah' },
   { key: 'credit_type', label: 'Jenis Kredit' },
@@ -210,8 +216,8 @@ onMounted(() => {
         <span class="font-semibold text-[var(--ink)]">
           Status Rekonsiliasi Subledger Piutang vs Akun Kontrol GL 1210
         </span>
-        <StatusPill :tone="reconciliation.is_reconciled ? 'good' : 'bad'">
-          {{ reconciliation.is_reconciled ? 'Tie-Out 100% Seimbang (1210)' : 'Terdapat Selisih GL 1210' }}
+        <StatusPill :tone="isReceivableGlBalanced ? 'good' : 'bad'">
+          {{ isReceivableGlBalanced ? 'Tie-Out 100% Seimbang (1210)' : 'Terdapat Selisih GL 1210' }}
         </StatusPill>
       </div>
 

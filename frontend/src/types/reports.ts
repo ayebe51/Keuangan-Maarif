@@ -123,12 +123,55 @@ export interface ReportFilterParams {
 }
 
 export interface DrillDownResultPayload {
+  target_type?: DrillDownTargetType | string;
+  target_id?: number;
   target?: {
     type?: string;
     id?: number;
     label?: string;
     [key: string]: unknown;
   };
+  account?: {
+    id?: number;
+    code?: string;
+    name?: string;
+    account_type?: string;
+    opening_balance?: string;
+    period_debit?: string;
+    period_credit?: string;
+    ending_balance?: string;
+    [key: string]: unknown;
+  };
+  fund?: {
+    id?: number;
+    code?: string;
+    name?: string;
+    account_code?: string;
+    account_name?: string;
+    program_name?: string;
+    [key: string]: unknown;
+  };
+  receivable?: {
+    id?: number;
+    receivable_number?: string;
+    outstanding_amount?: string;
+    original_amount?: string;
+    status?: string;
+    counterparty?: { code?: string; name?: string } | null;
+    posted_journal_entry_id?: number | null;
+    evidence_chain?: Array<Record<string, unknown>>;
+    [key: string]: unknown;
+  };
+  journal_entry?: Record<string, unknown>;
+  focused_line?: Record<string, unknown>;
+  lines?: Array<Record<string, unknown>>;
+  sibling_lines?: Array<Record<string, unknown>>;
+  movements?: Array<Record<string, unknown>>;
+  allocations?: Array<Record<string, unknown>>;
+  evidence_chain?: Array<Record<string, unknown>>;
+  business_transaction?: Record<string, unknown> | null;
+  bank_transaction?: Record<string, unknown>;
+  raw_source?: Record<string, unknown> | null;
   levels?: Record<string, unknown>;
   journal_entries?: Array<Record<string, unknown>>;
   sources?: Array<Record<string, unknown>>;

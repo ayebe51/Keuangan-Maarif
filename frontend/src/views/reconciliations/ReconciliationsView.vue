@@ -126,6 +126,18 @@ function asItem(row: Record<string, unknown>): ReconciliationItemRecord {
   return row as unknown as ReconciliationItemRecord;
 }
 
+function getBankEndingBalance(r: ReconciliationRecord): string | null | undefined {
+  return r.bank_balance ?? r.statement_ending_balance;
+}
+
+function getBookEndingBalance(r: ReconciliationRecord): string | null | undefined {
+  return r.book_balance ?? r.book_ending_balance;
+}
+
+function getVarianceBalance(r: ReconciliationRecord): string {
+  return r.unexplained_difference ?? r.difference ?? r.variance_amount ?? '0.00';
+}
+
 function statusTone(status: string): 'good' | 'warn' | 'bad' | 'info' | 'neutral' {
   switch (status) {
     case 'completed':
@@ -434,10 +446,10 @@ onMounted(() => {
           </div>
         </template>
         <template #cell-statement_ending_balance="{ row }">
-          {{ formatRupiah(asRecon(row).statement_ending_balance) }}
+          {{ formatRupiah(getBankEndingBalance(asRecon(row))) }}
         </template>
         <template #cell-book_ending_balance="{ row }">
-          {{ formatRupiah(asRecon(row).book_ending_balance) }}
+          {{ formatRupiah(getBookEndingBalance(asRecon(row))) }}
         </template>
         <template #cell-status="{ row }">
           <StatusPill :tone="statusTone(asRecon(row).status)">{{ asRecon(row).status }}</StatusPill>
@@ -530,7 +542,7 @@ onMounted(() => {
         >
           <p class="text-xs text-[var(--muted)]">Saldo Rekening Koran Akhir</p>
           <p class="font-mono-num text-base font-bold text-[var(--ink)] mt-1">
-            <AnimatedMoney :value="activeSession.statement_ending_balance" />
+            <AnimatedMoney :value="getBankEndingBalance(activeSession)" />
           </p>
         </div>
         <div
@@ -539,16 +551,16 @@ onMounted(() => {
         >
           <p class="text-xs text-[var(--muted)]">Saldo Buku Besar (GL)</p>
           <p class="font-mono-num text-base font-bold text-[var(--ink)] mt-1">
-            <AnimatedMoney :value="activeSession.book_ending_balance" />
+            <AnimatedMoney :value="getBookEndingBalance(activeSession)" />
           </p>
         </div>
         <div
           data-animate="tile"
-          class="rounded-xl border border-[var(--line)] bg-[var(--card-2)] p-3.5 transition-[transform,background-color] duration-200 ease-[var(--ease)] hover:-translate-y-0.5 hover:bg-[var(--well)]"
+          class="rounded-xl border border-[var(--accent)]/30 bg-[var(--accent-soft)] p-3.5 transition-[transform,background-color] duration-200 ease-[var(--ease)] hover:-translate-y-0.5 hover:bg-[var(--well)]"
         >
           <p class="text-xs text-[var(--muted)]">Selisih Rekonsiliasi</p>
           <p class="font-mono-num text-base font-bold text-[var(--accent)] mt-1">
-            <AnimatedMoney :value="activeSession.variance_amount" />
+            <AnimatedMoney :value="getVarianceBalance(activeSession)" />
           </p>
         </div>
       </div>

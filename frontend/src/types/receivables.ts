@@ -168,7 +168,14 @@ export interface AgingReportResponse {
 }
 
 export interface ReceivableReconciliationReport {
-  is_reconciled: boolean;
+  is_reconciled?: boolean;
+  reconciliation_status?: 'BALANCED' | 'DISCREPANCY_DETECTED' | string;
+  receivable_reconciliation?: {
+    general_ledger_1210_balance?: string;
+    subledger_outstanding_balance?: string;
+    variance?: string;
+    [key: string]: unknown;
+  };
   subledger_total?: string;
   gl_1210_balance?: string;
   variance?: string;
