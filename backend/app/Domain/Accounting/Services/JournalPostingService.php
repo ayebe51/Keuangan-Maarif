@@ -550,8 +550,8 @@ class JournalPostingService
                 throw new InvalidArgumentException("Only POSTED journals can be reversed. Current status: {$originalEntry->status}.");
             }
 
-            // Guard 3: Segregation of Duties on reversal (Original maker cannot reverse without check)
-            if ((int) $originalEntry->created_by === (int) $user->id && ! $user->isSuperAdmin()) {
+            // Guard 3: Strict Segregation of Duties on reversal (DEC-002: Maker != Checker, zero SuperAdmin bypass)
+            if ($originalEntry->created_by !== null && (int) $originalEntry->created_by === (int) $user->id) {
                 throw new SegregationOfDutiesException($user->id, $originalEntry->entry_number, 'Maker cannot reverse their own posted journal.');
             }
 
@@ -606,7 +606,7 @@ class JournalPostingService
                 'created_by' => $user->id,
             ]);
 
-            // 2. Mirror lines (Debit <-> Credit)
+            // 2. Mirror lines (Debit <-> Credit) preserving all accounting dimensions
             $originalLines = $originalEntry->lines()->orderBy('line_number')->get();
             foreach ($originalLines as $origLine) {
                 JournalLine::create([
@@ -620,6 +620,7 @@ class JournalPostingService
                     'bank_account_id' => $origLine->bank_account_id,
                     'counterparty_id' => $origLine->counterparty_id,
                     'fund_id' => $origLine->fund_id,
+                    'program_id' => $origLine->program_id,
                     'receivable_id' => $origLine->receivable_id,
                 ]);
             }

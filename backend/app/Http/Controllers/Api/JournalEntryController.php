@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Domain\Accounting\Exceptions\DirectControlAccountPostingException;
 use App\Domain\Accounting\Models\Account;
 use App\Domain\Accounting\Models\JournalEntry;
 use App\Domain\Accounting\Services\JournalPostingService;
@@ -87,8 +88,8 @@ class JournalEntryController extends Controller
 
         $validated['organization_id'] = $tenantId;
 
-        // P9.7 AD-F05 Preventive Guard: Block direct manual journal creation hitting Fund control accounts (21xx)
-        $this->assertNoDirectFundControlAccountPosting((int) $tenantId, $validated['lines']);
+        // Preventive Control-Account Guard: Block direct manual journal creation hitting subledger control accounts (1210, 21xx, 2200, 2300)
+        $this->assertNoDirectControlAccountPosting((int) $tenantId, $validated['lines']);
 
         $entry = $this->postingService->createDraft($validated, $request->user());
 
@@ -143,11 +144,17 @@ class JournalEntryController extends Controller
     }
 
     /**
-     * Blocks direct manual journal lines targeting Fund control accounts (AD-F05).
+     * Blocks direct manual journal lines targeting isolated subledger control accounts:
+     * - 1210 (Piutang Madrasah -> Receivable Subledger)
+     * - 21xx / fund-bound accounts (Dana Terikat -> Fund Subledger, AD-F05)
+     * - 2200 (Titipan / Unapplied Cash -> Payment Receipt & Credit Balance workflow)
+     * - 2300 (Utang Honor & Gaji Staff -> Payroll workflow)
+     *
+     * Automated and canonical domain postings via JournalPostingService are unaffected.
      *
      * @param  array<int, array<string, mixed>>  $lines
      */
-    private function assertNoDirectFundControlAccountPosting(int $organizationId, array $lines): void
+    private function assertNoDirectControlAccountPosting(int $organizationId, array $lines): void
     {
         $lineAccountIds = array_values(array_unique(array_map(
             fn (array $line) => (int) $line['account_id'],
@@ -171,17 +178,37 @@ class JournalEntryController extends Controller
             ->get();
 
         foreach ($accounts as $account) {
-            $isProtected = in_array((int) $account->id, $fundBoundAccountIds, true)
-                || ($account->is_postable && str_starts_with((string) $account->code, '21') && (string) $account->code !== '2200');
+            $code = trim((string) $account->code);
 
-            if ($isProtected) {
+            $isProtectedFundControl = in_array((int) $account->id, $fundBoundAccountIds, true)
+                || ($account->is_postable && str_starts_with($code, '21') && $code !== '2200');
+
+            if ($isProtectedFundControl) {
                 throw new DirectFundControlAccountPostingException(
                     accountId: (int) $account->id,
-                    accountCode: (string) $account->code
+                    accountCode: $code
                 );
             }
 
-            if ((string) $account->code === '2300') {
+            if ($code === '1210') {
+                throw new DirectControlAccountPostingException(
+                    accountId: (int) $account->id,
+                    accountCode: $code,
+                    requiredModule: 'receivable_subledger',
+                    message: "Posting jurnal manual langsung ke akun kontrol '1210' (Piutang Madrasah) diblokir. Gunakan modul Tagihan & Piutang (Receivable Subledger) agar GL dan Subledger Piutang tetap sinkron."
+                );
+            }
+
+            if ($code === '2200') {
+                throw new DirectControlAccountPostingException(
+                    accountId: (int) $account->id,
+                    accountCode: $code,
+                    requiredModule: 'unapplied_cash_credit_balance',
+                    message: "Posting jurnal manual langsung ke akun kontrol '2200' (Titipan / Unapplied Cash) diblokir. Gunakan modul Penerimaan Pembayaran & Saldo Kredit (Unapplied Cash / Credit Balance) agar GL dan Subledger Titipan tetap sinkron."
+                );
+            }
+
+            if ($code === '2300') {
                 throw new InvalidPayrollWorkflowException(
                     "Akun kontrol '2300' (Utang Honor & Gaji Staff) terisolasi dan hanya boleh dimutasi melalui Modul Absensi & Honor Staff."
                 );

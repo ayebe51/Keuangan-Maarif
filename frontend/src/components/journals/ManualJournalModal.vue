@@ -12,7 +12,8 @@ import { fetchAccounts, fetchBankAccounts, fetchCounterparties } from '@/service
 import { useNotificationStore } from '@/stores/notificationStore';
 import type { AccountRecord, BankAccountRecord, CounterpartyRecord } from '@/types/accounting';
 import {
-  isProtectedFundControlAccount,
+  getProtectedControlAccountInfo,
+  isProtectedManualJournalAccount,
   type FundOptionRecord,
   type JournalEntryRecord,
   type JournalEntryType,
@@ -94,7 +95,11 @@ const fundBoundAccountIds = computed(() => {
 });
 
 function isAccountBlocked(account: AccountRecord): boolean {
-  return isProtectedFundControlAccount(account, fundBoundAccountIds.value);
+  return isProtectedManualJournalAccount(account, fundBoundAccountIds.value);
+}
+
+function getAccountBlockBadge(account: AccountRecord): string | null {
+  return getProtectedControlAccountInfo(account, fundBoundAccountIds.value)?.badge ?? null;
 }
 
 const selectedBlockedAccounts = computed(() => {
@@ -240,7 +245,10 @@ async function handleSubmit() {
 
   if (selectedBlockedAccounts.value.length > 0) {
     const first = selectedBlockedAccounts.value[0];
-    formError.value = `Akun kontrol dana ${first.code} (${first.name}) diblokir pada jurnal manual (AD-F05). Gunakan modul Dana & Alokasi.`;
+    const info = getProtectedControlAccountInfo(first, fundBoundAccountIds.value);
+    formError.value =
+      info?.reason ??
+      `Akun kontrol ${first.code} (${first.name}) diblokir pada jurnal manual. Gunakan workflow subledger resmi.`;
     return;
   }
 
@@ -295,10 +303,13 @@ async function handleSubmit() {
       >
         <ShieldAlert :size="16" class="text-[var(--warn)] shrink-0 mt-0.5" />
         <div class="space-y-1">
-          <p class="font-semibold">Proteksi Akun Kontrol Dana (AD-F05)</p>
+          <p class="font-semibold">Proteksi Akun Kontrol Subledger</p>
           <p class="text-[var(--ink-2)]">
-            Akun dana terikat (<span class="font-mono-num font-semibold">21xx</span> kecuali akun titipan
-            <span class="font-mono-num font-semibold">2200</span>) diblokir dari jurnal manual langsung agar saldo subledger dana tetap sinkron 100%.
+            Akun kontrol subledger — Piutang (<span class="font-mono-num font-semibold">1210</span>),
+            Dana Terikat (<span class="font-mono-num font-semibold">21xx</span> / AD-F05),
+            Titipan / Unapplied Cash (<span class="font-mono-num font-semibold">2200</span>), dan
+            Utang Honor (<span class="font-mono-num font-semibold">2300</span>) — diblokir dari jurnal manual langsung
+            agar saldo buku besar dan subledger tetap sinkron 100%. Gunakan modul transaksi terkait untuk akun tersebut.
           </p>
         </div>
       </div>
@@ -390,7 +401,7 @@ async function handleSubmit() {
                       :value="acc.id"
                       :disabled="isAccountBlocked(acc)"
                     >
-                      {{ acc.code }} - {{ acc.name }}{{ isAccountBlocked(acc) ? ' [Diblokir AD-F05]' : '' }}
+                      {{ acc.code }} - {{ acc.name }}{{ getAccountBlockBadge(acc) ? ` ${getAccountBlockBadge(acc)}` : '' }}
                     </option>
                   </select>
                 </AppField>

@@ -201,6 +201,88 @@ export function resolveJournalUserName(
   return null;
 }
 
+export type ProtectedControlAccountCategory = 'fund' | 'receivable' | 'unapplied_cash' | 'payroll';
+
+export interface ProtectedControlAccountInfo {
+  category: ProtectedControlAccountCategory;
+  badge: string;
+  moduleLabel: string;
+  reason: string;
+}
+
+/**
+ * Single source of truth on the frontend for COA control accounts blocked from
+ * direct manual journal creation (mirrors JournalEntryController::assertNoDirectControlAccountPosting).
+ */
+export const PROTECTED_CONTROL_ACCOUNT_CODES = {
+  RECEIVABLE: '1210',
+  UNAPPLIED_CASH: '2200',
+  PAYROLL: '2300',
+} as const;
+
+/**
+ * Returns protection metadata if the given account is an isolated subledger control
+ * account blocked from direct manual journal posting (1210, 21xx/fund-bound, 2200, 2300).
+ */
+export function getProtectedControlAccountInfo(
+  account: Pick<AccountRecord, 'id' | 'code' | 'is_postable'>,
+  fundBoundAccountIds: ReadonlySet<number> | number[] = []
+): ProtectedControlAccountInfo | null {
+  const bound =
+    fundBoundAccountIds instanceof Set
+      ? fundBoundAccountIds.has(account.id)
+      : (fundBoundAccountIds as number[]).includes(account.id);
+  const code = String(account.code ?? '').trim();
+
+  if (bound || (Boolean(account.is_postable) && code.startsWith('21') && code !== PROTECTED_CONTROL_ACCOUNT_CODES.UNAPPLIED_CASH)) {
+    return {
+      category: 'fund',
+      badge: '[Diblokir AD-F05]',
+      moduleLabel: 'Modul Dana & Alokasi',
+      reason: `Akun kontrol dana ${code} diblokir pada jurnal manual (AD-F05). Gunakan Modul Dana & Alokasi agar saldo GL dan Fund Subledger tetap sinkron.`,
+    };
+  }
+
+  if (code === PROTECTED_CONTROL_ACCOUNT_CODES.RECEIVABLE) {
+    return {
+      category: 'receivable',
+      badge: '[Diblokir Subledger Piutang]',
+      moduleLabel: 'Modul Tagihan & Piutang',
+      reason: `Akun kontrol ${code} (Piutang Madrasah) diblokir pada jurnal manual. Gunakan Modul Tagihan & Piutang (Receivable Subledger) agar GL dan Subledger Piutang tetap sinkron.`,
+    };
+  }
+
+  if (code === PROTECTED_CONTROL_ACCOUNT_CODES.UNAPPLIED_CASH) {
+    return {
+      category: 'unapplied_cash',
+      badge: '[Diblokir Subledger Titipan]',
+      moduleLabel: 'Modul Penerimaan & Saldo Kredit',
+      reason: `Akun kontrol ${code} (Titipan / Unapplied Cash) diblokir pada jurnal manual. Gunakan Modul Penerimaan Pembayaran & Saldo Kredit agar GL dan Subledger Titipan tetap sinkron.`,
+    };
+  }
+
+  if (code === PROTECTED_CONTROL_ACCOUNT_CODES.PAYROLL) {
+    return {
+      category: 'payroll',
+      badge: '[Diblokir Subledger Honor]',
+      moduleLabel: 'Modul Absensi & Honor Staff',
+      reason: `Akun kontrol ${code} (Utang Honor & Gaji Staff) diblokir pada jurnal manual. Gunakan Modul Absensi & Honor Staff.`,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Checks whether an account is blocked from direct manual journal entry (1210, 21xx/fund-bound, 2200, 2300).
+ */
+export function isProtectedManualJournalAccount(
+  account: Pick<AccountRecord, 'id' | 'code' | 'is_postable'>,
+  fundBoundAccountIds: ReadonlySet<number> | number[] = []
+): boolean {
+  return getProtectedControlAccountInfo(account, fundBoundAccountIds) !== null;
+}
+
 /**
  * Checks whether an account is a protected Fund Control account under AD-F05
  * (21xx except 2200, or any account explicitly bound to a Fund).
@@ -209,11 +291,5 @@ export function isProtectedFundControlAccount(
   account: Pick<AccountRecord, 'id' | 'code' | 'is_postable'>,
   fundBoundAccountIds: ReadonlySet<number> | number[] = []
 ): boolean {
-  const bound =
-    fundBoundAccountIds instanceof Set
-      ? fundBoundAccountIds.has(account.id)
-      : (fundBoundAccountIds as number[]).includes(account.id);
-  if (bound) return true;
-  const code = String(account.code ?? '').trim();
-  return Boolean(account.is_postable) && code.startsWith('21') && code !== '2200';
+  return getProtectedControlAccountInfo(account, fundBoundAccountIds)?.category === 'fund';
 }
