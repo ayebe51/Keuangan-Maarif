@@ -26,7 +26,11 @@ use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Audit\Services\AuditService;
 use App\Domain\Classification\Models\BusinessTransaction;
 use App\Domain\Classification\Models\ClassificationRule;
+use App\Domain\Counterparty\Models\Counterparty;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
+use App\Domain\Receivable\Enums\InvoiceStatus;
+use App\Domain\Receivable\Enums\ReceivableMatchStatus;
+use App\Domain\Receivable\Models\Receivable;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Collection;
@@ -211,9 +215,91 @@ class JournalPostingService
 
             // 6. Domain Category & Subledger Restrictions
             if ($businessTransaction->transaction_type === 'RECEIVABLE_PAYMENT') {
-                throw new InvalidAutomationAuthorizationException(
-                    'Automated posting for RECEIVABLE_PAYMENT is strictly blocked pending Phase 8 subledger implementation. Must be routed to Human Approval Queue.'
+                if (! $businessTransaction->matched_receivable_id || $businessTransaction->receivable_match_status !== ReceivableMatchStatus::EXACT_MATCH->value) {
+                    throw new InvalidAutomationAuthorizationException(
+                        'Automated posting for RECEIVABLE_PAYMENT is strictly blocked without a verified deterministic exact invoice match. Must be routed to Human Approval Queue.'
+                    );
+                }
+
+                // Server-authoritative re-verification under row lock (never trust DTO or pre-evaluated flag alone)
+                $lockedReceivable = Receivable::withoutGlobalScopes()
+                    ->with(['counterparty'])
+                    ->where('id', $businessTransaction->matched_receivable_id)
+                    ->lockForUpdate()
+                    ->first();
+
+                if (! $lockedReceivable) {
+                    throw new InvalidAutomationAuthorizationException(
+                        "Automated posting for RECEIVABLE_PAYMENT rejected: matched Receivable #{$businessTransaction->matched_receivable_id} not found."
+                    );
+                }
+
+                if ((int) $lockedReceivable->organization_id !== $orgId) {
+                    throw new CrossTenantViolationException(
+                        "Matched Receivable #{$lockedReceivable->id} belongs to organization {$lockedReceivable->organization_id}, expected {$orgId}."
+                    );
+                }
+
+                $eligibleInvoiceStatuses = [
+                    InvoiceStatus::ISSUED,
+                    InvoiceStatus::PARTIALLY_PAID,
+                    InvoiceStatus::OVERDUE,
+                    InvoiceStatus::OUTSTANDING,
+                ];
+                if (! in_array($lockedReceivable->status, $eligibleInvoiceStatuses, true)) {
+                    throw new InvalidAutomationAuthorizationException(
+                        "Automated posting for RECEIVABLE_PAYMENT rejected: Receivable {$lockedReceivable->receivable_number} has status '{$lockedReceivable->status->value}'."
+                    );
+                }
+
+                if (! $lockedReceivable->counterparty || ! $lockedReceivable->counterparty->is_active || $lockedReceivable->counterparty->role !== Counterparty::ROLE_SCHOOL) {
+                    throw new InvalidAutomationAuthorizationException(
+                        "Automated posting for RECEIVABLE_PAYMENT rejected: Receivable {$lockedReceivable->receivable_number} counterparty is not an active school."
+                    );
+                }
+
+                if ($businessTransaction->counterparty_id !== null && (int) $businessTransaction->counterparty_id !== (int) $lockedReceivable->counterparty_id) {
+                    throw new InvalidAutomationAuthorizationException(
+                        "Automated posting for RECEIVABLE_PAYMENT rejected: transaction counterparty #{$businessTransaction->counterparty_id} mismatches invoice counterparty #{$lockedReceivable->counterparty_id}."
+                    );
+                }
+
+                $expectedTxAmount = Money::of($businessTransaction->amount);
+                $invoiceOutstanding = Money::of($lockedReceivable->outstanding_amount);
+                if (! $invoiceOutstanding->isPositive() || ! $expectedTxAmount->equals($invoiceOutstanding)) {
+                    throw new InvalidAutomationAuthorizationException(
+                        "Automated posting for RECEIVABLE_PAYMENT rejected: transaction amount ({$expectedTxAmount->getAmount()}) must exactly match invoice outstanding ({$invoiceOutstanding->getAmount()})."
+                    );
+                }
+
+                // Rule R06 & AR subledger linkage check on draft journal lines
+                $draftLines = DB::table('journal_lines')
+                    ->join('accounts', 'accounts.id', '=', 'journal_lines.account_id')
+                    ->where('journal_lines.journal_entry_id', $lockedEntry->id)
+                    ->select('journal_lines.credit', 'journal_lines.receivable_id', 'accounts.account_type')
+                    ->get();
+
+                $hasRevenueCredit = $draftLines->contains(
+                    fn ($l) => $l->account_type === Account::TYPE_REVENUE && bccomp((string) $l->credit, '0.00', 2) > 0
                 );
+                if ($hasRevenueCredit) {
+                    throw new InvalidAutomationAuthorizationException(
+                        'Rule R06 violation: Automated RECEIVABLE_PAYMENT posting must never credit Revenue accounts.'
+                    );
+                }
+
+                $arCreditSum = '0.00';
+                foreach ($draftLines as $l) {
+                    if ($l->account_type === Account::TYPE_ASSET && (int) $l->receivable_id === (int) $lockedReceivable->id && bccomp((string) $l->credit, '0.00', 2) > 0) {
+                        $arCreditSum = bcadd($arCreditSum, (string) $l->credit, 2);
+                    }
+                }
+
+                if (bccomp($arCreditSum, $expectedTxAmount->getAmount(), 2) !== 0) {
+                    throw new InvalidAutomationAuthorizationException(
+                        "Automated posting for RECEIVABLE_PAYMENT rejected: draft AR credit ({$arCreditSum}) for Receivable #{$lockedReceivable->id} does not match transaction amount ({$expectedTxAmount->getAmount()})."
+                    );
+                }
             }
 
             if ($businessTransaction->transaction_type === 'UNAPPLIED_CASH') {
