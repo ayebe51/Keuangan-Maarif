@@ -100,7 +100,7 @@ class CashFlowReportService
             : JournalEntry::withoutGlobalScopes()
                 ->with([
                     'lines.account:id,code,name,account_type,cash_flow_section',
-                    'businessTransaction.category:id,code,name,cash_flow_section',
+                    'businessTransaction.transactionCategory:id,code,name,cash_flow_section',
                 ])
                 ->whereIn('id', $entryIds)
                 ->orderBy('entry_date')
@@ -273,7 +273,7 @@ class CashFlowReportService
     private function resolveSection(JournalEntry $entry, array $contraAccounts, string $netCashDelta): string
     {
         // 1. Explicit TransactionCategory cash_flow_section
-        $catSection = $entry->businessTransaction?->category?->cash_flow_section;
+        $catSection = $entry->businessTransaction?->transactionCategory?->cash_flow_section;
         if (is_string($catSection) && in_array($catSection, [
             CashFlowSection::OPERATING_IN->value,
             CashFlowSection::OPERATING_OUT->value,
