@@ -65,6 +65,26 @@ export interface BankRawSourceRecord {
   error_message: string | null;
 }
 
+export interface BankTransactionSplitRecord {
+  id: number;
+  organization_id?: number;
+  bank_transaction_id: number;
+  split_sequence: number;
+  amount: string;
+  counterparty_id: number | null;
+  target_account_id: number;
+  fund_id?: number | null;
+  receivable_id?: number | null;
+  classification_type: string;
+  description: string;
+  status: 'draft' | 'posted' | 'cancelled' | string;
+  created_by: number;
+  approved_by: number | null;
+  posted_journal_entry_id: number | null;
+  target_account?: Pick<AccountRecord, 'id' | 'code' | 'name'> | null;
+  counterparty?: Pick<CounterpartyRecord, 'id' | 'code' | 'name'> | null;
+}
+
 export interface BankTransactionRecord {
   id: number;
   organization_id: number;
@@ -89,6 +109,8 @@ export interface BankTransactionRecord {
   counterparty?: CounterpartyRecord | null;
   raw_source?: BankRawSourceRecord | null;
   bank_import?: Pick<BankImportRecord, 'id' | 'filename' | 'format' | 'created_at'> | null;
+  splits_count?: number;
+  splits?: BankTransactionSplitRecord[];
 }
 
 export interface BusinessTransactionSummary {

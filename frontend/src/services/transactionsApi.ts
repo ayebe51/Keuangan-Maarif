@@ -4,6 +4,7 @@ import type {
   BankImportRecord,
   BankRawSourceRecord,
   BankTransactionRecord,
+  BankTransactionSplitRecord,
   BusinessTransactionSummary,
   ClassificationRuleRecord,
   ClassificationSuggestionRecord,
@@ -233,4 +234,53 @@ export async function deleteClassificationRule(id: number): Promise<void> {
 
 export async function reorderClassificationRules(ruleIds: number[]): Promise<void> {
   await apiClient.post(API_ENDPOINTS.classificationRules.reorder, { rule_ids: ruleIds });
+}
+
+export async function fetchBankTransactionSplits(
+  bankTransactionId: number
+): Promise<{ data: BankTransactionSplitRecord[]; parent_amount: string }> {
+  const { data } = await apiClient.get<{ data: BankTransactionSplitRecord[]; parent_amount: string }>(
+    API_ENDPOINTS.bankTransactionSplits.index(bankTransactionId)
+  );
+  return data;
+}
+
+export async function saveBankTransactionSplits(
+  bankTransactionId: number,
+  payload: {
+    lines: Array<{
+      amount: string;
+      target_account_id: number;
+      counterparty_id?: number | null;
+      classification_type?: string;
+      description?: string;
+    }>;
+    notes?: string;
+  }
+): Promise<{ message: string; data: BankTransactionSplitRecord[] }> {
+  const { data } = await apiClient.post<{ message: string; data: BankTransactionSplitRecord[] }>(
+    API_ENDPOINTS.bankTransactionSplits.store(bankTransactionId),
+    payload
+  );
+  return data;
+}
+
+export async function approveBankTransactionSplits(bankTransactionId: number): Promise<{
+  message: string;
+  data: { journal_entry: { id: number; entry_number: string; status: string } };
+}> {
+  const { data } = await apiClient.post<{
+    message: string;
+    data: { journal_entry: { id: number; entry_number: string; status: string } };
+  }>(API_ENDPOINTS.bankTransactionSplits.approvePost(bankTransactionId));
+  return data;
+}
+
+export async function cancelBankTransactionSplits(
+  bankTransactionId: number
+): Promise<{ message: string; deleted_count: number }> {
+  const { data } = await apiClient.delete<{ message: string; deleted_count: number }>(
+    API_ENDPOINTS.bankTransactionSplits.cancel(bankTransactionId)
+  );
+  return data;
 }

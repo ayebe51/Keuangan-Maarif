@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query';
-import { Check, RefreshCw, Sparkles, Wand2, X } from 'lucide-vue-next';
+import { Check, RefreshCw, Sparkles, Split, Wand2, X } from 'lucide-vue-next';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AppDrawer from '@/components/ui/AppDrawer.vue';
+import BankTransactionSplitDrawer from '@/components/transactions/BankTransactionSplitDrawer.vue';
 import DataTable, { type TableColumn } from '@/components/ui/DataTable.vue';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import StatusPill from '@/components/ui/StatusPill.vue';
@@ -85,6 +86,14 @@ function toggleSelection(id: number) {
   } else {
     selectedIds.value = [...selectedIds.value, id];
   }
+}
+
+const splitOpen = ref(false);
+const splitTargetTx = ref<BankTransactionRecord | null>(null);
+
+function openSplitDrawer(row: BankTransactionRecord) {
+  splitTargetTx.value = row;
+  splitOpen.value = true;
 }
 
 function toggleAll() {
@@ -349,6 +358,14 @@ const suggestionColumns: TableColumn[] = [
             </AppButton>
             <AppButton
               size="sm"
+              variant="secondary"
+              @click="openSplitDrawer(row as unknown as BankTransactionRecord)"
+            >
+              <Split class="w-3.5 h-3.5" aria-hidden="true" />
+              Split
+            </AppButton>
+            <AppButton
+              size="sm"
               variant="primary"
               @click="openManualClassify(row as unknown as BankTransactionRecord)"
             >
@@ -562,5 +579,10 @@ const suggestionColumns: TableColumn[] = [
         </AppButton>
       </template>
     </AppDrawer>
+
+    <BankTransactionSplitDrawer
+      v-model:open="splitOpen"
+      :transaction="splitTargetTx"
+    />
   </AppCard>
 </template>

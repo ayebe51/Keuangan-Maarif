@@ -41,6 +41,12 @@ export const API_ENDPOINTS = {
     exceptions: (id: number) => `/bank-imports/${id}/exceptions`,
   },
   bankTransactions: '/bank-transactions',
+  bankTransactionSplits: {
+    index: (id: number) => `/bank-transactions/${id}/splits`,
+    store: (id: number) => `/bank-transactions/${id}/splits`,
+    approvePost: (id: number) => `/bank-transactions/${id}/splits/approve-post`,
+    cancel: (id: number) => `/bank-transactions/${id}/splits`,
+  },
   classificationRules: {
     index: '/classification-rules',
     reorder: '/classification-rules/reorder',
@@ -190,6 +196,19 @@ export const API_ENDPOINTS = {
     reject: (id: number) => `/fund-returns/${id}/reject`,
     cancel: (id: number) => `/fund-returns/${id}/cancel`,
     reverse: (id: number) => `/fund-returns/${id}/reverse`,
+  },
+  allocationPolicies: {
+    index: '/allocation-policies',
+    store: '/allocation-policies',
+    show: (id: number) => `/allocation-policies/${id}`,
+    submit: (id: number) => `/allocation-policies/${id}/submit`,
+    approve: (id: number) => `/allocation-policies/${id}/approve`,
+    reject: (id: number) => `/allocation-policies/${id}/reject`,
+    preview: (id: number) => `/allocation-policies/${id}/preview-calculation`,
+    accrue: (id: number) => `/allocation-policies/${id}/accrue-entitlements`,
+  },
+  allocationEntitlements: {
+    index: '/allocation-entitlements',
   },
   reconciliations: {
     index: '/reconciliations',

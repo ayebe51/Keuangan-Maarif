@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import { useQuery } from '@tanstack/vue-query';
-import { ChevronLeft, ChevronRight, Eye, RefreshCw } from 'lucide-vue-next';
+import { ChevronLeft, ChevronRight, Eye, RefreshCw, Split } from 'lucide-vue-next';
 import AppCard from '@/components/ui/AppCard.vue';
 import AppButton from '@/components/ui/AppButton.vue';
 import AnimatedMoney from '@/components/ui/AnimatedMoney.vue';
 import AppDrawer from '@/components/ui/AppDrawer.vue';
+import BankTransactionSplitDrawer from '@/components/transactions/BankTransactionSplitDrawer.vue';
 import DataTable, { type TableColumn } from '@/components/ui/DataTable.vue';
 import SegmentedControl from '@/components/ui/SegmentedControl.vue';
 import StatusPill from '@/components/ui/StatusPill.vue';
@@ -64,6 +65,28 @@ const columns: TableColumn[] = [
 
 const detailOpen = ref(false);
 const selectedTxId = ref<number | null>(null);
+const splitOpen = ref(false);
+const splitTargetTx = ref<BankTransactionRecord | null>(null);
+
+function openSplitDrawer(row: BankTransactionRecord) {
+  splitTargetTx.value = row;
+  splitOpen.value = true;
+}
+
+function canOpenSplit(row: BankTransactionRecord): boolean {
+  const recon = String(row.reconciliation_status ?? '').toLowerCase();
+  if (recon === 'reconciled' || recon === 'matched') return false;
+  if (row.business_transaction_id !== null && (row.splits_count ?? 0) === 0) return false;
+  return true;
+}
+
+function splitStatusLabel(row: BankTransactionRecord): string | null {
+  const list = row.splits ?? [];
+  if (list.some((s) => s.status === 'posted')) return `Split Posted (${list.length})`;
+  if (list.some((s) => s.status === 'draft')) return `Draft Split (${list.length})`;
+  if ((row.splits_count ?? 0) > 0) return `Split (${row.splits_count})`;
+  return null;
+}
 
 usePageMotion(panelRef, [() => txQuery.data.value]);
 
@@ -227,10 +250,19 @@ const classTone = (status: string | null): 'good' | 'warn' | 'gold' | 'info' | '
           </span>
           <span v-else class="text-[var(--muted)]">—</span>
         </template>
-        <template #cell-classification_status="{ value }">
-          <StatusPill :tone="classTone(value as string | null)" plain>
-            {{ String(value ?? 'unclassified') }}
-          </StatusPill>
+        <template #cell-classification_status="{ row, value }">
+          <div class="inline-flex flex-wrap items-center gap-1">
+            <StatusPill :tone="classTone(value as string | null)" plain>
+              {{ String(value ?? 'unclassified') }}
+            </StatusPill>
+            <StatusPill
+              v-if="splitStatusLabel(row as unknown as BankTransactionRecord)"
+              tone="info"
+              plain
+            >
+              {{ splitStatusLabel(row as unknown as BankTransactionRecord) }}
+            </StatusPill>
+          </div>
         </template>
         <template #cell-reconciliation_status="{ value }">
           <StatusPill :tone="value === 'reconciled' ? 'good' : 'neutral'" plain>
@@ -238,15 +270,26 @@ const classTone = (status: string | null): 'good' | 'warn' | 'gold' | 'info' | '
           </StatusPill>
         </template>
         <template #cell-actions="{ row }">
-          <AppButton
-            size="sm"
-            variant="ghost"
-            :aria-label="`Lihat detail mutasi ${(row as unknown as BankTransactionRecord).id}`"
-            @click.stop="openDetail(row as unknown as BankTransactionRecord)"
-          >
-            <Eye class="w-3.5 h-3.5" aria-hidden="true" />
-            Detail
-          </AppButton>
+          <div class="inline-flex items-center justify-end gap-1">
+            <AppButton
+              v-if="canOpenSplit(row as unknown as BankTransactionRecord)"
+              size="sm"
+              variant="secondary"
+              @click.stop="openSplitDrawer(row as unknown as BankTransactionRecord)"
+            >
+              <Split class="w-3.5 h-3.5" aria-hidden="true" />
+              Split
+            </AppButton>
+            <AppButton
+              size="sm"
+              variant="ghost"
+              :aria-label="`Lihat detail mutasi ${(row as unknown as BankTransactionRecord).id}`"
+              @click.stop="openDetail(row as unknown as BankTransactionRecord)"
+            >
+              <Eye class="w-3.5 h-3.5" aria-hidden="true" />
+              Detail
+            </AppButton>
+          </div>
         </template>
       </DataTable>
 
@@ -334,6 +377,12 @@ const classTone = (status: string | null): 'good' | 'warn' | 'gold' | 'info' | '
         </div>
       </div>
     </AppDrawer>
+
+    <BankTransactionSplitDrawer
+      v-model:open="splitOpen"
+      :transaction="splitTargetTx"
+      @saved="txQuery.refetch()"
+    />
     </AppCard>
   </div>
 </template>
