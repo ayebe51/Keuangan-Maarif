@@ -12,6 +12,7 @@ use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Audit\Services\AuditService;
 use App\Domain\Bank\Models\BankAccount;
 use App\Domain\Classification\Models\BusinessTransaction;
+use App\Domain\Fund\Services\AllocationCalculationService;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Models\Organization;
 use App\Domain\Organization\Services\TenantContext;
@@ -393,6 +394,12 @@ class PaymentAllocationEngine
                     ? InvoiceStatus::PAID
                     : InvoiceStatus::PARTIALLY_PAID;
                 $invoice->save();
+
+                // P20.6 Full-Settlement Gate: release waiting internal allocation entitlements upon LUNAS
+                if ($invoice->status === InvoiceStatus::PAID) {
+                    app(AllocationCalculationService::class)
+                        ->releaseGatesForPaidReceivable((int) $invoice->id, $orgId);
+                }
 
                 // Update Payment Receipt Balances & Status
                 $consumed = $allocatedAmount->add($overpaymentAmount);

@@ -14,17 +14,21 @@ use App\Domain\Classification\Models\BusinessTransaction;
 use App\Domain\Counterparty\Models\Counterparty;
 use App\Domain\Fund\Enums\FundMatchStatus;
 use App\Domain\Fund\Enums\FundRealizationStatus;
+use App\Domain\Fund\Exceptions\AllocationFullSettlementRequiredException;
 use App\Domain\Fund\Exceptions\FundCommitmentExceededException;
 use App\Domain\Fund\Exceptions\FundHasActiveBalanceException;
 use App\Domain\Fund\Exceptions\FundSelfApprovalException;
 use App\Domain\Fund\Exceptions\InvalidFundWorkflowStateException;
 use App\Domain\Fund\Exceptions\NegativeFundBalanceException;
+use App\Domain\Fund\Models\AllocationEntitlement;
 use App\Domain\Fund\Models\Fund;
 use App\Domain\Fund\Models\FundAllocation;
 use App\Domain\Fund\Models\FundCommitment;
 use App\Domain\Fund\Models\FundRealization;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
+use App\Domain\Receivable\Enums\InvoiceStatus;
+use App\Domain\Receivable\Models\Receivable;
 use App\Models\User;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -178,6 +182,12 @@ class FundRealizationService
                 }
             }
 
+            $entitlementId = ! empty($data['allocation_entitlement_id']) ? (int) $data['allocation_entitlement_id'] : null;
+            $gateOverrideReason = isset($data['gate_override_reason']) ? trim((string) $data['gate_override_reason']) : null;
+            if ($entitlementId !== null) {
+                $this->assertEntitlementSettlementGate($orgId, $entitlementId, $amount, $gateOverrideReason);
+            }
+
             $realizationNumber = $this->numberAllocator->allocate(
                 organizationId: $orgId,
                 prefix: 'FRL',
@@ -191,6 +201,7 @@ class FundRealizationService
                 'fund_id' => $fund->id,
                 'fund_allocation_id' => $allocation->id,
                 'fund_commitment_id' => $commitmentId,
+                'allocation_entitlement_id' => $entitlementId,
                 'fiscal_period_id' => $period->id,
                 'realization_number' => $realizationNumber,
                 'realization_date' => $realizationDate,
@@ -202,6 +213,7 @@ class FundRealizationService
                 'from_committed' => $fromCommitted,
                 'description' => trim((string) $data['description']),
                 'reference_document' => $data['reference_document'] ?? null,
+                'gate_override_reason' => $gateOverrideReason,
                 'status' => FundRealizationStatus::DRAFT->value,
                 'created_by' => $maker->id,
                 'idempotency_key' => $idemKey,
@@ -433,6 +445,24 @@ class FundRealizationService
 
             $allocation->disbursed_amount = Money::of($allocation->disbursed_amount)->add($amt)->getAmount();
             $allocation->save();
+
+            // 4b. Re-verify & update AllocationEntitlement if linked (Supplier Advance vs Full-Settlement Gate)
+            if ($realization->allocation_entitlement_id !== null) {
+                $entitlement = $this->assertEntitlementSettlementGate(
+                    $orgId,
+                    (int) $realization->allocation_entitlement_id,
+                    $amt,
+                    $realization->gate_override_reason
+                );
+                $newDisbursed = bcadd((string) $entitlement->disbursed_amount, $amt->getAmount(), 2);
+                $entitlement->disbursed_amount = $newDisbursed;
+                $entitlement->settlement_gate_status = ($entitlement->is_supplier_advance_eligible && $entitlement->receivable?->status !== InvoiceStatus::PAID)
+                    ? AllocationEntitlement::GATE_ADVANCE_PAID
+                    : (bccomp($newDisbursed, (string) $entitlement->entitled_amount, 2) >= 0
+                        ? AllocationEntitlement::GATE_DISBURSED
+                        : AllocationEntitlement::GATE_ELIGIBLE);
+                $entitlement->save();
+            }
 
             // 5. Update Realization state
             $before = $realization->toArray();
@@ -1054,6 +1084,55 @@ class FundRealizationService
         );
 
         return $realization;
+    }
+
+    private function assertEntitlementSettlementGate(
+        int $organizationId,
+        int $entitlementId,
+        Money $requestedAmount,
+        ?string $overrideReason
+    ): AllocationEntitlement {
+        $entitlement = AllocationEntitlement::withoutGlobalScopes()
+            ->with(['policy', 'receivable'])
+            ->where('id', $entitlementId)
+            ->lockForUpdate()
+            ->first();
+
+        if (! $entitlement || (int) $entitlement->organization_id !== $organizationId) {
+            throw new CrossTenantViolationException("AllocationEntitlement #{$entitlementId} tidak ditemukan atau lintas organisasi.");
+        }
+
+        $remainingEntitlement = bcsub((string) $entitlement->entitled_amount, (string) $entitlement->disbursed_amount, 2);
+        if (bccomp($requestedAmount->getAmount(), $remainingEntitlement, 2) > 0) {
+            throw new InvalidFundWorkflowStateException(
+                "Nominal pencairan (Rp {$requestedAmount->getAmount()}) melebihi sisa hak alokasi '{$entitlement->recipient_code}' (Rp {$remainingEntitlement})."
+            );
+        }
+
+        $policy = $entitlement->policy;
+        $receivable = $entitlement->receivable_id
+            ? Receivable::withoutGlobalScopes()->where('id', $entitlement->receivable_id)->lockForUpdate()->first()
+            : null;
+
+        // Supplier Advance (e.g. Percetakan) is allowed even while Receivable is not fully PAID
+        if ($entitlement->is_supplier_advance_eligible && ($policy === null || $policy->allow_supplier_advance)) {
+            return $entitlement;
+        }
+
+        // Internal beneficiaries require Full-Settlement Gate (Receivable === PAID) unless explicit audited override
+        if ($policy !== null && $policy->requires_full_settlement && $receivable !== null && $receivable->status !== InvoiceStatus::PAID) {
+            if ($overrideReason !== null && mb_strlen(trim($overrideReason)) >= 15) {
+                return $entitlement;
+            }
+
+            throw new AllocationFullSettlementRequiredException(
+                recipientCode: $entitlement->recipient_code,
+                invoiceNumber: $receivable->receivable_number,
+                outstandingAmount: (string) $receivable->outstanding_amount
+            );
+        }
+
+        return $entitlement;
     }
 
     private function assertNoPostedRealizationForBusinessTransaction(int $organizationId, int $businessTransactionId): void
