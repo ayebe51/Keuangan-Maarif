@@ -9,12 +9,23 @@ use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use PDO;
+use PDOException;
 use RuntimeException;
 use Symfony\Component\Process\Process;
 use Throwable;
 
 class PostgresRestoreDrillService
 {
+    public const DRILL_DB_PREFIX = 'maarif_drill_';
+
+    private const DEFAULT_CLEANUP_MAX_ATTEMPTS = 6;
+
+    private const DEFAULT_CLEANUP_TIMEOUT_SECONDS = 15;
+
+    /** @var list<int> */
+    private const CLEANUP_BACKOFF_MS = [150, 250, 400, 600, 800];
+
     public function __construct(
         private readonly PostgresBackupService $backupService
     ) {}
@@ -91,6 +102,7 @@ class PostgresRestoreDrillService
 
         $dbCreated = false;
         $cleanedUp = false;
+        $cleanupResult = null;
         $rtoMs = 0;
         $audit = [];
         $checks = [];
@@ -104,7 +116,7 @@ class PostgresRestoreDrillService
                 port: $port,
                 username: $username,
                 dbname: 'postgres',
-                sql: sprintf('CREATE DATABASE "%s" ENCODING \'UTF8\';', $drillDb),
+                sql: sprintf('CREATE DATABASE %s ENCODING \'UTF8\';', $this->quoteIdentifier($drillDb)),
                 env: $env,
                 timeout: $timeout
             );
@@ -137,10 +149,11 @@ class PostgresRestoreDrillService
             $checks = $this->evaluateIntegrityChecks($audit, $manifest);
             $allChecksPassed = ! in_array(false, $checks, true);
         } finally {
-            // Step 6: Unconditional cleanup of temporary drill database
+            // Step 6: Unconditional safe cleanup of temporary drill database (client backend only)
             if ($dbCreated && ! $keepTempDb) {
                 DB::purge('pgsql');
-                $cleanedUp = $this->dropDrillDatabase($psql, $host, $port, $username, $drillDb, $env, $timeout);
+                $cleanupResult = $this->dropDrillDatabase($drillDb);
+                $cleanedUp = (bool) $cleanupResult['cleaned_up'];
             }
         }
 
@@ -171,6 +184,7 @@ class PostgresRestoreDrillService
             'total_duration_ms' => $totalDurationMs,
             'all_checks_passed' => $allChecksPassed,
             'cleaned_up' => $cleanedUp,
+            'cleanup_reason' => $cleanupResult['reason'] ?? null,
             'checks' => $checks,
         ];
 
@@ -184,38 +198,29 @@ class PostgresRestoreDrillService
     }
 
     /**
-     * Check whether a given database currently exists in PostgreSQL pg_database.
+     * Check whether a given database currently exists in PostgreSQL pg_database
+     * using parameterized administrative PDO query.
      */
     public function databaseExists(string $databaseName): bool
     {
         $this->assertValidIdentifier($databaseName);
 
-        $pgConfig = (array) config('database.connections.pgsql', []);
-        $psql = $this->backupService->resolveBinary('psql');
-        $env = $this->backupService->buildPgEnv((string) ($pgConfig['password'] ?? ''));
+        $pdo = $this->openAdminPdoConnection();
+        $stmt = $pdo->prepare('SELECT COUNT(*) FROM pg_database WHERE datname = :dbname');
+        $stmt->execute([':dbname' => $databaseName]);
 
-        $output = $this->runPsqlCommand(
-            psql: $psql,
-            host: (string) ($pgConfig['host'] ?? '127.0.0.1'),
-            port: (string) ($pgConfig['port'] ?? '5432'),
-            username: (string) ($pgConfig['username'] ?? 'postgres'),
-            dbname: 'postgres',
-            sql: sprintf("SELECT COUNT(*) FROM pg_database WHERE datname = '%s';", $databaseName),
-            env: $env,
-            timeout: 30,
-            tuplesOnly: true
-        );
-
-        return trim($output) !== '' && (int) trim($output) > 0;
+        return ((int) $stmt->fetchColumn()) > 0;
     }
 
     /**
-     * Reject any target database that is protected or has an unsafe identifier.
+     * Reject any target database that is protected, outside the temporary `maarif_drill_`
+     * namespace, or has an unsafe SQL identifier (P15.7-OH-2).
      */
     public function assertSafeDrillDatabaseName(string $dbName): void
     {
         $this->assertValidIdentifier($dbName);
 
+        $normalized = strtolower($dbName);
         $protected = array_unique(array_filter([
             'maarif_keuangan',
             'maarif_keuangan_test',
@@ -226,9 +231,268 @@ class PostgresRestoreDrillService
             strtolower((string) env('PG_TEST_DATABASE', 'maarif_keuangan_test')),
         ]));
 
-        if (in_array(strtolower($dbName), $protected, true)) {
+        if (in_array($normalized, $protected, true)) {
             throw new RuntimeException("Target database '{$dbName}' dilindungi dan dilarang digunakan sebagai database restore drill.");
         }
+
+        if (! str_starts_with($normalized, self::DRILL_DB_PREFIX) || ! preg_match('/^maarif_drill_[a-z0-9_]{3,49}$/', $dbName)) {
+            throw new RuntimeException(
+                "Target database '{$dbName}' tidak diizinkan untuk restore drill: hanya namespace sementara berawalan '".self::DRILL_DB_PREFIX."' yang diperbolehkan."
+            );
+        }
+    }
+
+    /**
+     * Canonical parameterized SQL for terminating ONLY client backends on a verified temporary
+     * drill database. Strictly excludes PostgreSQL background workers, autovacuum workers,
+     * connections to other databases, and the administrative cleanup connection itself.
+     */
+    public static function clientBackendTerminationQuery(): string
+    {
+        return "SELECT pid, pg_terminate_backend(pid) AS terminated FROM pg_stat_activity WHERE datname = :dbname AND pid <> pg_backend_pid() AND backend_type = 'client backend'";
+    }
+
+    /**
+     * Canonical parameterized SQL for verifying zero remaining client backends on the target
+     * drill database prior to DROP DATABASE.
+     */
+    public static function activeClientBackendCountQuery(): string
+    {
+        return "SELECT COUNT(*) FROM pg_stat_activity WHERE datname = :dbname AND pid <> pg_backend_pid() AND backend_type = 'client backend'";
+    }
+
+    /**
+     * Safely tears down a verified temporary `maarif_drill_*` database via an administrative
+     * PDO connection on `postgres` (P15.7-OH-1 & P15.7-OH-2):
+     * - Enforces `maarif_drill_` allowlist + protected database deny-list before any PG call
+     * - Verifies administrative connection `current_database() === 'postgres'`
+     * - Terminates ONLY `backend_type = 'client backend'` on the target DB (never autovacuum/background workers)
+     * - Uses bounded retry/backoff and timeout
+     * - Verifies zero remaining active client backends BEFORE issuing `DROP DATABASE IF EXISTS`
+     * - Explicitly fails without unsafe DROP if client backends remain unstoppable
+     * - Verifies post-drop absence in `pg_database` before declaring `cleaned_up = true`
+     *
+     * @return array{
+     *     cleaned_up: bool,
+     *     database: string,
+     *     existed: bool,
+     *     terminated_pids: list<int>,
+     *     remaining_client_backends: int,
+     *     attempts: int,
+     *     reason: ?string
+     * }
+     */
+    public function dropDrillDatabase(
+        string $drillDb,
+        int $maxAttempts = self::DEFAULT_CLEANUP_MAX_ATTEMPTS,
+        int $timeoutSeconds = self::DEFAULT_CLEANUP_TIMEOUT_SECONDS
+    ): array {
+        $this->assertSafeDrillDatabaseName($drillDb);
+
+        $maxAttempts = max(1, $maxAttempts);
+        $timeoutSeconds = max(1, $timeoutSeconds);
+        $deadline = microtime(true) + $timeoutSeconds;
+
+        $terminatedPids = [];
+        $attempts = 0;
+        $existed = false;
+        $remainingClientBackends = 0;
+        $lastReason = null;
+
+        try {
+            $pdo = $this->openAdminPdoConnection();
+
+            $existsStmt = $pdo->prepare('SELECT COUNT(*) FROM pg_database WHERE datname = :dbname');
+            $existsStmt->execute([':dbname' => $drillDb]);
+            $existed = ((int) $existsStmt->fetchColumn()) > 0;
+
+            if (! $existed) {
+                return [
+                    'cleaned_up' => true,
+                    'database' => $drillDb,
+                    'existed' => false,
+                    'terminated_pids' => [],
+                    'remaining_client_backends' => 0,
+                    'attempts' => 1,
+                    'reason' => null,
+                ];
+            }
+
+            $countStmt = $pdo->prepare(self::activeClientBackendCountQuery());
+            $quotedDb = $this->quoteIdentifier($drillDb);
+
+            for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+                $attempts = $attempt;
+
+                // 1. Terminate ONLY client backends targeting this temporary drill DB
+                $termResult = $this->terminateClientBackends($pdo, $drillDb);
+                foreach ($termResult['terminated_pids'] as $pid) {
+                    if (! in_array($pid, $terminatedPids, true)) {
+                        $terminatedPids[] = $pid;
+                    }
+                }
+
+                // 2. Give PostgreSQL a short grace slice if any client backend was just signaled
+                if ($termResult['terminated_pids'] !== []) {
+                    usleep(100_000);
+                }
+
+                // 3. Re-verify zero remaining client backends BEFORE DROP DATABASE
+                $countStmt->execute([':dbname' => $drillDb]);
+                $remainingClientBackends = (int) $countStmt->fetchColumn();
+
+                if ($remainingClientBackends > 0) {
+                    $failedList = $termResult['failed_pids'] !== []
+                        ? ' (gagal terminate PID: '.implode(',', $termResult['failed_pids']).')'
+                        : '';
+                    $lastReason = "Masih terdapat {$remainingClientBackends} client backend aktif pada database drill '{$drillDb}'{$failedList}; DROP DATABASE dibatalkan demi keamanan.";
+
+                    if ($attempt < $maxAttempts && microtime(true) < $deadline) {
+                        $this->sleepCleanupBackoff($attempt, $deadline);
+
+                        continue;
+                    }
+
+                    break;
+                }
+
+                // 4. Execute DROP DATABASE IF EXISTS only after verifying 0 active client backends
+                try {
+                    $pdo->exec("DROP DATABASE IF EXISTS {$quotedDb};");
+                } catch (PDOException $e) {
+                    $sqlState = (string) ($e->errorInfo[0] ?? $e->getCode());
+                    $lastReason = "DROP DATABASE gagal pada '{$drillDb}' (SQLSTATE {$sqlState}): {$e->getMessage()}";
+
+                    // Retry only transient object_in_use (55006) e.g. new client session or finishing autovacuum
+                    if ($sqlState === '55006' && $attempt < $maxAttempts && microtime(true) < $deadline) {
+                        $this->sleepCleanupBackoff($attempt, $deadline);
+
+                        continue;
+                    }
+
+                    break;
+                }
+
+                // 5. Verify post-drop absence in pg_database
+                $existsStmt->execute([':dbname' => $drillDb]);
+                if (((int) $existsStmt->fetchColumn()) === 0) {
+                    return [
+                        'cleaned_up' => true,
+                        'database' => $drillDb,
+                        'existed' => true,
+                        'terminated_pids' => $terminatedPids,
+                        'remaining_client_backends' => 0,
+                        'attempts' => $attempts,
+                        'reason' => null,
+                    ];
+                }
+
+                $lastReason = "Database drill '{$drillDb}' masih terdeteksi di pg_database setelah DROP DATABASE.";
+                if ($attempt < $maxAttempts && microtime(true) < $deadline) {
+                    $this->sleepCleanupBackoff($attempt, $deadline);
+                }
+            }
+        } catch (Throwable $e) {
+            $lastReason = $e->getMessage();
+        }
+
+        Log::channel('jobs')->error('Failed to drop temporary PostgreSQL restore drill database', [
+            'drill_database' => $drillDb,
+            'attempts' => $attempts,
+            'remaining_client_backends' => $remainingClientBackends,
+            'terminated_pids' => $terminatedPids,
+            'error' => $lastReason ?? 'Unknown cleanup failure',
+        ]);
+
+        return [
+            'cleaned_up' => false,
+            'database' => $drillDb,
+            'existed' => $existed,
+            'terminated_pids' => $terminatedPids,
+            'remaining_client_backends' => $remainingClientBackends,
+            'attempts' => $attempts,
+            'reason' => $lastReason ?? 'Gagal membersihkan database drill sementara.',
+        ];
+    }
+
+    /**
+     * Executes the parameterized `client backend`-only termination query and classifies
+     * succeeded vs failed PIDs explicitly. Protected to allow deterministic failure-path testing.
+     *
+     * @return array{terminated_pids: list<int>, failed_pids: list<int>}
+     */
+    protected function terminateClientBackends(PDO $pdo, string $drillDb): array
+    {
+        $stmt = $pdo->prepare(self::clientBackendTerminationQuery());
+        $stmt->execute([':dbname' => $drillDb]);
+
+        $terminatedPids = [];
+        $failedPids = [];
+
+        foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+            $pid = (int) $row['pid'];
+            $ok = filter_var($row['terminated'] ?? false, FILTER_VALIDATE_BOOLEAN);
+            if ($ok) {
+                $terminatedPids[] = $pid;
+            } else {
+                $failedPids[] = $pid;
+            }
+        }
+
+        return [
+            'terminated_pids' => $terminatedPids,
+            'failed_pids' => $failedPids,
+        ];
+    }
+
+    /**
+     * Opens a dedicated administrative PDO connection to the `postgres` maintenance database
+     * and asserts `current_database() === 'postgres'` so it can never be connected to the target
+     * drill database or to production `maarif_keuangan`.
+     */
+    protected function openAdminPdoConnection(): PDO
+    {
+        $pgConfig = (array) config('database.connections.pgsql', []);
+        $host = (string) ($pgConfig['host'] ?? '127.0.0.1');
+        $port = (string) ($pgConfig['port'] ?? '5432');
+        $username = (string) ($pgConfig['username'] ?? 'postgres');
+        $password = (string) ($pgConfig['password'] ?? '');
+
+        $pdo = new PDO(
+            sprintf('pgsql:host=%s;port=%s;dbname=postgres', $host, $port),
+            $username,
+            $password,
+            [
+                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
+            ]
+        );
+
+        $currentDb = (string) $pdo->query('SELECT current_database()')->fetchColumn();
+        if ($currentDb !== 'postgres') {
+            throw new RuntimeException(
+                "Koneksi administratif cleanup tidak berada di database 'postgres' (terdeteksi: '{$currentDb}')."
+            );
+        }
+
+        return $pdo;
+    }
+
+    private function sleepCleanupBackoff(int $attempt, float $deadline): void
+    {
+        $backoffMs = self::CLEANUP_BACKOFF_MS[min($attempt - 1, count(self::CLEANUP_BACKOFF_MS) - 1)];
+        $remainingMs = (int) max(0, floor(($deadline - microtime(true)) * 1000));
+        $sleepMs = min($backoffMs, $remainingMs);
+        if ($sleepMs > 0) {
+            usleep($sleepMs * 1000);
+        }
+    }
+
+    private function quoteIdentifier(string $identifier): string
+    {
+        $this->assertValidIdentifier($identifier);
+
+        return '"'.str_replace('"', '""', $identifier).'"';
     }
 
     private function assertValidIdentifier(string $identifier): void
@@ -359,69 +623,6 @@ class PostgresRestoreDrillService
             'trial_balance_balanced' => $trialBalanceBalanced,
             'r14_l3_clean' => $r14Clean,
         ];
-    }
-
-    /**
-     * Terminate active sessions on the temporary drill database and drop it cleanly.
-     *
-     * @param  array<string, string>  $env
-     */
-    private function dropDrillDatabase(
-        string $psql,
-        string $host,
-        string $port,
-        string $username,
-        string $drillDb,
-        array $env,
-        int $timeout
-    ): bool {
-        try {
-            $this->runPsqlCommand(
-                psql: $psql,
-                host: $host,
-                port: $port,
-                username: $username,
-                dbname: 'postgres',
-                sql: sprintf(
-                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '%s' AND pid <> pg_backend_pid();",
-                    $drillDb
-                ),
-                env: $env,
-                timeout: $timeout
-            );
-
-            $this->runPsqlCommand(
-                psql: $psql,
-                host: $host,
-                port: $port,
-                username: $username,
-                dbname: 'postgres',
-                sql: sprintf('DROP DATABASE IF EXISTS "%s";', $drillDb),
-                env: $env,
-                timeout: $timeout
-            );
-
-            $remaining = trim($this->runPsqlCommand(
-                psql: $psql,
-                host: $host,
-                port: $port,
-                username: $username,
-                dbname: 'postgres',
-                sql: sprintf("SELECT COUNT(*) FROM pg_database WHERE datname = '%s';", $drillDb),
-                env: $env,
-                timeout: 30,
-                tuplesOnly: true
-            ));
-
-            return $remaining === '0';
-        } catch (Throwable $e) {
-            Log::channel('jobs')->error('Failed to drop temporary PostgreSQL restore drill database', [
-                'drill_database' => $drillDb,
-                'error' => $e->getMessage(),
-            ]);
-
-            return false;
-        }
     }
 
     /**
