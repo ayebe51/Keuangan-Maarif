@@ -19,6 +19,7 @@ use App\Domain\Counterparty\Models\Counterparty;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
 use App\Models\User;
+use Carbon\Carbon;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
@@ -214,6 +215,12 @@ class UnappliedCashHandler
                     "Cannot resolve unapplied cash: transaction {$tx->transaction_number} is period locked."
                 );
             }
+
+            $txDate = $tx->transaction_date instanceof Carbon
+                ? $tx->transaction_date->format('Y-m-d')
+                : ($tx->transaction_date ? substr((string) $tx->transaction_date, 0, 10) : now()->format('Y-m-d'));
+
+            app(FiscalPeriodService::class)->ensureDateInOpenPeriod($txDate, $orgId, lockForUpdate: true);
 
             if ($tx->isPosted()) {
                 throw new InvalidWorkflowStateException(
