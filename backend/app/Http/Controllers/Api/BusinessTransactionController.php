@@ -12,6 +12,21 @@ class BusinessTransactionController extends Controller
 {
     public function index(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), [
+            'journal.view',
+            'journal.create',
+            'journal.review',
+            'journal.approve',
+            'journal.post',
+            'journal.reverse',
+            'classification.view',
+            'classification.review',
+            'classification.override',
+            'audit.view',
+        ])) {
+            return $this->denyPermission('Akses ditolak: izin journal.view atau classification.view diperlukan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $query = BusinessTransaction::where('organization_id', $tenantId)
             ->with(['bankTransaction', 'counterparty', 'targetAccount', 'transactionCategory', 'fund']);
@@ -50,8 +65,23 @@ class BusinessTransactionController extends Controller
         return response()->json($transactions);
     }
 
-    public function show(int $id): JsonResponse
+    public function show(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), [
+            'journal.view',
+            'journal.create',
+            'journal.review',
+            'journal.approve',
+            'journal.post',
+            'journal.reverse',
+            'classification.view',
+            'classification.review',
+            'classification.override',
+            'audit.view',
+        ])) {
+            return $this->denyPermission('Akses ditolak: izin journal.view atau classification.view diperlukan.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $transaction = BusinessTransaction::where('organization_id', $tenantId)
             ->with(['bankTransaction', 'counterparty', 'targetAccount', 'transactionCategory', 'fund', 'suggestions', 'journalEntries'])

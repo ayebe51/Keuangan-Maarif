@@ -20,6 +20,10 @@ class JournalEntryController extends Controller
 
     public function index(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['journal.view', 'journal.create', 'journal.review', 'journal.approve', 'journal.post', 'journal.reverse', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin journal.view diperlukan untuk melihat daftar jurnal.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $query = JournalEntry::where('organization_id', $tenantId)
             ->with(['lines.account', 'postedBy', 'createdBy']);
@@ -43,6 +47,10 @@ class JournalEntryController extends Controller
 
     public function show(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['journal.view', 'journal.create', 'journal.review', 'journal.approve', 'journal.post', 'journal.reverse', 'audit.view'])) {
+            return $this->denyPermission('Akses ditolak: izin journal.view diperlukan untuk melihat detail jurnal.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $entry = JournalEntry::where('organization_id', $tenantId)
             ->with(['lines.account', 'fiscalPeriod', 'postedBy', 'createdBy', 'reversedEntry'])
@@ -53,6 +61,10 @@ class JournalEntryController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['journal.create'])) {
+            return $this->denyPermission('Akses ditolak: izin journal.create diperlukan untuk membuat draft jurnal manual.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([
@@ -86,6 +98,10 @@ class JournalEntryController extends Controller
 
     public function post(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['journal.post', 'journal.approve'])) {
+            return $this->denyPermission('Akses ditolak: izin journal.post atau journal.approve diperlukan untuk memposting jurnal.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $entry = JournalEntry::where('organization_id', $tenantId)->findOrFail($id);
 
@@ -99,6 +115,10 @@ class JournalEntryController extends Controller
 
     public function reverse(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['journal.reverse'])) {
+            return $this->denyPermission('Akses ditolak: izin journal.reverse diperlukan untuk membalik jurnal.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $entry = JournalEntry::where('organization_id', $tenantId)->findOrFail($id);
 
