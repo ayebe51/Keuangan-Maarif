@@ -17,6 +17,10 @@ class BankAccountController extends Controller
 
     public function index(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['bank.view', 'bank.manage', 'master_data.view', 'reconciliation.view', 'report.view'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat daftar rekening bank.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $query = BankAccount::where('organization_id', $tenantId)->with(['account']);
 
@@ -33,8 +37,12 @@ class BankAccountController extends Controller
         return response()->json(['data' => $accounts]);
     }
 
-    public function show(int $id): JsonResponse
+    public function show(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['bank.view', 'bank.manage', 'master_data.view', 'reconciliation.view', 'report.view'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat detail rekening bank.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $account = BankAccount::where('organization_id', $tenantId)
             ->with(['account', 'openingBalanceSources'])
@@ -45,6 +53,10 @@ class BankAccountController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['bank.manage', 'master_data.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin menambah rekening bank.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([
@@ -73,6 +85,10 @@ class BankAccountController extends Controller
 
     public function update(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['bank.manage', 'master_data.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin mengubah rekening bank.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $bankAccount = BankAccount::where('organization_id', $tenantId)->findOrFail($id);
 
@@ -98,6 +114,10 @@ class BankAccountController extends Controller
 
     public function destroy(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['bank.manage', 'master_data.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin menghapus rekening bank.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $bankAccount = BankAccount::where('organization_id', $tenantId)->findOrFail($id);
 

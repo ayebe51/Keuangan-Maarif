@@ -18,6 +18,10 @@ class CounterpartyController extends Controller
 
     public function index(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.view', 'master_data.manage', 'receivable.view', 'classification.view', 'journal.view'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat daftar counterparty.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $query = Counterparty::where('organization_id', $tenantId)->with(['aliases']);
 
@@ -45,8 +49,12 @@ class CounterpartyController extends Controller
         return response()->json(['data' => $counterparties]);
     }
 
-    public function show(int $id): JsonResponse
+    public function show(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.view', 'master_data.manage', 'receivable.view', 'classification.view', 'journal.view'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat detail counterparty.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $counterparty = Counterparty::where('organization_id', $tenantId)
             ->with(['aliases'])
@@ -57,6 +65,10 @@ class CounterpartyController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin mendaftarkan counterparty baru.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([
@@ -84,6 +96,10 @@ class CounterpartyController extends Controller
 
     public function update(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin mengubah data counterparty.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $counterparty = Counterparty::where('organization_id', $tenantId)->findOrFail($id);
 
@@ -108,6 +124,10 @@ class CounterpartyController extends Controller
 
     public function destroy(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin menghapus counterparty.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $counterparty = Counterparty::where('organization_id', $tenantId)->findOrFail($id);
 
@@ -120,6 +140,10 @@ class CounterpartyController extends Controller
 
     public function addAlias(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin menambah alias counterparty.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $counterparty = Counterparty::where('organization_id', $tenantId)->findOrFail($id);
 
@@ -143,6 +167,10 @@ class CounterpartyController extends Controller
 
     public function removeAlias(Request $request, int $id, int $aliasId): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin menghapus alias counterparty.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $counterparty = Counterparty::where('organization_id', $tenantId)->findOrFail($id);
 
@@ -159,6 +187,10 @@ class CounterpartyController extends Controller
 
     public function resolve(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.view', 'master_data.manage', 'classification.view', 'classification.review', 'receivable.view'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melakukan resolusi counterparty.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $rawName = $request->input('name') ?? $request->query('name', '');
 

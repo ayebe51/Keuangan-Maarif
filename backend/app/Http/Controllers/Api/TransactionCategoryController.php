@@ -17,6 +17,10 @@ class TransactionCategoryController extends Controller
 
     public function index(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.view', 'master_data.manage', 'classification.view', 'journal.view'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat kategori transaksi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $query = TransactionCategory::where('organization_id', $tenantId)
             ->with(['debitAccount', 'creditAccount']);
@@ -34,8 +38,12 @@ class TransactionCategoryController extends Controller
         return response()->json(['data' => $categories]);
     }
 
-    public function show(int $id): JsonResponse
+    public function show(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.view', 'master_data.manage', 'classification.view', 'journal.view'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat detail kategori transaksi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $category = TransactionCategory::where('organization_id', $tenantId)
             ->with(['debitAccount', 'creditAccount'])
@@ -46,6 +54,10 @@ class TransactionCategoryController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin membuat kategori transaksi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([
@@ -70,6 +82,10 @@ class TransactionCategoryController extends Controller
 
     public function update(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin mengubah kategori transaksi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $category = TransactionCategory::where('organization_id', $tenantId)->findOrFail($id);
 
@@ -93,6 +109,10 @@ class TransactionCategoryController extends Controller
 
     public function destroy(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin menghapus kategori transaksi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $category = TransactionCategory::where('organization_id', $tenantId)->findOrFail($id);
 

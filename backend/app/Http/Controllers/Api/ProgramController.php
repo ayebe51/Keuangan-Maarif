@@ -17,6 +17,10 @@ class ProgramController extends Controller
 
     public function index(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.view', 'master_data.manage', 'fund.view', 'report.view'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat daftar program.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $query = Program::where('organization_id', $tenantId)->with(['allocations']);
 
@@ -37,8 +41,12 @@ class ProgramController extends Controller
         return response()->json(['data' => $programs]);
     }
 
-    public function show(int $id): JsonResponse
+    public function show(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.view', 'master_data.manage', 'fund.view', 'report.view'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat detail program.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $program = Program::where('organization_id', $tenantId)
             ->with(['allocations.fund'])
@@ -49,6 +57,10 @@ class ProgramController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.manage', 'fund.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin membuat program baru.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([
@@ -70,6 +82,10 @@ class ProgramController extends Controller
 
     public function update(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.manage', 'fund.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin mengubah program.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $program = Program::where('organization_id', $tenantId)->findOrFail($id);
 
@@ -90,6 +106,10 @@ class ProgramController extends Controller
 
     public function destroy(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['master_data.manage', 'fund.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin menghapus program.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $program = Program::where('organization_id', $tenantId)->findOrFail($id);
 

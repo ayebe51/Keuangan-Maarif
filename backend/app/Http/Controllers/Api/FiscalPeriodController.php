@@ -18,6 +18,10 @@ class FiscalPeriodController extends Controller
 
     public function index(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['period.view', 'period.manage', 'period.close', 'period.reopen'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat daftar periode fiskal.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $periods = FiscalPeriod::where('organization_id', $tenantId)
             ->orderByDesc('start_date')
@@ -28,6 +32,10 @@ class FiscalPeriodController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['period.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin membuat periode fiskal baru.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([
@@ -51,6 +59,10 @@ class FiscalPeriodController extends Controller
 
     public function close(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['period.close'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin menutup periode fiskal.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $period = FiscalPeriod::where('organization_id', $tenantId)->findOrFail($id);
 
@@ -72,6 +84,10 @@ class FiscalPeriodController extends Controller
 
     public function reopen(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['period.reopen'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin membuka kembali periode fiskal.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $period = FiscalPeriod::where('organization_id', $tenantId)->findOrFail($id);
 

@@ -18,6 +18,10 @@ class AccountController extends Controller
 
     public function index(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['coa.view', 'coa.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat Bagan Akun (COA).');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $query = Account::where('organization_id', $tenantId);
 
@@ -36,6 +40,10 @@ class AccountController extends Controller
 
     public function tree(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['coa.view', 'coa.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat pohon Bagan Akun (COA).');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $tree = $this->accountService->getTree($tenantId);
 
@@ -44,6 +52,10 @@ class AccountController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['coa.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin membuat akun COA baru.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([
@@ -69,6 +81,10 @@ class AccountController extends Controller
 
     public function update(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['coa.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin mengubah akun COA.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $account = Account::where('organization_id', $tenantId)->findOrFail($id);
 
@@ -91,6 +107,10 @@ class AccountController extends Controller
 
     public function mappings(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['coa.view', 'coa.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat pemetaan akun COA.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $mappings = AccountMapping::where('organization_id', $tenantId)
             ->with(['account'])
@@ -102,6 +122,10 @@ class AccountController extends Controller
 
     public function storeMapping(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['coa.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin mengubah pemetaan akun COA.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([

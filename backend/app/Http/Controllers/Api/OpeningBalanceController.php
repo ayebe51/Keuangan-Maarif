@@ -18,6 +18,10 @@ class OpeningBalanceController extends Controller
 
     public function index(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['coa.view', 'period.view', 'journal.view'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat daftar saldo awal.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $sources = OpeningBalanceSource::where('organization_id', $tenantId)
             ->with(['fiscalPeriod', 'journalEntry', 'createdBy'])
@@ -29,6 +33,10 @@ class OpeningBalanceController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['coa.manage', 'period.manage', 'journal.create'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin mencatat sumber saldo awal.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([
@@ -53,6 +61,10 @@ class OpeningBalanceController extends Controller
 
     public function process(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['journal.post', 'period.manage', 'coa.manage'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin memposting saldo awal ke buku besar.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $source = OpeningBalanceSource::where('organization_id', $tenantId)->findOrFail($id);
 
