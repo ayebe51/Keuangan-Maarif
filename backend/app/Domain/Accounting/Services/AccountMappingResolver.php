@@ -475,6 +475,14 @@ class AccountMappingResolver
             );
         }
 
+        // 5b. Guard against reserved accounts from other domains (2200 Unapplied Cash, 1210 Receivable)
+        if (in_array($resolvedAccount->code, Fund::RESERVED_NON_FUND_ACCOUNT_CODES, true)) {
+            throw new InvalidFundAccountMappingException(
+                $fund->code,
+                "Fund '{$fund->code}' cannot map to reserved account '{$resolvedAccount->code}' ({$resolvedAccount->name})."
+            );
+        }
+
         // 6. Universal account validation: Must be liability account (credit normal balance)
         $this->validateAccount($resolvedAccount, $organizationId, Account::TYPE_LIABILITY, Account::BALANCE_CREDIT);
 
