@@ -17,6 +17,10 @@ class ClassificationRuleController extends Controller
 
     public function index(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['classification.view', 'classification.review', 'classification.override'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat aturan klasifikasi transaksi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $query = ClassificationRule::where('organization_id', $tenantId)
             ->with(['targetAccount', 'transactionCategory', 'counterparty', 'fund', 'bankAccount']);
@@ -46,8 +50,12 @@ class ClassificationRuleController extends Controller
         return response()->json(['data' => $rules]);
     }
 
-    public function show(int $id): JsonResponse
+    public function show(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['classification.view', 'classification.review', 'classification.override'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat detail aturan klasifikasi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $rule = ClassificationRule::where('organization_id', $tenantId)
             ->with(['targetAccount', 'transactionCategory', 'counterparty', 'fund', 'bankAccount'])
@@ -58,6 +66,10 @@ class ClassificationRuleController extends Controller
 
     public function store(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['classification.review', 'classification.override'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin membuat aturan klasifikasi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([
@@ -90,6 +102,10 @@ class ClassificationRuleController extends Controller
 
     public function update(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['classification.review', 'classification.override'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin mengubah aturan klasifikasi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $rule = ClassificationRule::where('organization_id', $tenantId)->findOrFail($id);
 
@@ -121,6 +137,10 @@ class ClassificationRuleController extends Controller
 
     public function destroy(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['classification.review', 'classification.override'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin menghapus aturan klasifikasi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $rule = ClassificationRule::where('organization_id', $tenantId)->findOrFail($id);
 
@@ -131,6 +151,10 @@ class ClassificationRuleController extends Controller
 
     public function reorder(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['classification.review', 'classification.override'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin mengatur urutan prioritas aturan klasifikasi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([

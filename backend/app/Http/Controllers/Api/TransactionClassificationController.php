@@ -19,6 +19,10 @@ class TransactionClassificationController extends Controller
 
     public function classifyBatch(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['classification.review', 'classification.override'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin menjalankan klasifikasi batch.');
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $validated = $request->validate([
@@ -43,6 +47,10 @@ class TransactionClassificationController extends Controller
 
     public function classifySingle(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['classification.review', 'classification.override'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin mengklasifikasikan transaksi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $tx = BankTransaction::where('organization_id', $tenantId)->findOrFail($id);
 
@@ -56,6 +64,10 @@ class TransactionClassificationController extends Controller
 
     public function getUnclassified(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['classification.view', 'classification.review', 'classification.override'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat antrean transaksi belum terklasifikasi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $query = BankTransaction::where('organization_id', $tenantId)
             ->where(function ($q) {
@@ -80,6 +92,10 @@ class TransactionClassificationController extends Controller
 
     public function getSuggestions(Request $request): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['classification.view', 'classification.review', 'classification.override'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melihat saran klasifikasi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $query = ClassificationSuggestion::where('organization_id', $tenantId)
             ->where('status', ClassificationSuggestion::STATUS_PENDING)
@@ -93,6 +109,10 @@ class TransactionClassificationController extends Controller
 
     public function applySuggestion(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['classification.review', 'classification.override'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin menerapkan saran klasifikasi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $suggestion = ClassificationSuggestion::where('organization_id', $tenantId)
             ->with('businessTransaction')
@@ -108,6 +128,10 @@ class TransactionClassificationController extends Controller
 
     public function rejectSuggestion(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['classification.review', 'classification.override'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin menolak saran klasifikasi.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $suggestion = ClassificationSuggestion::where('organization_id', $tenantId)->findOrFail($id);
 
@@ -120,6 +144,10 @@ class TransactionClassificationController extends Controller
 
     public function manualClassify(Request $request, int $id): JsonResponse
     {
+        if (! $this->userHasAnyPermission($request->user(), ['classification.review', 'classification.override'])) {
+            return $this->denyPermission('Akses ditolak: Anda tidak memiliki izin melakukan klasifikasi manual.');
+        }
+
         $tenantId = TenantContext::getTenantId();
         $tx = BankTransaction::where('organization_id', $tenantId)->findOrFail($id);
 
