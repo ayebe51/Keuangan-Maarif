@@ -362,4 +362,190 @@ class PostgreSqlReceivableConcurrencyTest extends TestCase
         $this->expectException(ClosedFiscalPeriodException::class);
         app(ReceivableWaiverService::class)->approve($waiver->id, $f['checker']);
     }
+
+    /**
+     * RSK-15: True multi-process parallel race on live PostgreSQL 16.11 —
+     * 5 independent OS PHP worker processes simultaneously attempt to settle the SAME Rp 1.000.000 invoice
+     * using 5 distinct Rp 1.000.000 receipts. EXACTLY 1 MUST succeed, 4 MUST reject cleanly,
+     * with ZERO negative balance, ZERO duplicate GL, and 0.00 GL-to-Subledger discrepancy!
+     */
+    public function test_rsk_15_parallel_multi_process_allocation_race_on_postgresql(): void
+    {
+        $this->skipIfNotPostgreSql();
+        $f = $this->createIsolatedOrgFixtures('rsk15');
+        TenantContext::setTenantId($f['org']->id);
+
+        $invoice = $this->issueInvoice($f, '1000000.00');
+        $receiptIds = [];
+        $receiptSvc = app(PaymentReceiptService::class);
+        for ($i = 0; $i < 5; $i++) {
+            $r = $receiptSvc->registerManual(RegisterPaymentReceiptDTO::fromArray([
+                'organization_id' => $f['org']->id,
+                'bank_account_id' => $f['bankAccount']->id,
+                'receipt_date' => '2026-03-15',
+                'amount' => '1000000.00',
+                'counterparty_id' => $f['school']->id,
+            ]), $f['maker']);
+            $receiptIds[] = $r->id;
+        }
+
+        $pgDb = env('PG_TEST_DATABASE', 'maarif_keuangan_test');
+        $basePath = base_path();
+        $startAt = microtime(true) + 1.0;
+
+        $workerCode = <<<'PHP'
+require $argv[1] . '/vendor/autoload.php';
+$app = require $argv[1] . '/bootstrap/app.php';
+$kernel = $app->make(Illuminate\Contracts\Console\Kernel::class);
+$kernel->bootstrap();
+config(['database.default' => 'pgsql', 'database.connections.pgsql.database' => $argv[2]]);
+Illuminate\Support\Facades\DB::purge('pgsql');
+App\Domain\Organization\Services\TenantContext::setTenantId((int) $argv[3]);
+$target = (float) $argv[7];
+while (microtime(true) < $target) { usleep(5000); }
+try {
+    $actor = App\Models\User::withoutGlobalScopes()->findOrFail((int) $argv[6]);
+    $alloc = app(App\Domain\Receivable\Services\PaymentAllocationEngine::class)->allocate(
+        new App\Domain\Receivable\DTOs\AllocatePaymentDTO((int) $argv[5], (int) $argv[4], '2026-03-15'),
+        $actor
+    );
+    echo json_encode(['ok' => true, 'allocation_id' => $alloc->id]);
+} catch (Throwable $e) {
+    echo json_encode(['ok' => false, 'exception' => get_class($e), 'message' => $e->getMessage()]);
+}
+PHP;
+
+        $procs = [];
+        $pipesList = [];
+        foreach ($receiptIds as $rid) {
+            $cmd = [
+                PHP_BINARY, '-r', $workerCode,
+                $basePath, $pgDb, (string) $f['org']->id, (string) $invoice->id, (string) $rid, (string) $f['checker']->id, (string) $startAt,
+            ];
+            $proc = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+            $this->assertIsResource($proc);
+            $procs[] = $proc;
+            $pipesList[] = $pipes;
+        }
+
+        $results = [];
+        foreach ($procs as $idx => $proc) {
+            $stdout = stream_get_contents($pipesList[$idx][1]);
+            $stderr = stream_get_contents($pipesList[$idx][2]);
+            fclose($pipesList[$idx][1]);
+            fclose($pipesList[$idx][2]);
+            proc_close($proc);
+
+            $decoded = json_decode(trim((string) $stdout), true);
+            $this->assertIsArray($decoded, "Worker #{$idx} failed to return JSON. STDOUT={$stdout} STDERR={$stderr}");
+            $results[] = $decoded;
+        }
+
+        $successes = array_filter($results, fn (array $r) => ($r['ok'] ?? false) === true);
+        $failures = array_filter($results, fn (array $r) => ($r['ok'] ?? false) === false);
+
+        $this->assertCount(1, $successes, 'EXACTLY 1 parallel worker MUST win the invoice settlement race.');
+        $this->assertCount(4, $failures, 'EXACTLY 4 parallel workers MUST be rejected cleanly.');
+
+        $invoice->refresh();
+        $this->assertEquals(InvoiceStatus::PAID, $invoice->status);
+        $this->assertEquals('1000000.00', (string) $invoice->paid_amount);
+        $this->assertEquals('0.00', (string) $invoice->outstanding_amount);
+        $this->assertEquals(1, ReceivableAllocation::withoutGlobalScopes()->where('receivable_id', $invoice->id)->count());
+
+        $recon = app(SubledgerGlReconciliationService::class)->reconcile($f['org']->id);
+        $this->assertEquals('BALANCED', $recon['reconciliation_status']);
+        $this->assertEquals('0.00', $recon['receivable_reconciliation']['general_ledger_1210_balance']);
+        $this->assertEquals('0.00', $recon['receivable_reconciliation']['discrepancy']);
+    }
+
+    /**
+     * Concurrent waiver approval race across 5 parallel OS processes on PostgreSQL 16.11:
+     * EXACTLY 1 approval succeeds, 4 fail with InvalidWaiverStateException, ZERO duplicate GL journal!
+     */
+    public function test_parallel_multi_process_waiver_approval_prevents_double_posting_on_postgresql(): void
+    {
+        $this->skipIfNotPostgreSql();
+        $f = $this->createIsolatedOrgFixtures('wvr-race');
+        TenantContext::setTenantId($f['org']->id);
+
+        $invoice = $this->issueInvoice($f, '1000000.00');
+        $waiver = app(ReceivableWaiverService::class)->propose(
+            receivableId: $invoice->id,
+            waiverAmount: '400000.00',
+            waiverReason: 'Parallel waiver approval stress test',
+            legalBasisDocument: 'SK-RACE-88',
+            proposer: $f['maker'],
+            waiverDate: '2026-03-18'
+        );
+
+        $pgDb = env('PG_TEST_DATABASE', 'maarif_keuangan_test');
+        $basePath = base_path();
+        $startAt = microtime(true) + 1.0;
+
+        $workerCode = <<<'PHP'
+require $argv[1] . '/vendor/autoload.php';
+$app = require $argv[1] . '/bootstrap/app.php';
+$kernel = $app->make(Illuminate\Contracts\Console\Kernel::class);
+$kernel->bootstrap();
+config(['database.default' => 'pgsql', 'database.connections.pgsql.database' => $argv[2]]);
+Illuminate\Support\Facades\DB::purge('pgsql');
+App\Domain\Organization\Services\TenantContext::setTenantId((int) $argv[3]);
+$target = (float) $argv[6];
+while (microtime(true) < $target) { usleep(5000); }
+try {
+    $actor = App\Models\User::withoutGlobalScopes()->findOrFail((int) $argv[5]);
+    $approved = app(App\Domain\Receivable\Services\ReceivableWaiverService::class)->approve((int) $argv[4], $actor);
+    echo json_encode(['ok' => true, 'journal_id' => $approved->journal_entry_id]);
+} catch (Throwable $e) {
+    echo json_encode(['ok' => false, 'exception' => get_class($e), 'message' => $e->getMessage()]);
+}
+PHP;
+
+        $procs = [];
+        $pipesList = [];
+        for ($i = 0; $i < 5; $i++) {
+            $cmd = [
+                PHP_BINARY, '-r', $workerCode,
+                $basePath, $pgDb, (string) $f['org']->id, (string) $waiver->id, (string) $f['checker']->id, (string) $startAt,
+            ];
+            $proc = proc_open($cmd, [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+            $this->assertIsResource($proc);
+            $procs[] = $proc;
+            $pipesList[] = $pipes;
+        }
+
+        $results = [];
+        foreach ($procs as $idx => $proc) {
+            $stdout = stream_get_contents($pipesList[$idx][1]);
+            $stderr = stream_get_contents($pipesList[$idx][2]);
+            fclose($pipesList[$idx][1]);
+            fclose($pipesList[$idx][2]);
+            proc_close($proc);
+
+            $decoded = json_decode(trim((string) $stdout), true);
+            $this->assertIsArray($decoded, "Waiver worker #{$idx} failed to return JSON. STDOUT={$stdout} STDERR={$stderr}");
+            $results[] = $decoded;
+        }
+
+        $successes = array_filter($results, fn (array $r) => ($r['ok'] ?? false) === true);
+        $failures = array_filter($results, fn (array $r) => ($r['ok'] ?? false) === false);
+
+        $this->assertCount(1, $successes, 'EXACTLY 1 parallel worker MUST win waiver approval.');
+        $this->assertCount(4, $failures, 'EXACTLY 4 parallel workers MUST fail cleanly.');
+
+        $waiver->refresh();
+        $invoice->refresh();
+        $this->assertEquals(WaiverStatus::APPROVED, $waiver->status);
+        $this->assertEquals('400000.00', (string) $invoice->waived_amount);
+        $this->assertEquals('600000.00', (string) $invoice->outstanding_amount);
+
+        // Total posted journals in this org: 1 issuance + 1 waiver = EXACTLY 2 (zero duplicate waiver journal!)
+        $this->assertEquals(2, JournalEntry::withoutGlobalScopes()->where('organization_id', $f['org']->id)->count());
+
+        $recon = app(SubledgerGlReconciliationService::class)->reconcile($f['org']->id);
+        $this->assertEquals('BALANCED', $recon['reconciliation_status']);
+        $this->assertEquals('600000.00', $recon['receivable_reconciliation']['general_ledger_1210_balance']);
+        $this->assertEquals('0.00', $recon['receivable_reconciliation']['discrepancy']);
+    }
 }
