@@ -2,6 +2,7 @@
 
 namespace App\Domain\Receivable\Services;
 
+use App\Domain\Accounting\ValueObjects\Money;
 use App\Domain\Audit\Services\AuditService;
 use App\Domain\Receivable\Enums\ReceivableLedgerEntryType;
 use App\Domain\Receivable\Models\Receivable;
@@ -12,6 +13,20 @@ use Illuminate\Support\Facades\DB;
 
 class ReceivableSubledgerService
 {
+    /**
+     * Acquires a row-level lock on the latest subledger entry for a counterparty (Canonical Lock Order Level 5)
+     * before acquiring fiscal period locks (Level 6) to guarantee deadlock-free lock ordering.
+     */
+    public function lockLatestEntry(int $organizationId, int $counterpartyId): void
+    {
+        ReceivableLedgerEntry::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->where('counterparty_id', $counterpartyId)
+            ->orderByDesc('id')
+            ->lockForUpdate()
+            ->first();
+    }
+
     /**
      * Appends an INVOICE_ISSUED entry to the receivable subledger.
      * Guaranteed immutable and append-only.
@@ -68,9 +83,9 @@ class ReceivableSubledgerService
     /**
      * Appends a CANCELLATION entry to the receivable subledger when an issued invoice is cancelled.
      */
-    public function recordCancellation(Receivable $invoice, string $reason, ?int $journalEntryId, User $actor): ?ReceivableLedgerEntry
+    public function recordCancellation(Receivable $invoice, string $reason, ?int $journalEntryId, User $actor, ?string $cancellationDate = null): ?ReceivableLedgerEntry
     {
-        return DB::transaction(function () use ($invoice, $reason, $journalEntryId, $actor) {
+        return DB::transaction(function () use ($invoice, $reason, $journalEntryId, $actor, $cancellationDate) {
             $orgId = $invoice->organization_id;
             $counterpartyId = $invoice->counterparty_id;
 
@@ -97,7 +112,7 @@ class ReceivableSubledgerService
                 'organization_id' => $orgId,
                 'receivable_id' => $invoice->id,
                 'counterparty_id' => $counterpartyId,
-                'entry_date' => now()->format('Y-m-d'),
+                'entry_date' => $cancellationDate ?? now()->format('Y-m-d'),
                 'entry_type' => ReceivableLedgerEntryType::CANCELLATION,
                 'debit_amount' => '0.00',
                 'credit_amount' => $credit,
@@ -158,7 +173,7 @@ class ReceivableSubledgerService
                 ->first();
 
             $prevBalance = $lastEntry ? (string) $lastEntry->running_balance : '0.00';
-            $credit = number_format((float) $amount, 2, '.', '');
+            $credit = Money::of($amount)->getAmount();
             $newBalance = bcsub($prevBalance, $credit, 2);
             if (bccomp($newBalance, '0.00', 2) < 0) {
                 $newBalance = '0.00';
@@ -205,7 +220,8 @@ class ReceivableSubledgerService
         ?int $journalEntryId,
         User $actor,
         ?string $notes = null,
-        ?int $allocationId = null
+        ?int $allocationId = null,
+        ?string $reversalDate = null
     ): ReceivableLedgerEntry {
         return DB::transaction(function () use (
             $invoice,
@@ -214,7 +230,8 @@ class ReceivableSubledgerService
             $journalEntryId,
             $actor,
             $notes,
-            $allocationId
+            $allocationId,
+            $reversalDate
         ) {
             $orgId = $invoice->organization_id;
             $counterpartyId = $invoice->counterparty_id;
@@ -227,14 +244,14 @@ class ReceivableSubledgerService
                 ->first();
 
             $prevBalance = $lastEntry ? (string) $lastEntry->running_balance : '0.00';
-            $debit = number_format((float) $amount, 2, '.', '');
+            $debit = Money::of($amount)->getAmount();
             $newBalance = bcadd($prevBalance, $debit, 2);
 
             $entry = ReceivableLedgerEntry::create([
                 'organization_id' => $orgId,
                 'receivable_id' => $invoice->id,
                 'counterparty_id' => $counterpartyId,
-                'entry_date' => now()->format('Y-m-d'),
+                'entry_date' => $reversalDate ?? now()->format('Y-m-d'),
                 'entry_type' => ReceivableLedgerEntryType::REVERSAL,
                 'debit_amount' => $debit,
                 'credit_amount' => '0.00',
@@ -307,13 +324,21 @@ class ReceivableSubledgerService
     }
 
     /**
-     * Reconstructs outstanding balance from ledger entries.
+     * Reconstructs outstanding balance from ledger entries, optionally as of a historical date.
      */
-    public function reconstructOutstandingBalance(Receivable $invoice): string
+    public function reconstructOutstandingBalance(Receivable $invoice, ?string $asOfDate = null): string
     {
-        $entries = ReceivableLedgerEntry::withoutGlobalScopes()
+        $query = ReceivableLedgerEntry::withoutGlobalScopes()
+            ->where('organization_id', (int) $invoice->organization_id)
             ->where('receivable_id', $invoice->id)
-            ->get();
+            ->orderBy('entry_date')
+            ->orderBy('id');
+
+        if ($asOfDate !== null) {
+            $query->where('entry_date', '<=', $asOfDate);
+        }
+
+        $entries = $query->get();
 
         $debits = '0.00';
         $credits = '0.00';

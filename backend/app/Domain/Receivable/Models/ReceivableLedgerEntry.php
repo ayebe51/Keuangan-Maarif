@@ -6,6 +6,7 @@ use App\Domain\Accounting\Models\JournalEntry;
 use App\Domain\Counterparty\Models\Counterparty;
 use App\Domain\Organization\Models\Organization;
 use App\Domain\Receivable\Enums\ReceivableLedgerEntryType;
+use App\Domain\Receivable\Exceptions\ImmutableLedgerException;
 use App\Models\User;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
@@ -47,6 +48,17 @@ class ReceivableLedgerEntry extends Model
         'created_at' => 'datetime',
         'entry_type' => ReceivableLedgerEntryType::class,
     ];
+
+    protected static function booted(): void
+    {
+        static::updating(function (): void {
+            throw new ImmutableLedgerException('receivable_ledger_entries');
+        });
+
+        static::deleting(function (): void {
+            throw new ImmutableLedgerException('receivable_ledger_entries');
+        });
+    }
 
     public function organization(): BelongsTo
     {

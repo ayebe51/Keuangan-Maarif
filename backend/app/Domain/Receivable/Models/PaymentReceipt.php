@@ -2,6 +2,7 @@
 
 namespace App\Domain\Receivable\Models;
 
+use App\Domain\Accounting\Models\JournalEntry;
 use App\Domain\Bank\Models\BankAccount;
 use App\Domain\Bank\Models\BankTransaction;
 use App\Domain\Classification\Models\BusinessTransaction;
@@ -27,10 +28,13 @@ class PaymentReceipt extends Model
         'receipt_number',
         'bank_transaction_id',
         'business_transaction_id',
+        'gl_journal_entry_id',
         'bank_account_id',
         'counterparty_id',
         'receipt_date',
         'amount',
+        'allocated_amount',
+        'overpayment_amount',
         'unallocated_amount',
         'currency',
         'payment_method',
@@ -50,9 +54,12 @@ class PaymentReceipt extends Model
         'organization_id' => 'integer',
         'bank_transaction_id' => 'integer',
         'business_transaction_id' => 'integer',
+        'gl_journal_entry_id' => 'integer',
         'bank_account_id' => 'integer',
         'counterparty_id' => 'integer',
         'amount' => 'decimal:2',
+        'allocated_amount' => 'decimal:2',
+        'overpayment_amount' => 'decimal:2',
         'unallocated_amount' => 'decimal:2',
         'receipt_date' => 'date:Y-m-d',
         'payment_method' => PaymentMethod::class,
@@ -101,6 +108,21 @@ class PaymentReceipt extends Model
     public function allocations(): HasMany
     {
         return $this->hasMany(ReceivableAllocation::class, 'payment_receipt_id');
+    }
+
+    public function creditBalances(): HasMany
+    {
+        return $this->hasMany(CounterpartyCreditBalance::class, 'source_payment_receipt_id');
+    }
+
+    public function glJournalEntry(): BelongsTo
+    {
+        return $this->belongsTo(JournalEntry::class, 'gl_journal_entry_id');
+    }
+
+    public function getAvailableBalance(): string
+    {
+        return (string) $this->unallocated_amount;
     }
 
     public function scopeForTenant(Builder $query, int $tenantId): Builder
