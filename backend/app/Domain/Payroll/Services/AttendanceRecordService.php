@@ -91,7 +91,7 @@ class AttendanceRecordService
             throw new InvalidArgumentException('Minimal harus ada 1 baris absensi untuk disimpan.');
         }
 
-        if (! in_array($importSource, ['manual', 'import_csv', 'import_xlsx', 'machine_sync'], true)) {
+        if (! in_array($importSource, ['manual', 'import_csv', 'import_xlsx', 'machine_sync', 'barcode_pwa'], true)) {
             throw new InvalidArgumentException("Sumber absensi '{$importSource}' tidak valid.");
         }
 
