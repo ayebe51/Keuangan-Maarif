@@ -53,6 +53,13 @@ class Permission extends SpatiePermission
         'receivable.create',
         'receivable.allocate',
 
+        // Student Tuition & BRIVA (Phase 17)
+        'tuition.view',
+        'tuition.manage_master',
+        'tuition.manage_enrollment',
+        'tuition.generate_batch',
+        'tuition.approve',
+
         // Fund
         'fund.view',
         'fund.manage',
