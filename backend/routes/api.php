@@ -28,6 +28,7 @@ use App\Http\Controllers\Api\ReceivableAgingController;
 use App\Http\Controllers\Api\ReceivableController;
 use App\Http\Controllers\Api\ReceivableWaiverController;
 use App\Http\Controllers\Api\ReconciliationController;
+use App\Http\Controllers\Api\ReportController;
 use App\Http\Controllers\Api\TariffController;
 use App\Http\Controllers\Api\TransactionCategoryController;
 use App\Http\Controllers\Api\TransactionClassificationController;
@@ -136,6 +137,21 @@ Route::prefix('v1')->group(function () {
             // Phase 9: Fund Subledger-to-GL Reconciliation & Dimensional Fund Position (P9.7)
             Route::get('/reports/fund-gl-reconciliation', [FundReportController::class, 'glReconciliation'])->name('reports.fund-gl-reconciliation');
             Route::get('/reports/fund-position', [FundReportController::class, 'position'])->name('reports.fund-position');
+
+            // Phase 11: Official Financial Reporting, Unified Drill-Down & Export Engine (P11.7)
+            Route::get('/reports/dashboard', [ReportController::class, 'dashboard'])->name('reports.dashboard');
+            Route::get('/reports/bank-book', [ReportController::class, 'bankBook'])->name('reports.bank-book');
+            Route::get('/reports/general-journal', [ReportController::class, 'generalJournal'])->name('reports.general-journal');
+            Route::get('/reports/general-ledger', [ReportController::class, 'generalLedger'])->name('reports.general-ledger');
+            Route::get('/reports/trial-balance', [ReportController::class, 'trialBalance'])->name('reports.trial-balance');
+            Route::get('/reports/receivables', [ReportController::class, 'receivables'])->name('reports.receivables');
+            Route::get('/reports/fund-allocations', [ReportController::class, 'fundAllocations'])->name('reports.fund-allocations');
+            Route::get('/reports/bank-reconciliations', [ReportController::class, 'bankReconciliations'])->name('reports.bank-reconciliations');
+            Route::get('/reports/balance-sheet', [ReportController::class, 'balanceSheet'])->name('reports.balance-sheet');
+            Route::get('/reports/cash-flow', [ReportController::class, 'cashFlow'])->name('reports.cash-flow');
+            Route::get('/reports/real-cash-breakdown', [ReportController::class, 'realCashBreakdown'])->name('reports.real-cash-breakdown');
+            Route::get('/reports/drill-down', [ReportController::class, 'drillDown'])->name('reports.drill-down');
+            Route::get('/reports/{reportType}/export', [ReportController::class, 'export'])->name('reports.export');
 
             // Master Data: Programs
             Route::apiResource('programs', ProgramController::class);
