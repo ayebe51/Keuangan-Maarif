@@ -2,18 +2,26 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Domain\Accounting\Exceptions\ClosedFiscalPeriodException;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\Exceptions\ClosedPeriodPaymentAllocationException;
 use App\Domain\Receivable\Exceptions\CrossTenantPaymentAllocationException;
+use App\Domain\Receivable\Exceptions\InactiveActorException;
+use App\Domain\Receivable\Exceptions\InsufficientOutstandingAmountException;
+use App\Domain\Receivable\Exceptions\InsufficientReceiptBalanceException;
+use App\Domain\Receivable\Exceptions\InvalidCreditBalanceUsageException;
 use App\Domain\Receivable\Exceptions\InvoiceNotEligibleForPaymentException;
 use App\Domain\Receivable\Exceptions\PaymentAlreadyAllocatedException;
 use App\Domain\Receivable\Exceptions\PaymentAmountMismatchException;
 use App\Domain\Receivable\Exceptions\PaymentReceiptNotFoundException;
 use App\Domain\Receivable\Exceptions\PaymentReceiptSelfApprovalException;
+use App\Domain\Receivable\Models\PaymentReceipt;
+use App\Domain\Receivable\Models\Receivable;
 use App\Domain\Receivable\Services\PaymentAllocationEngine;
 use App\Http\Controllers\Controller;
+use App\Models\User;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use InvalidArgumentException;
@@ -29,12 +37,18 @@ class PaymentAllocationController extends Controller
      */
     public function index(Request $request): JsonResponse
     {
+        $user = $request->user();
+        if (! $this->canViewReceivables($user)) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melihat alokasi pembayaran.'], 403);
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         $filters = [
             'organization_id' => $tenantId,
             'receivable_id' => $request->query('receivable_id'),
             'payment_receipt_id' => $request->query('payment_receipt_id'),
+            'credit_balance_id' => $request->query('credit_balance_id'),
             'status' => $request->query('status'),
             'per_page' => $request->query('per_page', 25),
         ];
@@ -45,43 +59,91 @@ class PaymentAllocationController extends Controller
     }
 
     /**
-     * Allocates a payment receipt to an issued invoice.
+     * Allocates a payment receipt to an eligible invoice.
+     * Preserves P8.4 exact settlement by default; supports P8.5 partial & overpayment flags and Idempotency-Key.
      */
     public function store(Request $request): JsonResponse
     {
         $user = $request->user();
+        if (! $this->canAllocate($user)) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melakukan alokasi pembayaran.'], 403);
+        }
 
         $validated = $request->validate([
             'payment_receipt_id' => 'required|integer',
             'invoice_id' => 'required|integer',
+            'amount' => 'nullable|numeric|min:0.01',
+            'allocation_amount' => 'nullable|numeric|min:0.01',
+            'allow_partial' => 'nullable|boolean',
+            'allow_overpayment' => 'nullable|boolean',
             'allocation_date' => 'nullable|date',
-            'notes' => 'nullable|string',
+            'notes' => 'nullable|string|max:500',
         ]);
 
-        try {
-            $dto = AllocatePaymentDTO::fromArray($validated);
-            $allocation = $this->allocationEngine->allocate($dto, $user);
+        $validated['idempotency_key'] = $request->header('Idempotency-Key') ?? $request->input('idempotency_key');
 
-            return response()->json([
-                'message' => 'Alokasi pembayaran berhasil dieksekusi dan jurnal pelunasan telah diposting.',
-                'data' => $allocation,
-            ], 201);
-        } catch (PaymentReceiptNotFoundException $e) {
-            return response()->json(['message' => $e->getMessage()], 404);
-        } catch (PaymentReceiptSelfApprovalException $e) {
-            return response()->json(['message' => $e->getMessage()], 403);
-        } catch (CrossTenantPaymentAllocationException|CrossTenantViolationException $e) {
-            return response()->json(['message' => $e->getMessage()], 403);
-        } catch (InvoiceNotEligibleForPaymentException|PaymentAlreadyAllocatedException|PaymentAmountMismatchException|ClosedPeriodPaymentAllocationException|InvalidArgumentException $e) {
-            return response()->json(['message' => $e->getMessage()], 422);
+        return $this->executeAllocation($validated, $user, false, false);
+    }
+
+    /**
+     * Dedicated P8.5 endpoint for partial payment allocation.
+     */
+    public function storePartial(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (! $this->canAllocate($user)) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melakukan alokasi pembayaran sebagian.'], 403);
         }
+
+        $validated = $request->validate([
+            'payment_receipt_id' => 'required|integer',
+            'invoice_id' => 'required|integer',
+            'amount' => 'nullable|numeric|min:0.01',
+            'allocation_amount' => 'nullable|numeric|min:0.01',
+            'allocation_date' => 'nullable|date',
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        $validated['idempotency_key'] = $request->header('Idempotency-Key') ?? $request->input('idempotency_key');
+
+        return $this->executeAllocation($validated, $user, true, false);
+    }
+
+    /**
+     * Dedicated P8.5 endpoint for overpayment-enabled settlement (caps AR at outstanding, creates credit balance).
+     */
+    public function storeOverpayment(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        if (! $this->canAllocate($user)) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melakukan alokasi pembayaran dengan overpayment.'], 403);
+        }
+
+        $validated = $request->validate([
+            'payment_receipt_id' => 'required|integer',
+            'invoice_id' => 'required|integer',
+            'amount' => 'nullable|numeric|min:0.01',
+            'allocation_amount' => 'nullable|numeric|min:0.01',
+            'allow_partial' => 'nullable|boolean',
+            'allocation_date' => 'nullable|date',
+            'notes' => 'nullable|string|max:500',
+        ]);
+
+        $validated['idempotency_key'] = $request->header('Idempotency-Key') ?? $request->input('idempotency_key');
+
+        return $this->executeAllocation($validated, $user, (bool) ($validated['allow_partial'] ?? false), true);
     }
 
     /**
      * Displays a single payment allocation.
      */
-    public function show(int $id): JsonResponse
+    public function show(Request $request, int $id): JsonResponse
     {
+        $user = $request->user();
+        if (! $this->canViewReceivables($user)) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melihat detail alokasi.'], 403);
+        }
+
         $tenantId = TenantContext::getTenantId();
 
         try {
@@ -94,29 +156,185 @@ class PaymentAllocationController extends Controller
     }
 
     /**
+     * Lists full payment allocation history for a specific invoice (tenant-scoped).
+     */
+    public function invoiceHistory(Request $request, int $id): JsonResponse
+    {
+        $user = $request->user();
+        if (! $this->canViewReceivables($user)) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melihat riwayat alokasi tagihan.'], 403);
+        }
+
+        $tenantId = TenantContext::getTenantId();
+
+        $invoice = Receivable::withoutGlobalScopes()
+            ->where('organization_id', $tenantId)
+            ->find($id);
+
+        if (! $invoice) {
+            return response()->json(['message' => "Tagihan #{$id} tidak ditemukan pada organisasi aktif."], 404);
+        }
+
+        $history = $this->allocationEngine->getInvoiceAllocationHistory($id, $tenantId);
+
+        return response()->json([
+            'data' => [
+                'receivable_id' => $invoice->id,
+                'receivable_number' => $invoice->receivable_number,
+                'original_amount' => (string) $invoice->original_amount,
+                'paid_amount' => (string) $invoice->paid_amount,
+                'outstanding_amount' => (string) $invoice->outstanding_amount,
+                'status' => $invoice->status->value,
+                'allocations' => $history,
+            ],
+        ]);
+    }
+
+    /**
+     * Lists full payment allocation history for a specific payment receipt (tenant-scoped).
+     */
+    public function receiptHistory(Request $request, int $id): JsonResponse
+    {
+        $user = $request->user();
+        if (! $this->canViewReceivables($user)) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin melihat riwayat alokasi bukti pembayaran.'], 403);
+        }
+
+        $tenantId = TenantContext::getTenantId();
+
+        $receipt = PaymentReceipt::withoutGlobalScopes()
+            ->where('organization_id', $tenantId)
+            ->find($id);
+
+        if (! $receipt) {
+            return response()->json(['message' => "Bukti penerimaan #{$id} tidak ditemukan pada organisasi aktif."], 404);
+        }
+
+        $history = $this->allocationEngine->getReceiptAllocationHistory($id, $tenantId);
+
+        return response()->json([
+            'data' => [
+                'payment_receipt_id' => $receipt->id,
+                'receipt_number' => $receipt->receipt_number,
+                'amount' => (string) $receipt->amount,
+                'allocated_amount' => (string) $receipt->allocated_amount,
+                'overpayment_amount' => (string) $receipt->overpayment_amount,
+                'unallocated_amount' => (string) $receipt->unallocated_amount,
+                'status' => $receipt->status->value,
+                'allocations' => $history,
+            ],
+        ]);
+    }
+
+    /**
      * Reverses an existing payment allocation.
      */
     public function reverse(Request $request, int $id): JsonResponse
     {
         $user = $request->user();
+        if (! $this->canReverse($user)) {
+            return response()->json(['message' => 'Akses ditolak: Anda tidak memiliki izin membalik alokasi pembayaran.'], 403);
+        }
 
         $validated = $request->validate([
             'reason' => 'required|string|max:255',
+            'reversal_date' => 'nullable|date',
         ]);
 
         try {
-            $reversed = $this->allocationEngine->reverse($id, $validated['reason'], $user);
+            $reversed = $this->allocationEngine->reverse(
+                $id,
+                $validated['reason'],
+                $user,
+                $validated['reversal_date'] ?? null
+            );
 
             return response()->json([
                 'message' => 'Alokasi pembayaran berhasil dibalikkan dan jurnal pembalik telah diposting.',
                 'data' => $reversed,
             ]);
-        } catch (CrossTenantViolationException $e) {
+        } catch (CrossTenantViolationException|InactiveActorException $e) {
             return response()->json(['message' => $e->getMessage()], 403);
-        } catch (InvalidArgumentException $e) {
+        } catch (ClosedFiscalPeriodException $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        } catch (InvalidCreditBalanceUsageException|InvalidArgumentException $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         } catch (\Exception $e) {
             return response()->json(['message' => $e->getMessage()], 422);
         }
+    }
+
+    private function executeAllocation(array $validated, User $user, bool $forcePartial, bool $forceOverpayment): JsonResponse
+    {
+        try {
+            if ($forcePartial) {
+                $validated['allow_partial'] = true;
+            }
+            if ($forceOverpayment) {
+                $validated['allow_overpayment'] = true;
+            }
+
+            $dto = AllocatePaymentDTO::fromArray($validated);
+            $allocation = $this->allocationEngine->allocate($dto, $user);
+
+            return response()->json([
+                'message' => 'Alokasi pembayaran berhasil dieksekusi dan jurnal pelunasan telah diposting.',
+                'data' => $allocation,
+            ], 201);
+        } catch (PaymentReceiptNotFoundException $e) {
+            return response()->json(['message' => $e->getMessage()], 404);
+        } catch (PaymentReceiptSelfApprovalException|CrossTenantPaymentAllocationException|CrossTenantViolationException|InactiveActorException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        } catch (ClosedFiscalPeriodException $e) {
+            return response()->json(['message' => $e->getMessage()], 409);
+        } catch (
+            InvoiceNotEligibleForPaymentException|
+            PaymentAlreadyAllocatedException|
+            PaymentAmountMismatchException|
+            InsufficientReceiptBalanceException|
+            InsufficientOutstandingAmountException|
+            InvalidCreditBalanceUsageException|
+            ClosedPeriodPaymentAllocationException|
+            InvalidArgumentException $e
+        ) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+    }
+
+    private function canViewReceivables(User $user): bool
+    {
+        return $this->hasAnyPermission($user, ['receivable.view', 'report.view', 'audit.view', 'journal.view']);
+    }
+
+    private function canAllocate(User $user): bool
+    {
+        return $this->hasAnyPermission($user, ['receivable.allocate', 'journal.approve', 'journal.post']);
+    }
+
+    private function canReverse(User $user): bool
+    {
+        return $this->hasAnyPermission($user, ['journal.reverse', 'journal.approve']);
+    }
+
+    /**
+     * @param  list<string>  $permissions
+     */
+    private function hasAnyPermission(User $user, array $permissions): bool
+    {
+        if ($user->isSuperAdmin()) {
+            return true;
+        }
+
+        foreach ($permissions as $permission) {
+            try {
+                if ($user->hasPermissionTo($permission) || $user->can($permission)) {
+                    return true;
+                }
+            } catch (\Throwable) {
+                // Continue checking remaining permissions
+            }
+        }
+
+        return false;
     }
 }
