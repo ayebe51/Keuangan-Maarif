@@ -19,7 +19,9 @@ use App\Http\Controllers\Api\OrganizationController;
 use App\Http\Controllers\Api\PaymentAllocationController;
 use App\Http\Controllers\Api\PaymentReceiptController;
 use App\Http\Controllers\Api\ProgramController;
+use App\Http\Controllers\Api\ReceivableAgingController;
 use App\Http\Controllers\Api\ReceivableController;
+use App\Http\Controllers\Api\ReceivableWaiverController;
 use App\Http\Controllers\Api\TariffController;
 use App\Http\Controllers\Api\TransactionCategoryController;
 use App\Http\Controllers\Api\TransactionClassificationController;
@@ -135,7 +137,7 @@ Route::prefix('v1')->group(function () {
 
             Route::get('/receivables/{id}/allocations', [PaymentAllocationController::class, 'invoiceHistory'])->name('receivables.allocations');
 
-            // Phase 8: Credit Balances & Unapplied Cash Allocation (P8.5 — CR-P8-001; AR Aging & GL Reconciliation deferred to P8.7)
+            // Phase 8: Credit Balances & Unapplied Cash Allocation (P8.5 — CR-P8-001)
             Route::post('/credit-balances/apply', [CreditBalanceController::class, 'apply'])->name('credit-balances.apply');
             Route::post('/credit-balances/{id}/approve', [CreditBalanceController::class, 'approve'])->name('credit-balances.approve');
             Route::post('/credit-balances/{id}/reverse', [CreditBalanceController::class, 'reverse'])->name('credit-balances.reverse');
@@ -143,6 +145,16 @@ Route::prefix('v1')->group(function () {
             Route::get('/credit-balances/{id}', [CreditBalanceController::class, 'show'])->name('credit-balances.show');
             Route::post('/unapplied-cash/allocate-to-receivable', [CreditBalanceController::class, 'allocateUnappliedToReceivable'])->name('unapplied-cash.allocate-to-receivable');
             Route::get('/counterparties/{counterpartyId}/credit-balances', [CreditBalanceController::class, 'counterpartySummary'])->name('counterparties.credit-balances');
+
+            // Phase 8: AR Aging, Counterparty Balance, Subledger-to-GL Reconciliation & Waivers (P8.7)
+            Route::get('/reports/receivable-aging', [ReceivableAgingController::class, 'summary'])->name('reports.receivable-aging');
+            Route::get('/reports/receivable-aging/detail', [ReceivableAgingController::class, 'detail'])->name('reports.receivable-aging.detail');
+            Route::get('/counterparties/{counterpartyId}/receivable-balance', [ReceivableAgingController::class, 'counterpartyBalance'])->name('counterparties.receivable-balance');
+            Route::get('/reports/subledger-reconciliation', [ReceivableAgingController::class, 'subledgerReconciliation'])->name('reports.subledger-reconciliation');
+            Route::get('/receivables/{id}/waivers', [ReceivableWaiverController::class, 'index'])->name('receivables.waivers.index');
+            Route::post('/receivables/{id}/waivers', [ReceivableWaiverController::class, 'store'])->name('receivables.waivers.store');
+            Route::post('/receivable-waivers/{id}/approve', [ReceivableWaiverController::class, 'approve'])->name('receivable-waivers.approve');
+            Route::post('/receivable-waivers/{id}/reject', [ReceivableWaiverController::class, 'reject'])->name('receivable-waivers.reject');
 
             // Phase 5: Bank Ingestion & Statement Import Engine
             Route::post('/bank-imports', [BankImportController::class, 'store'])->name('bank-imports.store');
