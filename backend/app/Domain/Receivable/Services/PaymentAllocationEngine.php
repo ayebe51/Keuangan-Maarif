@@ -258,3 +258,257 @@ class PaymentAllocationEngine
                     actor: $actor,
                     notes: "Pelunasan tagihan {$invoice->receivable_number} via {$receipt->receipt_number}",
                     allocationId: $allocation->id
+                );
+
+                // 7. Update Invoice Balance & Status
+                $newPaid = bcadd((string) $invoice->paid_amount, $allocatedAmount, 2);
+                $invoice->paid_amount = $newPaid;
+                $invoice->outstanding_amount = '0.00';
+                $invoice->status = InvoiceStatus::PAID;
+                $invoice->save();
+
+                // 8. Update Payment Receipt Status
+                $receipt->unallocated_amount = '0.00';
+                $receipt->status = PaymentReceiptStatus::ALLOCATED;
+                if (! $receipt->counterparty_id) {
+                    $receipt->counterparty_id = $invoice->counterparty_id;
+                }
+                $receipt->confirmed_by = $actor->id;
+                $receipt->confirmed_at = now();
+                $receipt->save();
+
+                AuditService::log(
+                    action: 'PAYMENT_ALLOCATED_TO_INVOICE',
+                    modelType: ReceivableAllocation::class,
+                    modelId: $allocation->id,
+                    newValues: $allocation->toArray(),
+                    notes: "Pembayaran {$receipt->receipt_number} berhasil dialokasikan penuh ke tagihan {$invoice->receivable_number}. Jurnal: {$postedJournal->entry_number}",
+                    userId: $actor->id,
+                    organizationId: $orgId
+                );
+
+                return $allocation->fresh(['receivable', 'paymentReceipt', 'journalEntry']);
+            });
+        } catch (PaymentAmountMismatchException $e) {
+            $receipt = PaymentReceipt::withoutGlobalScopes()->find($dto->paymentReceiptId);
+            if ($receipt) {
+                $this->receiptService->markRequiresReview(
+                    $receipt,
+                    "AMOUNT_MISMATCH: Pembayaran Rp {$receipt->unallocated_amount} tidak cocok",
+                    $actor
+                );
+            }
+            throw $e;
+        }
+    }
+
+    /**
+     * Reverses an existing payment allocation.
+     * Reverses the GL journal, restores invoice balance, and restores receipt balance.
+     */
+    public function reverse(int $allocationId, string $reason, User $actor, ?string $reversalDate = null): ReceivableAllocation
+    {
+        return DB::transaction(function () use ($allocationId, $reason, $actor, $reversalDate) {
+            $allocation = ReceivableAllocation::withoutGlobalScopes()
+                ->where('id', $allocationId)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $orgId = (int) $allocation->organization_id;
+
+            if (TenantContext::hasTenant() && (int) TenantContext::getTenantId() !== $orgId) {
+                throw new CrossTenantViolationException(
+                    "Allocation #{$allocation->id} belongs to organization {$orgId}, not active tenant ".TenantContext::getTenantId()
+                );
+            }
+
+            if ($allocation->isReversed()) {
+                throw new InvalidArgumentException("Alokasi pembayaran #{$allocationId} telah dibalikkan (reversed) sebelumnya.");
+            }
+
+            $invoice = Receivable::withoutGlobalScopes()
+                ->where('id', $allocation->receivable_id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            $receipt = PaymentReceipt::withoutGlobalScopes()
+                ->where('id', $allocation->payment_receipt_id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            // Check period lock (default to allocation date in open period)
+            $date = $reversalDate ?? $allocation->allocation_date->format('Y-m-d');
+            $this->fiscalPeriodService->ensureDateInOpenPeriod($date, $orgId);
+
+            // Reverse GL Journal Entry via Single Accounting Core
+            $journal = $allocation->journalEntry;
+            $reversalJournal = null;
+            if ($journal && ! $journal->isReversed()) {
+                $reversalJournal = $this->postingService->reverse($journal, $actor, $date, "Pembalikan alokasi #{$allocation->id}: {$reason}");
+            }
+
+            // Subledger debit mutation (reversing previous credit)
+            $this->subledgerService->recordAllocationReversal(
+                invoice: $invoice,
+                amount: (string) $allocation->amount,
+                referenceNumber: $receipt->receipt_number,
+                journalEntryId: $reversalJournal?->id,
+                actor: $actor,
+                notes: "Pembalikan alokasi {$allocation->allocation_number}: {$reason}",
+                allocationId: $allocation->id
+            );
+
+            // Restore invoice balance
+            $invoice->paid_amount = bcsub((string) $invoice->paid_amount, (string) $allocation->amount, 2);
+            if (bccomp((string) $invoice->paid_amount, '0.00', 2) < 0) {
+                $invoice->paid_amount = '0.00';
+            }
+            $invoice->outstanding_amount = bcadd((string) $invoice->outstanding_amount, (string) $allocation->amount, 2);
+            $invoice->status = InvoiceStatus::ISSUED;
+            $invoice->save();
+
+            // Restore receipt balance
+            $receipt->unallocated_amount = bcadd((string) $receipt->unallocated_amount, (string) $allocation->amount, 2);
+            $receipt->status = PaymentReceiptStatus::IDENTIFIED;
+            $receipt->confirmed_by = null;
+            $receipt->confirmed_at = null;
+            $receipt->save();
+
+            // Update allocation record
+            $allocation->status = AllocationStatus::REVERSED;
+            $allocation->reversal_journal_entry_id = $reversalJournal?->id;
+            $allocation->reversed_at = now();
+            $allocation->reversed_by = $actor->id;
+            $allocation->save();
+
+            AuditService::log(
+                action: 'PAYMENT_ALLOCATION_REVERSED',
+                modelType: ReceivableAllocation::class,
+                modelId: $allocation->id,
+                notes: "Alokasi pembayaran #{$allocation->id} dibalikkan: {$reason}",
+                userId: $actor->id,
+                organizationId: $orgId
+            );
+
+            return $allocation->fresh();
+        });
+    }
+
+    /**
+     * Resolves candidate invoices for a given payment receipt.
+     * Identifies ambiguous matches vs exact candidates.
+     */
+    public function resolveCandidates(PaymentReceipt $receipt): array
+    {
+        $orgId = (int) $receipt->organization_id;
+        $unallocated = (string) $receipt->unallocated_amount;
+
+        $query = Receivable::withoutGlobalScopes()
+            ->with(['counterparty'])
+            ->where('organization_id', $orgId)
+            ->whereIn('status', [InvoiceStatus::ISSUED->value, InvoiceStatus::OUTSTANDING->value]);
+
+        // If receipt has a counterparty, filter by it
+        if ($receipt->counterparty_id) {
+            $query->where('counterparty_id', $receipt->counterparty_id);
+        }
+
+        // Match exact outstanding amount
+        $candidates = $query->where('outstanding_amount', $unallocated)->get();
+
+        if ($candidates->count() === 1) {
+            return [
+                'status' => 'exact_match',
+                'candidate' => $candidates->first(),
+                'candidate_count' => 1,
+            ];
+        }
+
+        if ($candidates->count() > 1) {
+            return [
+                'status' => 'ambiguous',
+                'candidates' => $candidates,
+                'candidate_count' => $candidates->count(),
+                'reason' => 'Terdapat lebih dari satu tagihan dengan nominal persis sama.',
+            ];
+        }
+
+        // Check if there are invoices matching counterparty but different amount
+        $otherInvoices = Receivable::withoutGlobalScopes()
+            ->where('organization_id', $orgId)
+            ->where('counterparty_id', $receipt->counterparty_id)
+            ->whereIn('status', [InvoiceStatus::ISSUED->value, InvoiceStatus::OUTSTANDING->value])
+            ->get();
+
+        if ($otherInvoices->isNotEmpty()) {
+            return [
+                'status' => 'amount_mismatch',
+                'candidates' => $otherInvoices,
+                'candidate_count' => $otherInvoices->count(),
+                'reason' => 'Nominal tagihan yang belum lunas tidak cocok dengan nominal bukti pembayaran.',
+            ];
+        }
+
+        return [
+            'status' => 'no_match',
+            'candidates' => [],
+            'candidate_count' => 0,
+            'reason' => 'Tidak ditemukan tagihan berstatus issued untuk kriteria ini.',
+        ];
+    }
+
+    /**
+     * Lists payment allocations with filters and pagination.
+     */
+    public function listAllocations(array $filters): LengthAwarePaginator
+    {
+        $query = ReceivableAllocation::withoutGlobalScopes()
+            ->with(['receivable.counterparty', 'paymentReceipt', 'journalEntry', 'creator']);
+
+        if (! empty($filters['organization_id'])) {
+            $query->where('organization_id', (int) $filters['organization_id']);
+        }
+
+        if (! empty($filters['receivable_id'])) {
+            $query->where('receivable_id', (int) $filters['receivable_id']);
+        }
+
+        if (! empty($filters['payment_receipt_id'])) {
+            $query->where('payment_receipt_id', (int) $filters['payment_receipt_id']);
+        }
+
+        if (! empty($filters['status'])) {
+            $query->where('status', $filters['status']);
+        }
+
+        $perPage = (int) ($filters['per_page'] ?? 15);
+
+        return $query->orderByDesc('allocation_date')->orderByDesc('id')->paginate($perPage);
+    }
+
+    /**
+     * Gets an allocation by ID.
+     */
+    public function getAllocation(int $id, int $organizationId): ReceivableAllocation
+    {
+        return ReceivableAllocation::withoutGlobalScopes()
+            ->with(['receivable.counterparty', 'paymentReceipt', 'journalEntry', 'creator'])
+            ->where('organization_id', $organizationId)
+            ->where('id', $id)
+            ->firstOrFail();
+    }
+
+    private function getAccountByCode(int $organizationId, string $code): Account
+    {
+        $account = Account::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->where('code', $code)
+            ->first();
+
+        if (! $account) {
+            throw new InvalidArgumentException("Akun COA dengan kode {$code} tidak ditemukan untuk organisasi #{$organizationId}.");
+        }
+
+        return $account;
+    }
+}
