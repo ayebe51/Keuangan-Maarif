@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import BillingTypesAndTariffsPanel from '@/components/receivables/BillingTypesAndTariffsPanel.vue';
 import CreditAndAgingPanel from '@/components/receivables/CreditAndAgingPanel.vue';
+import MadrasahPaymentCenterPanel from '@/components/receivables/MadrasahPaymentCenterPanel.vue';
 import PaymentReceiptsAndAllocationsPanel from '@/components/receivables/PaymentReceiptsAndAllocationsPanel.vue';
 import ReceivableInvoicesPanel from '@/components/receivables/ReceivableInvoicesPanel.vue';
 import SegmentedControl, { type SegmentOption } from '@/components/ui/SegmentedControl.vue';
@@ -18,19 +19,21 @@ useSplitHeading(
   computed(() => 'Piutang Madrasah')
 );
 
+// DEC-P214-01: Approved 5-tab structure with Penerimaan Pembayaran Madrasah as primary first tab
 const availableTabs = computed<SegmentOption[]>(() => {
   const tabs: SegmentOption[] = [];
   if (hasAnyPermission(['receivable.view', 'receivable.create', 'receivable.allocate', 'report.view', 'audit.view'])) {
+    tabs.push({ value: 'payment-center', label: 'Penerimaan Pembayaran' });
     tabs.push({ value: 'invoices', label: 'Daftar Tagihan' });
-    tabs.push({ value: 'payments', label: 'Pembayaran & Alokasi' });
+    tabs.push({ value: 'payments', label: 'Riwayat Pembayaran' });
     tabs.push({ value: 'aging', label: 'Aging & Saldo Kredit' });
     tabs.push({ value: 'tariffs', label: 'Jenis Tagihan & Tarif' });
   }
   return tabs;
 });
 
-const activeTab = ref(availableTabs.value[0]?.value ?? 'invoices');
-const refreshKey = ref(0);
+const activeTab = ref(availableTabs.value[0]?.value ?? 'payment-center');
+const lastMutationVersion = ref(0);
 
 usePageMotion(sectionRef, [activeTab], {
   directionalTargetRef: tabPanelRef,
@@ -48,7 +51,11 @@ watch(
 );
 
 function handleChanged() {
-  refreshKey.value += 1;
+  // DEC-P214R-04 (B-01): Never force-remount the active tab via :key on @changed.
+  // Each panel refreshes its server state in-place while preserving transient UI state
+  // (active madrasah, printable confirmation receipt, temporary claim banner), and
+  // v-if tab switching mounts sibling tabs fresh when visited.
+  lastMutationVersion.value += 1;
 }
 </script>
 
@@ -60,7 +67,7 @@ function handleChanged() {
           Piutang Madrasah
         </h1>
         <p class="text-sm text-[var(--muted)] mt-1">
-          Kelola tarif iuran madrasah, lifecycle tagihan GL 1210, alokasi pembayaran, saldo kredit 2200, waiver, dan jadwal aging.
+          Pusat penerimaan pembayaran madrasah, alokasi multi-tagihan atomik, daftar tagihan GL 1210, saldo kredit 2200, aging, dan tarif.
         </p>
       </div>
     </div>
@@ -73,10 +80,11 @@ function handleChanged() {
       :options="availableTabs"
     />
 
-    <div ref="tabPanelRef">
-      <ReceivableInvoicesPanel v-if="activeTab === 'invoices'" @changed="handleChanged" />
+    <div ref="tabPanelRef" :data-mutation-version="lastMutationVersion">
+      <MadrasahPaymentCenterPanel v-if="activeTab === 'payment-center'" @changed="handleChanged" />
+      <ReceivableInvoicesPanel v-else-if="activeTab === 'invoices'" @changed="handleChanged" />
       <PaymentReceiptsAndAllocationsPanel v-else-if="activeTab === 'payments'" @changed="handleChanged" />
-      <CreditAndAgingPanel v-else-if="activeTab === 'aging'" :key="refreshKey" />
+      <CreditAndAgingPanel v-else-if="activeTab === 'aging'" />
       <BillingTypesAndTariffsPanel v-else-if="activeTab === 'tariffs'" />
     </div>
   </section>

@@ -2,7 +2,10 @@ import { apiClient } from '@/services/api';
 import { API_ENDPOINTS } from '@/services/endpoints';
 import type {
   AgingReportResponse,
+  AllocateMultiPaymentPayload,
+  AllocateMultiPaymentResult,
   BillingTypeRecord,
+  CounterpartyCreditSummary,
   CreditBalancePage,
   CreditBalanceRecord,
   PaymentAllocationPage,
@@ -15,6 +18,7 @@ import type {
   ReceivableWaiverRecord,
   TariffVersionRecord,
 } from '@/types/receivables';
+import type { BankTransactionRecord, PaginatedResponse } from '@/types/transactions';
 
 export async function fetchBillingTypes(params?: { is_active?: boolean }): Promise<BillingTypeRecord[]> {
   const { data } = await apiClient.get<{ data: BillingTypeRecord[] }>(API_ENDPOINTS.billingTypes.index, {
@@ -100,6 +104,8 @@ export async function fetchReceivables(params?: {
   page?: number;
   per_page?: number;
   status?: string;
+  statuses?: string;
+  open_only?: boolean;
   counterparty_id?: number;
   search?: string;
 }): Promise<ReceivablePage> {
@@ -117,6 +123,15 @@ export async function fetchReceivables(params?: {
     };
   }
   return data.data;
+}
+
+export async function fetchOpenReceivables(params?: {
+  counterparty_id?: number;
+  search?: string;
+  per_page?: number;
+}): Promise<ReceivableRecord[]> {
+  const page = await fetchReceivables({ open_only: true, per_page: 100, ...params });
+  return page.data ?? [];
 }
 
 export async function fetchReceivableDetail(id: number): Promise<ReceivableRecord> {
@@ -196,7 +211,9 @@ export async function approveOrRejectWaiver(
 
 export async function fetchPaymentReceipts(params?: {
   page?: number;
+  per_page?: number;
   status?: string;
+  counterparty_id?: number;
 }): Promise<PaymentReceiptPage> {
   const { data } = await apiClient.get<PaymentReceiptPage>(API_ENDPOINTS.paymentReceipts.index, {
     params,
@@ -204,10 +221,33 @@ export async function fetchPaymentReceipts(params?: {
   return data;
 }
 
+export async function fetchUnlinkedBankTransactionsIn(params?: {
+  bank_account_id?: number;
+  search?: string;
+  per_page?: number;
+}): Promise<BankTransactionRecord[]> {
+  const { data } = await apiClient.get<{ data: PaginatedResponse<BankTransactionRecord> | BankTransactionRecord[] }>(
+    API_ENDPOINTS.bankTransactions,
+    {
+      params: {
+        direction: 'IN',
+        unlinked_receipt: true,
+        per_page: 50,
+        ...params,
+      },
+    }
+  );
+  if (Array.isArray(data.data)) {
+    return data.data;
+  }
+  return data.data?.data ?? [];
+}
+
 export async function createPaymentReceipt(payload: {
-  bank_account_id: number;
-  receipt_date: string;
-  amount: string;
+  bank_transaction_id?: number | null;
+  bank_account_id?: number;
+  receipt_date?: string;
+  amount?: string;
   counterparty_id?: number | null;
   payment_method?: string;
   reference_number?: string | null;
@@ -217,6 +257,17 @@ export async function createPaymentReceipt(payload: {
   const { data } = await apiClient.post<{ message: string; data: PaymentReceiptRecord }>(
     API_ENDPOINTS.paymentReceipts.store,
     payload
+  );
+  return data;
+}
+
+export async function linkReceiptBankTransaction(
+  receiptId: number,
+  bankTransactionId: number
+): Promise<{ message: string; data: PaymentReceiptRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: PaymentReceiptRecord }>(
+    API_ENDPOINTS.paymentReceipts.linkBankTransaction(receiptId),
+    { bank_transaction_id: bankTransactionId }
   );
   return data;
 }
@@ -234,22 +285,45 @@ export async function resolveReceiptCandidates(receiptId: number): Promise<{
 export async function resolveUnappliedPaymentReceipt(
   receiptId: number,
   payload: {
-    resolution_mode: 'park_credit' | 'direct_revenue' | 'allocate_invoice';
-    counterparty_id?: number | null;
+    counterparty_id: number;
+    park_as_credit?: boolean;
+    invoice_id?: number | null;
+    allocation_amount?: string | null;
+    resolution_date?: string | null;
+    allow_partial?: boolean;
+    allow_overpayment?: boolean;
     notes?: string | null;
   }
-): Promise<{ message: string }> {
-  const { data } = await apiClient.post<{ message: string }>(
+): Promise<{ message: string; data?: Record<string, unknown> }> {
+  const { data } = await apiClient.post<{ message: string; data?: Record<string, unknown> }>(
     API_ENDPOINTS.paymentReceipts.resolveUnapplied(receiptId),
     payload
   );
   return data;
 }
 
-export async function fetchPaymentAllocations(params?: { page?: number }): Promise<PaymentAllocationPage> {
+export async function fetchPaymentAllocations(params?: {
+  page?: number;
+  per_page?: number;
+  receivable_id?: number;
+  payment_receipt_id?: number;
+}): Promise<PaymentAllocationPage> {
   const { data } = await apiClient.get<PaymentAllocationPage>(API_ENDPOINTS.receivableAllocations.index, {
     params,
   });
+  return data;
+}
+
+export async function allocateMultiPayment(
+  payload: AllocateMultiPaymentPayload,
+  idempotencyKey?: string
+): Promise<{ message: string; data: AllocateMultiPaymentResult }> {
+  const headers = idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined;
+  const { data } = await apiClient.post<{ message: string; data: AllocateMultiPaymentResult }>(
+    API_ENDPOINTS.receivableAllocations.multi,
+    payload,
+    { headers }
+  );
   return data;
 }
 
@@ -294,10 +368,19 @@ export async function reversePaymentAllocation(
 
 export async function fetchCreditBalances(params?: {
   page?: number;
+  per_page?: number;
+  counterparty_id?: number;
   only_available?: boolean;
 }): Promise<CreditBalancePage> {
   const { data } = await apiClient.get<CreditBalancePage>(API_ENDPOINTS.creditBalances.index, { params });
   return data;
+}
+
+export async function fetchCounterpartyCreditSummary(counterpartyId: number): Promise<CounterpartyCreditSummary> {
+  const { data } = await apiClient.get<{ data: CounterpartyCreditSummary }>(
+    API_ENDPOINTS.creditBalances.counterpartySummary(counterpartyId)
+  );
+  return data.data;
 }
 
 export async function approveCreditBalance(id: number): Promise<{ message: string; data: CreditBalanceRecord }> {

@@ -6,6 +6,7 @@ import AppCard from '@/components/ui/AppCard.vue';
 import AnimatedMoney from '@/components/ui/AnimatedMoney.vue';
 import AppField from '@/components/ui/AppField.vue';
 import AppModal from '@/components/ui/AppModal.vue';
+import ConfirmDialog from '@/components/ui/ConfirmDialog.vue';
 import DataTable, { type TableColumn } from '@/components/ui/DataTable.vue';
 import StatusPill from '@/components/ui/StatusPill.vue';
 import { useMoney } from '@/composables/useMoney';
@@ -16,9 +17,9 @@ import {
   applyCreditBalance,
   approveCreditBalance,
   fetchCreditBalances,
+  fetchOpenReceivables,
   fetchReceivableAging,
   fetchReceivableReconciliation,
-  fetchReceivables,
   reverseCreditBalance,
 } from '@/services/receivablesApi';
 import { useNotificationStore } from '@/stores/notificationStore';
@@ -40,6 +41,7 @@ const asOfDate = ref(new Date().toISOString().slice(0, 10));
 const creditBalances = ref<CreditBalanceRecord[]>([]);
 const aging = ref<AgingReportResponse | null>(null);
 const reconciliation = ref<ReceivableReconciliationReport | null>(null);
+const openInvoices = ref<ReceivableRecord[]>([]);
 
 usePageMotion(panelRef, [aging, creditBalances]);
 
@@ -50,7 +52,6 @@ function agingRatio(part: string | undefined, total: string | undefined): number
   if (p <= 0n) return 0;
   return Math.max(0.05, Math.min(1, Number((p * 100n) / t) / 100));
 }
-const openInvoices = ref<ReceivableRecord[]>([]);
 
 const applyModalOpen = ref(false);
 const applyTarget = ref<CreditBalanceRecord | null>(null);
@@ -60,12 +61,27 @@ const applyNotes = ref('');
 const applyError = ref<string | null>(null);
 const applySubmitting = ref(false);
 
+// Mandatory ConfirmDialog for reversal (minimum 10 characters reason)
+const reverseDialogOpen = ref(false);
+const reverseTarget = ref<CreditBalanceRecord | null>(null);
+const reverseReason = ref('');
+const reverseError = ref<string | null>(null);
+const reverseSubmitting = ref(false);
+
 const canApproveCredit = computed(() =>
   hasAnyPermission(['journal.approve', 'journal.post'])
 );
 const canReverseCredit = computed(() =>
   hasAnyPermission(['journal.reverse', 'journal.approve'])
 );
+
+// Fix B6: Strict counterparty isolation on credit balance application dropdown
+const eligibleApplyInvoices = computed(() => {
+  if (!applyTarget.value) return [];
+  return openInvoices.value.filter(
+    (inv) => inv.counterparty_id === applyTarget.value!.counterparty_id
+  );
+});
 
 const isReceivableGlBalanced = computed(() => {
   const rec = reconciliation.value;
@@ -100,17 +116,46 @@ function asAging(row: Record<string, unknown>): AgingCounterpartyRow {
   return row as unknown as AgingCounterpartyRow;
 }
 
+// Fix B5: Real backend CreditBalanceStatus + approved_by semantics
+function creditStatusMeta(cb: CreditBalanceRecord): { label: string; tone: 'good' | 'warn' | 'neutral' } {
+  if (cb.status === 'reversed') {
+    return { label: 'Dibalik (Reversed)', tone: 'neutral' };
+  }
+  if (cb.status === 'fully_applied') {
+    return { label: 'Terpakai Penuh', tone: 'neutral' };
+  }
+  if (cb.approved_by === null || cb.approved_by === undefined) {
+    return { label: 'Menunggu Persetujuan Checker', tone: 'warn' };
+  }
+  if (cb.status === 'partially_applied') {
+    return { label: 'Terpakai Sebagian', tone: 'warn' };
+  }
+  return { label: 'Disetujui & Siap Digunakan', tone: 'good' };
+}
+
+function canApproveCreditRow(cb: CreditBalanceRecord): boolean {
+  return canApproveCredit.value && cb.approved_by == null && cb.status === 'available';
+}
+
+function canApplyCreditRow(cb: CreditBalanceRecord): boolean {
+  return (
+    canApproveCredit.value &&
+    cb.approved_by != null &&
+    (cb.status === 'available' || cb.status === 'partially_applied')
+  );
+}
+
 async function loadData() {
   loading.value = true;
   try {
-    const [cbRes, agRes, invRes] = await Promise.all([
+    const [cbRes, agRes, openInvs] = await Promise.all([
       fetchCreditBalances({ page: 1 }),
       fetchReceivableAging(asOfDate.value || undefined),
-      fetchReceivables({ status: 'issued' }),
+      fetchOpenReceivables(),
     ]);
     creditBalances.value = cbRes.data ?? [];
     aging.value = agRes;
-    openInvoices.value = invRes.data ?? [];
+    openInvoices.value = openInvs;
 
     try {
       reconciliation.value = await fetchReceivableReconciliation();
@@ -134,13 +179,32 @@ async function handleApproveCredit(cb: CreditBalanceRecord) {
   }
 }
 
-async function handleReverseCredit(cb: CreditBalanceRecord) {
+function openReverseDialog(cb: CreditBalanceRecord) {
+  reverseTarget.value = cb;
+  reverseReason.value = '';
+  reverseError.value = null;
+  reverseDialogOpen.value = true;
+}
+
+async function confirmReverseCredit() {
+  if (!reverseTarget.value) return;
+  const trimmed = reverseReason.value.trim();
+  if (trimmed.length < 10) {
+    reverseError.value = 'Alasan pembalikan (reversal) wajib diisi minimal 10 karakter.';
+    return;
+  }
+  reverseSubmitting.value = true;
+  reverseError.value = null;
   try {
-    const res = await reverseCreditBalance(cb.id, 'Pembalikan saldo kredit titipan kas');
+    const res = await reverseCreditBalance(reverseTarget.value.id, trimmed);
     notify.push(res.message, 'good');
+    reverseDialogOpen.value = false;
+    reverseTarget.value = null;
     await loadData();
   } catch (err) {
-    notify.push(extractApiError(err).message, 'bad');
+    reverseError.value = extractApiError(err).message;
+  } finally {
+    reverseSubmitting.value = false;
   }
 }
 
@@ -155,7 +219,7 @@ function openApplyModal(cb: CreditBalanceRecord) {
 
 async function submitApply() {
   if (!applyTarget.value || !applyInvoiceId.value) {
-    applyError.value = 'Pilih tagihan piutang yang akan dilunasi dengan saldo kredit.';
+    applyError.value = 'Pilih tagihan piutang madrasah yang akan dilunasi dengan saldo kredit.';
     return;
   }
   applySubmitting.value = true;
@@ -339,24 +403,25 @@ onMounted(() => {
           </span>
         </template>
         <template #cell-status="{ row }">
-          <StatusPill :tone="asCredit(row).status === 'approved' || asCredit(row).status === 'available' ? 'good' : 'warn'">
-            {{ asCredit(row).status }}
+          <StatusPill :tone="creditStatusMeta(asCredit(row)).tone">
+            {{ creditStatusMeta(asCredit(row)).label }}
           </StatusPill>
         </template>
         <template #cell-actions="{ row }">
           <div class="flex justify-end gap-1.5">
             <AppButton
-              v-if="canApproveCredit && asCredit(row).status === 'pending_approval'"
+              v-if="canApproveCreditRow(asCredit(row))"
               variant="primary"
               size="sm"
               :disabled="!canApproveRecord('journal.approve', asCredit(row).created_by).allowed"
+              :title="canApproveRecord('journal.approve', asCredit(row).created_by).reason ?? undefined"
               @click="handleApproveCredit(asCredit(row))"
             >
               <CheckCircle2 :size="14" />
               Setujui
             </AppButton>
             <AppButton
-              v-if="canApproveCredit && (asCredit(row).status === 'available' || asCredit(row).status === 'approved')"
+              v-if="canApplyCreditRow(asCredit(row))"
               variant="secondary"
               size="sm"
               @click="openApplyModal(asCredit(row))"
@@ -365,10 +430,10 @@ onMounted(() => {
               Aplikasikan
             </AppButton>
             <AppButton
-              v-if="canReverseCredit && asCredit(row).status !== 'reversed'"
+              v-if="canReverseCredit && asCredit(row).status !== 'reversed' && asCredit(row).status !== 'fully_applied'"
               variant="ghost"
               size="sm"
-              @click="handleReverseCredit(asCredit(row))"
+              @click="openReverseDialog(asCredit(row))"
             >
               <RotateCcw :size="14" />
               Reverse
@@ -383,11 +448,15 @@ onMounted(() => {
         <div v-if="applyError" role="alert" class="rounded-xl bg-[var(--bad-soft)] p-3 text-xs text-[var(--bad)]">
           {{ applyError }}
         </div>
-        <AppField v-slot="{ id }" label="Tagihan Piutang Tujuan" required>
+        <p v-if="applyTarget" class="text-xs text-[var(--muted)]">
+          Saldo kredit milik <strong>{{ applyTarget.counterparty?.name ?? `Madrasah #${applyTarget.counterparty_id}` }}</strong>
+          hanya dapat diaplikasikan ke tagihan terbuka milik madrasah yang sama.
+        </p>
+        <AppField v-slot="{ id }" label="Tagihan Piutang Tujuan (Madrasah Sama)" required>
           <select :id="id" v-model="applyInvoiceId" class="maarif-input">
-            <option :value="null">-- Pilih Tagihan --</option>
-            <option v-for="inv in openInvoices" :key="inv.id" :value="inv.id">
-              {{ inv.receivable_number }} (Sisa {{ formatRupiah(inv.outstanding_amount) }})
+            <option :value="null">-- Pilih Tagihan Terbuka --</option>
+            <option v-for="inv in eligibleApplyInvoices" :key="inv.id" :value="inv.id">
+              {{ inv.receivable_number }} — {{ inv.status === 'partially_paid' ? 'Parsial' : 'Terbit' }} (Sisa {{ formatRupiah(inv.outstanding_amount) }})
             </option>
           </select>
         </AppField>
@@ -405,5 +474,31 @@ onMounted(() => {
         </AppButton>
       </template>
     </AppModal>
+
+    <ConfirmDialog
+      :open="reverseDialogOpen"
+      title="Konfirmasi Pembalikan (Reversal) Saldo Kredit"
+      :message="reverseTarget ? `Anda akan membalik saldo kredit ${reverseTarget.counterparty?.name ?? '#' + reverseTarget.counterparty_id} sebesar ${formatRupiah(reverseTarget.available_amount ?? reverseTarget.original_amount)}. Jurnal titipan (Akun 2200) akan dibalikkan dan saldo bukti penerimaan asal akan dipulihkan.` : ''"
+      confirm-label="Konfirmasi Reversal"
+      variant="danger"
+      :loading="reverseSubmitting"
+      @update:open="(v) => (reverseDialogOpen = v)"
+      @confirm="confirmReverseCredit"
+    >
+      <div class="mt-3 space-y-2">
+        <div v-if="reverseError" role="alert" class="rounded-xl bg-[var(--bad-soft)] p-2.5 text-xs text-[var(--bad)]">
+          {{ reverseError }}
+        </div>
+        <AppField v-slot="{ id }" label="Alasan Pembalikan (wajib minimal 10 karakter)" required>
+          <textarea
+            :id="id"
+            v-model="reverseReason"
+            rows="3"
+            class="maarif-input"
+            placeholder="Jelaskan alasan pembalikan saldo kredit titipan untuk jejak audit..."
+          />
+        </AppField>
+      </div>
+    </ConfirmDialog>
   </div>
 </template>

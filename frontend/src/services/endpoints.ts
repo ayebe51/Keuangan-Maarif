@@ -107,6 +107,7 @@ export const API_ENDPOINTS = {
     reviewQueue: '/payment-receipts/review-queue',
     unappliedSummary: '/payment-receipts/unapplied-summary',
     markReview: (id: number) => `/payment-receipts/${id}/mark-review`,
+    linkBankTransaction: (id: number) => `/payment-receipts/${id}/link-bank-transaction`,
     resolveCandidates: (id: number) => `/payment-receipts/${id}/resolve-candidates`,
     allocations: (id: number) => `/payment-receipts/${id}/allocations`,
     resolveUnapplied: (id: number) => `/payment-receipts/${id}/resolve-unapplied`,
@@ -114,6 +115,7 @@ export const API_ENDPOINTS = {
   receivableAllocations: {
     index: '/receivable-allocations',
     store: '/receivable-allocations',
+    multi: '/receivable-allocations/multi',
     show: (id: number) => `/receivable-allocations/${id}`,
     autoMatch: '/receivable-allocations/auto-match',
     partial: '/receivable-allocations/partial',

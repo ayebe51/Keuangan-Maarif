@@ -73,6 +73,8 @@ export interface ReceivableRecord {
   subtotal_amount: string;
   discount_amount: string;
   original_amount: string;
+  paid_amount?: string;
+  waived_amount?: string;
   outstanding_amount: string;
   status: InvoiceStatus;
   description: string | null;
@@ -87,34 +89,92 @@ export interface PaymentReceiptRecord {
   id: number;
   organization_id: number;
   bank_account_id: number;
+  bank_transaction_id?: number | null;
+  business_transaction_id?: number | null;
   counterparty_id: number | null;
   receipt_number: string;
   receipt_date: string;
   amount: string;
   allocated_amount: string;
+  overpayment_amount?: string;
   unallocated_amount: string;
   payment_method: string;
   reference_number: string | null;
   payer_name: string | null;
   status: string;
+  review_reason?: string | null;
   description: string | null;
   created_by: number | null;
+  confirmed_by?: number | null;
   bank_account?: BankAccountRecord | null;
   counterparty?: CounterpartyRecord | null;
+  bank_transaction?: {
+    id: number;
+    transaction_date: string;
+    amount: string;
+    reference_number?: string | null;
+    description?: string | null;
+  } | null;
 }
 
 export interface PaymentAllocationRecord {
   id: number;
+  allocation_number?: string;
   payment_receipt_id: number | null;
   receivable_id: number;
   credit_balance_id: number | null;
-  allocated_amount: string;
+  amount: string;
+  overpayment_amount?: string;
+  allocated_amount?: string;
   allocation_date: string;
   allocation_type?: string;
   status: string;
   notes: string | null;
-  receivable?: Pick<ReceivableRecord, 'id' | 'receivable_number' | 'original_amount' | 'outstanding_amount'> | null;
-  payment_receipt?: Pick<PaymentReceiptRecord, 'id' | 'receipt_number' | 'receipt_date' | 'amount'> | null;
+  created_by?: number | null;
+  receivable?: Pick<
+    ReceivableRecord,
+    'id' | 'receivable_number' | 'original_amount' | 'outstanding_amount' | 'status'
+  > | null;
+  payment_receipt?: Pick<
+    PaymentReceiptRecord,
+    'id' | 'receipt_number' | 'receipt_date' | 'amount' | 'payment_method' | 'bank_transaction_id'
+  > | null;
+}
+
+export interface AllocateMultiPaymentLine {
+  receivable_id: number;
+  amount: string;
+}
+
+export interface AllocateMultiPaymentPayload {
+  payment_receipt_id: number;
+  counterparty_id?: number | null;
+  allocation_date?: string | null;
+  remaining_action?: 'keep_unallocated' | 'park_as_credit';
+  notes?: string | null;
+  idempotency_key?: string | null;
+  allocations: AllocateMultiPaymentLine[];
+}
+
+export interface AllocateMultiPaymentResult {
+  payment_receipt: PaymentReceiptRecord;
+  allocations: PaymentAllocationRecord[];
+  credit_balance: CreditBalanceRecord | null;
+  allocated_count: number;
+  total_allocated_amount: string;
+  parked_credit_amount: string;
+  remaining_unallocated_amount: string;
+  remaining_action: 'keep_unallocated' | 'park_as_credit';
+  replayed: boolean;
+}
+
+export interface CounterpartyCreditSummary {
+  counterparty_id: number;
+  unapplied_cash_amount: string;
+  overpayment_credit_amount: string;
+  available_credit_balance: string;
+  refundable_balance: string;
+  refund_execution_status: string;
 }
 
 export interface CreditBalanceRecord {
