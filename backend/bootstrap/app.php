@@ -40,6 +40,7 @@ use App\Domain\Report\Exceptions\UnsupportedExportFormatException;
 use App\Http\Middleware\AuditMiddleware;
 use App\Http\Middleware\RequireTenantMiddleware;
 use App\Http\Middleware\ResolveTenantMiddleware;
+use App\Http\Middleware\SecurityHeadersMiddleware;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
@@ -60,10 +61,13 @@ return Application::configure(basePath: dirname(__DIR__))
             'tenant.resolve' => ResolveTenantMiddleware::class,
             'tenant.require' => RequireTenantMiddleware::class,
             'audit.trail' => AuditMiddleware::class,
+            'security.headers' => SecurityHeadersMiddleware::class,
             'role' => RoleMiddleware::class,
             'permission' => PermissionMiddleware::class,
             'role_or_permission' => RoleOrPermissionMiddleware::class,
         ]);
+
+        $middleware->append(SecurityHeadersMiddleware::class);
 
         $middleware->api(append: [
             AuditMiddleware::class,
