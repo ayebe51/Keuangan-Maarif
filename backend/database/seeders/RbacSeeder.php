@@ -48,7 +48,7 @@ class RbacSeeder extends Seeder
             'classification.view', 'classification.review', 'classification.override',
             'journal.view', 'journal.create', 'journal.review', 'journal.approve', 'journal.post', 'journal.reverse',
             'receivable.view', 'receivable.create', 'receivable.allocate',
-            'fund.view', 'fund.allocate', 'fund.realize', 'fund.return',
+            'fund.view', 'fund.manage', 'fund.allocate', 'fund.realize', 'fund.return', 'fund.approve', 'fund.reverse',
             'reconciliation.view', 'reconciliation.execute', 'reconciliation.approve_exception',
             'report.view', 'report.export',
             'audit.view',
@@ -68,7 +68,7 @@ class RbacSeeder extends Seeder
             'classification.view', 'classification.review',
             'journal.view', 'journal.create', 'journal.review',
             'receivable.view', 'receivable.create', 'receivable.allocate',
-            'fund.view', 'fund.allocate', 'fund.realize',
+            'fund.view', 'fund.allocate', 'fund.realize', 'fund.return',
             'reconciliation.view',
             'report.view',
         ]);
@@ -82,11 +82,12 @@ class RbacSeeder extends Seeder
         $reconciler->syncPermissions([
             'bank.view',
             'journal.view',
+            'fund.view',
             'reconciliation.view', 'reconciliation.execute',
             'report.view',
         ]);
 
-        // APPROVER (Approver: approve & post journals, approve exceptions)
+        // APPROVER (Approver: approve & post journals, approve fund mutations & exceptions)
         $approver = Role::firstOrCreate([
             'name' => Role::APPROVER,
             'guard_name' => 'sanctum',
@@ -94,6 +95,7 @@ class RbacSeeder extends Seeder
         ]);
         $approver->syncPermissions([
             'journal.view', 'journal.review', 'journal.approve', 'journal.post',
+            'fund.view', 'fund.approve',
             'reconciliation.view', 'reconciliation.approve_exception',
             'report.view',
         ]);
@@ -107,6 +109,7 @@ class RbacSeeder extends Seeder
         $reportViewer->syncPermissions([
             'coa.view',
             'journal.view',
+            'fund.view',
             'report.view', 'report.export',
         ]);
 
@@ -119,6 +122,7 @@ class RbacSeeder extends Seeder
         $auditor->syncPermissions([
             'coa.view',
             'journal.view',
+            'fund.view',
             'reconciliation.view',
             'report.view', 'report.export',
             'audit.view',

@@ -286,12 +286,15 @@ class MasterDataSeeder extends Seeder
                 );
             }
 
-            // 4. FUNDS (Master Dana Cadangan & Program)
+            // 4. FUNDS (Master Dana Cadangan & Program — explicitly bound to canonical control account 2110)
+            $accFundControl = Account::where('organization_id', $orgId)->where('code', '2110')->first();
+
             $funds = [
                 [
                     'code' => 'DANA-ABADI',
                     'name' => 'Dana Abadi Pendidikan Ma\'arif',
                     'fund_type' => Fund::TYPE_RESTRICTED,
+                    'account_id' => $accFundControl?->id,
                     'budget_amount' => 500000000,
                     'description' => 'Dana pokok abadi untuk kemaslahatan pendidikan',
                 ],
@@ -299,6 +302,7 @@ class MasterDataSeeder extends Seeder
                     'code' => 'DANA-RAMADHAN',
                     'name' => 'Dana Kegiatan Ramadhan 1447H',
                     'fund_type' => Fund::TYPE_TEMPORARILY_RESTRICTED,
+                    'account_id' => $accFundControl?->id,
                     'budget_amount' => 50000000,
                     'description' => 'Alokasi khusus operasional safari Ramadhan',
                 ],
@@ -306,23 +310,30 @@ class MasterDataSeeder extends Seeder
                     'code' => 'DANA-BEASISWA',
                     'name' => 'Dana Beasiswa Siswa Dhuafa & Yatim',
                     'fund_type' => Fund::TYPE_RESTRICTED,
+                    'account_id' => $accFundControl?->id,
                     'budget_amount' => 100000000,
                     'description' => 'Bantuan SPP dan seragam siswa kurang mampu',
                 ],
             ];
 
             foreach ($funds as $fData) {
-                Fund::firstOrCreate(
+                $fund = Fund::firstOrCreate(
                     ['organization_id' => $orgId, 'code' => $fData['code']],
                     [
                         'name' => $fData['name'],
                         'fund_type' => $fData['fund_type'],
+                        'account_id' => $fData['account_id'],
                         'budget_amount' => $fData['budget_amount'],
                         'description' => $fData['description'],
                         'status' => Fund::STATUS_ACTIVE,
                         'is_active' => true,
                     ]
                 );
+
+                if ($fund->account_id === null && $fData['account_id'] !== null) {
+                    $fund->account_id = $fData['account_id'];
+                    $fund->save();
+                }
             }
 
             // 5. PROGRAMS (Master Dimensi Program)

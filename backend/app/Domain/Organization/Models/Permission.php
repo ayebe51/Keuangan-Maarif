@@ -55,9 +55,12 @@ class Permission extends SpatiePermission
 
         // Fund
         'fund.view',
+        'fund.manage',
         'fund.allocate',
         'fund.realize',
         'fund.return',
+        'fund.approve',
+        'fund.reverse',
 
         // Reconciliation
         'reconciliation.view',
