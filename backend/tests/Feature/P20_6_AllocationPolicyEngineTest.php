@@ -24,7 +24,6 @@ use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
-use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\Enums\ReceivableType;
 use App\Domain\Receivable\Models\BillingType;
 use App\Domain\Receivable\Services\InvoiceService;
@@ -36,6 +35,7 @@ use Database\Seeders\GoldenJuli2026BaselineSeeder;
 use Database\Seeders\OrganizationSeeder;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 class P20_6_AllocationPolicyEngineTest extends TestCase
@@ -369,15 +369,17 @@ class P20_6_AllocationPolicyEngineTest extends TestCase
         $this->assertTrue($gateBlocked);
 
         // 3. Once school settles full invoice (PAID), KAMAD entitlement unlocks automatically and disburses cleanly
-        $receipt = app(PaymentReceiptService::class)->registerManual(new RegisterPaymentReceiptDTO(
-            organizationId: $this->org->id,
-            bankAccountId: $this->giro304->id,
-            receiptDate: '2026-07-20',
-            amount: '5650000.00',
-            counterpartyId: $school->id,
-            paymentMethod: 'bank_transfer',
-            payerName: $school->name,
-        ), $this->operator);
+        $receipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            app(PaymentReceiptService::class),
+            $this->org->id,
+            $this->giro304->id,
+            '5650000.00',
+            '2026-07-20',
+            $this->operator,
+            $school->id,
+            null,
+            $school->name
+        );
 
         app(PaymentAllocationEngine::class)->allocate(new AllocatePaymentDTO(
             paymentReceiptId: $receipt->id,

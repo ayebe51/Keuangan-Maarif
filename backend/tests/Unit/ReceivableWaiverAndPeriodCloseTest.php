@@ -17,7 +17,6 @@ use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
-use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\Enums\BillingCategory;
 use App\Domain\Receivable\Enums\BillingCycle;
 use App\Domain\Receivable\Enums\InvoiceStatus;
@@ -41,6 +40,7 @@ use Database\Seeders\OrganizationSeeder;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use InvalidArgumentException;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 class ReceivableWaiverAndPeriodCloseTest extends TestCase
@@ -174,13 +174,15 @@ class ReceivableWaiverAndPeriodCloseTest extends TestCase
         $invoice = $this->issueInvoice('2000000.00');
 
         // Partial payment Rp 600.000 -> outstanding Rp 1.400.000
-        $r1 = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-10',
-            'amount' => '600000.00',
-            'counterparty_id' => $this->school->id,
-        ]), $this->maker);
+        $r1 = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            '600000.00',
+            '2026-03-10',
+            $this->maker,
+            $this->school->id
+        );
         $this->allocationEngine->allocatePartial(new AllocatePaymentDTO($r1->id, $invoice->id, '2026-03-10'), $this->checker);
 
         // Propose & approve partial waiver Rp 500.000 (Scenario 9)
@@ -238,13 +240,15 @@ class ReceivableWaiverAndPeriodCloseTest extends TestCase
         $this->assertEquals('900000.00', $aging['summary']['total_outstanding']);
 
         // Settle remaining Rp 900.000 -> PAID (paid=1.5M, waived=500k, outstanding=0)
-        $r2 = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
-            'organization_id' => $this->orgA->id,
-            'bank_account_id' => $this->bankAccount->id,
-            'receipt_date' => '2026-03-25',
-            'amount' => '900000.00',
-            'counterparty_id' => $this->school->id,
-        ]), $this->maker);
+        $r2 = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            $this->receiptService,
+            $this->orgA->id,
+            $this->bankAccount->id,
+            '900000.00',
+            '2026-03-25',
+            $this->maker,
+            $this->school->id
+        );
         $alloc2 = $this->allocationEngine->allocate(new AllocatePaymentDTO($r2->id, $invoice->id, '2026-03-25'), $this->checker);
 
         $invoice->refresh();

@@ -29,7 +29,6 @@ use App\Domain\Organization\Services\TenantContext;
 use App\Domain\Receivable\DTOs\AllocatePaymentDTO;
 use App\Domain\Receivable\DTOs\CreateInvoiceDTO;
 use App\Domain\Receivable\DTOs\InvoiceItemDTO;
-use App\Domain\Receivable\DTOs\RegisterPaymentReceiptDTO;
 use App\Domain\Receivable\Enums\ReceivableType;
 use App\Domain\Receivable\Models\BillingType;
 use App\Domain\Receivable\Services\InvoiceService;
@@ -40,6 +39,7 @@ use Database\Seeders\CoaSeeder;
 use Database\Seeders\RbacSeeder;
 use Illuminate\Support\Facades\DB;
 use Tests\Support\PostgresTestCleanup;
+use Tests\Support\VerifiedBankReceiptHelper;
 use Tests\TestCase;
 
 /**
@@ -369,15 +369,17 @@ PHP,
         )[0];
 
         // Fully settle invoice so entitlement unlocks (Rp 3,000,000.00 eligible)
-        $receipt = app(PaymentReceiptService::class)->registerManual(new RegisterPaymentReceiptDTO(
-            organizationId: $f['org']->id,
-            bankAccountId: $f['bank']->id,
-            receiptDate: '2026-07-10',
-            amount: '5000000.00',
-            counterpartyId: $school->id,
-            paymentMethod: 'bank_transfer',
-            payerName: $school->name,
-        ), $f['maker']);
+        $receipt = VerifiedBankReceiptHelper::registerVerifiedTransfer(
+            app(PaymentReceiptService::class),
+            $f['org']->id,
+            $f['bank']->id,
+            '5000000.00',
+            '2026-07-10',
+            $f['maker'],
+            $school->id,
+            null,
+            $school->name
+        );
 
         app(PaymentAllocationEngine::class)->allocate(new AllocatePaymentDTO(
             paymentReceiptId: $receipt->id,
