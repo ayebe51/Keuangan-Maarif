@@ -72,6 +72,12 @@ export const CANONICAL_ROLE_OPTIONS: RoleOption[] = [
     category: 'operational',
   },
   {
+    name: 'STAFF_ABSENSI',
+    label: 'Staff Absensi (PWA)',
+    description: 'Peran minimal khusus scan absensi QR + foto kamera di HP PWA dan melihat slip honor pribadi.',
+    category: 'operational',
+  },
+  {
     name: 'SUPER_ADMIN',
     label: 'Super Administrator',
     description: 'Akses pemeliharaan teknis lintas organisasi (break-glass IT, tanpa bypass SoD).',
@@ -120,6 +126,7 @@ const ROLE_DISPLAY_MAP: Record<string, string> = {
   KETUA: 'Ketua',
   SEKRETARIS: 'Sekretaris',
   STAFF_KEUANGAN: 'Staff Keuangan',
+  STAFF_ABSENSI: 'Staff Absensi (PWA)',
   SUPER_ADMIN: 'Super Admin',
   ACCOUNTING_ADMIN: 'Admin Keuangan',
   ACCOUNTING_OPERATOR: 'Operator Akuntansi',

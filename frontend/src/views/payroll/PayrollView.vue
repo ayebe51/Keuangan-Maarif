@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import PayrollAttendancePanel from '@/components/payroll/PayrollAttendancePanel.vue';
 import PayrollDisbursementPanel from '@/components/payroll/PayrollDisbursementPanel.vue';
 import PayrollMasterPanel from '@/components/payroll/PayrollMasterPanel.vue';
+import PayrollPwaAdminPanel from '@/components/payroll/PayrollPwaAdminPanel.vue';
 import PayrollRunsAndSlipsPanel from '@/components/payroll/PayrollRunsAndSlipsPanel.vue';
 import SegmentedControl, { type SegmentOption } from '@/components/ui/SegmentedControl.vue';
 import { usePageMotion, useSplitHeading } from '@/composables/useMotionEffects';
@@ -32,6 +33,9 @@ const availableTabs = computed<SegmentOption[]>(() => {
   }
   if (hasAnyPermission(['payroll.view', 'payroll.manage_master', 'payroll.approve'])) {
     tabs.push({ value: 'master', label: 'Master Staff & Skema' });
+  }
+  if (hasAnyPermission(['payroll.view', 'payroll.manage_devices', 'payroll.approve'])) {
+    tabs.push({ value: 'pwa-admin', label: 'Lokasi, QR & Perangkat PWA' });
   }
   return tabs;
 });
@@ -85,6 +89,7 @@ function handleChanged() {
       <PayrollDisbursementPanel v-else-if="activeTab === 'disbursements'" :key="refreshKey" @changed="handleChanged" />
       <PayrollAttendancePanel v-else-if="activeTab === 'attendance'" :key="refreshKey" @changed="handleChanged" />
       <PayrollMasterPanel v-else-if="activeTab === 'master'" :key="refreshKey" @changed="handleChanged" />
+      <PayrollPwaAdminPanel v-else-if="activeTab === 'pwa-admin'" :key="refreshKey" />
     </div>
   </section>
 </template>

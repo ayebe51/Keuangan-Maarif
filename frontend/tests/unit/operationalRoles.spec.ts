@@ -38,6 +38,7 @@ describe('Operational 3-User RBAC Model (Ketua, Sekretaris, Staff Keuangan)', ()
     expect(formatRoleLabel('KETUA')).toBe('Ketua');
     expect(formatRoleLabel('SEKRETARIS')).toBe('Sekretaris');
     expect(formatRoleLabel('STAFF_KEUANGAN')).toBe('Staff Keuangan');
+    expect(formatRoleLabel('STAFF_ABSENSI')).toBe('Staff Absensi (PWA)');
     expect(formatRoleLabel('SUPER_ADMIN')).toBe('Super Admin');
     expect(formatRoleLabel(undefined)).toBe('Pengguna');
   });
@@ -109,6 +110,8 @@ describe('Operational 3-User RBAC Model (Ketua, Sekretaris, Staff Keuangan)', ()
       'payroll.manage_attendance',
       'payroll.generate_run',
       'payroll.export',
+      'payroll.pwa_scan',
+      'payroll.manage_devices',
       'reconciliation.view',
       'reconciliation.execute',
       'report.view',

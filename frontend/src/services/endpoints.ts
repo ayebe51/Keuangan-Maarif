@@ -324,5 +324,40 @@ export const API_ENDPOINTS = {
       exportXlsx: (id: number) => `/payroll/disbursements/${id}/export-xlsx`,
     },
     reconciliation: '/payroll/reconciliation',
+    locations: {
+      index: '/payroll/locations',
+      store: '/payroll/locations',
+      submit: (id: number) => `/payroll/locations/${id}/submit`,
+      approve: (id: number) => `/payroll/locations/${id}/approve`,
+      reject: (id: number) => `/payroll/locations/${id}/reject`,
+      deactivate: (id: number) => `/payroll/locations/${id}/deactivate`,
+    },
+    shifts: {
+      index: '/payroll/shifts',
+      store: '/payroll/shifts',
+    },
+    badges: {
+      index: '/payroll/badges',
+      issue: '/payroll/badges/issue',
+      revoke: (id: number) => `/payroll/badges/${id}/revoke`,
+      cardPdf: (id: number) => `/payroll/badges/${id}/card-pdf`,
+    },
+    devices: {
+      index: '/payroll/devices',
+      store: '/payroll/devices',
+      approve: (id: number) => `/payroll/devices/${id}/approve`,
+      reject: (id: number) => `/payroll/devices/${id}/reject`,
+      revoke: (id: number) => `/payroll/devices/${id}/revoke`,
+    },
+    scanEvents: {
+      index: '/payroll/scan-events',
+      snapshot: (id: number) => `/payroll/scan-events/${id}/snapshot`,
+    },
+  },
+  pwaAttendance: {
+    context: '/pwa-attendance/context',
+    challenge: '/pwa-attendance/challenge',
+    scan: '/pwa-attendance/scan',
+    myHistory: '/pwa-attendance/my-history',
   },
 } as const;

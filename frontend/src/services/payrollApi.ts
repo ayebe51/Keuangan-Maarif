@@ -2,8 +2,12 @@ import { apiClient } from '@/services/api';
 import { API_ENDPOINTS } from '@/services/endpoints';
 import { triggerBrowserBlobDownload } from '@/services/reportsApi';
 import type {
+  AttendanceDeviceRecord,
+  AttendanceLocationRecord,
   AttendancePeriodRecord,
   AttendanceRecordRow,
+  AttendanceScanEventRecord,
+  AttendanceShiftRecord,
   AttendanceSummaryRow,
   HonorComponentRecord,
   HonorSchemeRecord,
@@ -11,9 +15,13 @@ import type {
   PayrollReconciliationReport,
   PayrollRunItemRecord,
   PayrollRunRecord,
+  PwaScannerContext,
+  StaffBadgeRecord,
   StaffHonorAssignmentRecord,
   StaffProfileRecord,
 } from '@/types/payroll';
+
+export const PWA_DEVICE_TOKEN_STORAGE_KEY = 'maarif_pwa_device_token';
 
 export async function fetchPayrollStaff(params?: { is_active?: string; search?: string }): Promise<StaffProfileRecord[]> {
   const { data } = await apiClient.get<{ data: StaffProfileRecord[] }>(API_ENDPOINTS.payroll.staff.index, { params });
@@ -292,4 +300,225 @@ export async function fetchPayrollReconciliation(asOfDate?: string): Promise<Pay
     params: asOfDate ? { as_of_date: asOfDate } : undefined,
   });
   return data.data;
+}
+
+// Phase 19: Locations, Shifts WIB, QR Badges, Devices & PWA Scanner APIs
+
+export async function fetchAttendanceLocations(): Promise<AttendanceLocationRecord[]> {
+  const { data } = await apiClient.get<{ data: AttendanceLocationRecord[] }>(API_ENDPOINTS.payroll.locations.index);
+  return data.data ?? [];
+}
+
+export async function saveAttendanceLocation(payload: {
+  id?: number;
+  code: string;
+  name: string;
+  address?: string | null;
+  latitude: number | string;
+  longitude: number | string;
+  radius_meters?: number;
+  max_gps_accuracy_meters?: number;
+  require_strict_geofence?: boolean;
+  is_default?: boolean;
+  submit?: boolean;
+}): Promise<{ message: string; data: AttendanceLocationRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: AttendanceLocationRecord }>(
+    API_ENDPOINTS.payroll.locations.store,
+    payload
+  );
+  return data;
+}
+
+export async function submitAttendanceLocation(id: number): Promise<{ message: string; data: AttendanceLocationRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: AttendanceLocationRecord }>(
+    API_ENDPOINTS.payroll.locations.submit(id)
+  );
+  return data;
+}
+
+export async function approveAttendanceLocation(id: number): Promise<{ message: string; data: AttendanceLocationRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: AttendanceLocationRecord }>(
+    API_ENDPOINTS.payroll.locations.approve(id)
+  );
+  return data;
+}
+
+export async function deactivateAttendanceLocation(id: number): Promise<{ message: string; data: AttendanceLocationRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: AttendanceLocationRecord }>(
+    API_ENDPOINTS.payroll.locations.deactivate(id)
+  );
+  return data;
+}
+
+export async function fetchAttendanceShifts(): Promise<AttendanceShiftRecord[]> {
+  const { data } = await apiClient.get<{ data: AttendanceShiftRecord[] }>(API_ENDPOINTS.payroll.shifts.index);
+  return data.data ?? [];
+}
+
+export async function saveAttendanceShift(payload: Record<string, unknown>): Promise<{ message: string; data: AttendanceShiftRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: AttendanceShiftRecord }>(
+    API_ENDPOINTS.payroll.shifts.store,
+    payload
+  );
+  return data;
+}
+
+export async function fetchStaffBadges(params?: { staff_profile_id?: number; status?: string }): Promise<StaffBadgeRecord[]> {
+  const { data } = await apiClient.get<{ data: StaffBadgeRecord[] }>(API_ENDPOINTS.payroll.badges.index, { params });
+  return data.data ?? [];
+}
+
+export async function issueStaffBadge(payload: {
+  staff_profile_id: number;
+  expires_at?: string | null;
+}): Promise<{ message: string; data: StaffBadgeRecord; qr_payload: string }> {
+  const { data } = await apiClient.post<{ message: string; data: StaffBadgeRecord; qr_payload: string }>(
+    API_ENDPOINTS.payroll.badges.issue,
+    payload
+  );
+  return data;
+}
+
+export async function revokeStaffBadge(
+  id: number,
+  reason: string,
+  isLost = false
+): Promise<{ message: string; data: StaffBadgeRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: StaffBadgeRecord }>(
+    API_ENDPOINTS.payroll.badges.revoke(id),
+    { reason, is_lost: isLost }
+  );
+  return data;
+}
+
+export async function downloadStaffBadgePdf(id: number, badgeUid: string): Promise<void> {
+  const response = await apiClient.get<Blob>(API_ENDPOINTS.payroll.badges.cardPdf(id), {
+    responseType: 'blob',
+  });
+  triggerBrowserBlobDownload(response.data, `kartu-id-absensi-${badgeUid}.pdf`);
+}
+
+export async function fetchAttendanceDevices(): Promise<AttendanceDeviceRecord[]> {
+  const { data } = await apiClient.get<{ data: AttendanceDeviceRecord[] }>(API_ENDPOINTS.payroll.devices.index);
+  return data.data ?? [];
+}
+
+export async function registerAttendanceDevice(payload: {
+  device_code: string;
+  device_name: string;
+  device_type: 'personal_pwa' | 'office_kiosk';
+  bound_staff_profile_id?: number | null;
+  attendance_location_id?: number | null;
+  require_selfie?: boolean;
+}): Promise<{ message: string; data: AttendanceDeviceRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: AttendanceDeviceRecord }>(
+    API_ENDPOINTS.payroll.devices.store,
+    payload
+  );
+  return data;
+}
+
+export async function approveAttendanceDevice(id: number): Promise<{
+  message: string;
+  data: AttendanceDeviceRecord;
+  plain_token: string;
+}> {
+  const { data } = await apiClient.post<{
+    message: string;
+    data: AttendanceDeviceRecord;
+    plain_token: string;
+  }>(API_ENDPOINTS.payroll.devices.approve(id));
+  return data;
+}
+
+export async function revokeAttendanceDevice(id: number, reason: string): Promise<{ message: string; data: AttendanceDeviceRecord }> {
+  const { data } = await apiClient.post<{ message: string; data: AttendanceDeviceRecord }>(
+    API_ENDPOINTS.payroll.devices.revoke(id),
+    { reason }
+  );
+  return data;
+}
+
+export async function fetchAttendanceScanEvents(params?: {
+  verification_status?: string;
+  staff_profile_id?: number;
+}): Promise<AttendanceScanEventRecord[]> {
+  const { data } = await apiClient.get<{ data: AttendanceScanEventRecord[] }>(API_ENDPOINTS.payroll.scanEvents.index, {
+    params,
+  });
+  return data.data ?? [];
+}
+
+export async function fetchScanEventSnapshotBlobUrl(eventId: number): Promise<string> {
+  const response = await apiClient.get<Blob>(API_ENDPOINTS.payroll.scanEvents.snapshot(eventId), {
+    responseType: 'blob',
+  });
+  return URL.createObjectURL(response.data);
+}
+
+export function getStoredPwaDeviceToken(): string {
+  if (typeof localStorage === 'undefined') return '';
+  return (localStorage.getItem(PWA_DEVICE_TOKEN_STORAGE_KEY) ?? '').trim();
+}
+
+export function setStoredPwaDeviceToken(token: string): void {
+  if (typeof localStorage === 'undefined') return;
+  const trimmed = token.trim();
+  if (trimmed === '') {
+    localStorage.removeItem(PWA_DEVICE_TOKEN_STORAGE_KEY);
+  } else {
+    localStorage.setItem(PWA_DEVICE_TOKEN_STORAGE_KEY, trimmed);
+  }
+}
+
+export async function fetchPwaScannerContext(deviceToken?: string): Promise<PwaScannerContext> {
+  const token = (deviceToken ?? getStoredPwaDeviceToken()).trim();
+  const { data } = await apiClient.get<{ data: PwaScannerContext }>(API_ENDPOINTS.pwaAttendance.context, {
+    headers: token ? { 'X-Device-Token': token } : undefined,
+  });
+  return data.data;
+}
+
+export async function requestPwaScanChallenge(deviceToken?: string): Promise<{
+  challenge_nonce: string;
+  expires_at: string;
+  ttl_seconds: number;
+}> {
+  const token = (deviceToken ?? getStoredPwaDeviceToken()).trim();
+  const { data } = await apiClient.post<{
+    data: { challenge_nonce: string; expires_at: string; ttl_seconds: number };
+  }>(API_ENDPOINTS.pwaAttendance.challenge, {}, { headers: { 'X-Device-Token': token } });
+  return data.data;
+}
+
+export async function submitPwaAttendanceScan(
+  formData: FormData,
+  deviceToken?: string
+): Promise<{
+  message: string;
+  data: {
+    idempotent_replay: boolean;
+    scan_action: 'check_in' | 'check_out';
+    attendance_mode?: 'office' | 'field_duty';
+    external_duty_reason?: string | null;
+    verification_status: string;
+    distance_meters: string | null;
+    local_time_wib?: string;
+    computed_status?: string;
+    computed_late_minutes?: number;
+  };
+}> {
+  const token = (deviceToken ?? getStoredPwaDeviceToken()).trim();
+  const { data } = await apiClient.post(API_ENDPOINTS.pwaAttendance.scan, formData, {
+    headers: {
+      'Content-Type': 'multipart/form-data',
+      'X-Device-Token': token,
+    },
+  });
+  return data;
+}
+
+export async function fetchPwaMyHistory(): Promise<AttendanceScanEventRecord[]> {
+  const { data } = await apiClient.get<{ data: AttendanceScanEventRecord[] }>(API_ENDPOINTS.pwaAttendance.myHistory);
+  return data.data ?? [];
 }

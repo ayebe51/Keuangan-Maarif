@@ -9,6 +9,7 @@ import {
   GraduationCap,
   Landmark,
   LayoutDashboard,
+  QrCode,
   Receipt,
   Settings,
   ShieldCheck,
@@ -80,6 +81,15 @@ export const NAV_ITEMS: NavItem[] = [
     to: '/payroll',
     icon: Users,
     permissions: ['payroll.view'],
+  },
+  {
+    id: 'pwa-absensi',
+    label: 'Scan Absensi QR',
+    subtitle: 'Scanner PWA HP QR kartu ID, foto selfie live & geofencing lokasi',
+    group: 'Subledger & Kontrol',
+    to: '/pwa-absensi',
+    icon: QrCode,
+    permissions: ['payroll.pwa_scan'],
   },
   {
     id: 'funds',

@@ -2,6 +2,7 @@ export type RoleName =
   | 'KETUA'
   | 'SEKRETARIS'
   | 'STAFF_KEUANGAN'
+  | 'STAFF_ABSENSI'
   | 'SUPER_ADMIN'
   | 'ACCOUNTING_ADMIN'
   | 'ACCOUNTING_OPERATOR'

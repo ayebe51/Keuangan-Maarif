@@ -262,3 +262,161 @@ export interface PayrollReconciliationReport {
   is_balanced: boolean;
   exceptions: Array<{ code: string; message: string; journal_entry_id?: number }>;
 }
+
+export type AttendanceLocationStatusCode = 'draft' | 'pending_approval' | 'active' | 'inactive';
+export type StaffBadgeStatusCode = 'active' | 'revoked' | 'lost';
+export type AttendanceDeviceTypeCode = 'personal_pwa' | 'office_kiosk';
+export type AttendanceDeviceStatusCode = 'pending_approval' | 'active' | 'revoked';
+export type AttendanceModeCode = 'office' | 'field_duty';
+
+export interface AttendanceLocationRecord {
+  id: number;
+  organization_id: number;
+  code: string;
+  name: string;
+  address: string | null;
+  latitude: string;
+  longitude: string;
+  radius_meters: number;
+  max_gps_accuracy_meters: number;
+  require_strict_geofence: boolean;
+  is_default: boolean;
+  status: AttendanceLocationStatusCode;
+  rejection_reason: string | null;
+  created_by: number | null;
+  approved_by: number | null;
+  approved_at: string | null;
+  creator?: { id: number; name: string } | null;
+  approver?: { id: number; name: string } | null;
+}
+
+export interface AttendanceShiftRecord {
+  id: number;
+  organization_id: number;
+  code: string;
+  name: string;
+  timezone: string;
+  work_start_time: string;
+  work_end_time: string;
+  late_grace_minutes: number;
+  scan_cooldown_minutes: number;
+  min_checkout_minutes_after_checkin: number;
+  is_default: boolean;
+  is_active: boolean;
+}
+
+export interface StaffBadgeRecord {
+  id: number;
+  organization_id: number;
+  staff_profile_id: number;
+  badge_uid: string;
+  badge_version: number;
+  status: StaffBadgeStatusCode;
+  issued_at: string;
+  expires_at: string | null;
+  revoked_at: string | null;
+  revocation_reason: string | null;
+  staff_profile?: Pick<StaffProfileRecord, 'id' | 'employee_code' | 'full_name' | 'position_title' | 'unit_name' | 'is_active'>;
+  issuer?: { id: number; name: string } | null;
+  revoker?: { id: number; name: string } | null;
+}
+
+export interface AttendanceDeviceRecord {
+  id: number;
+  organization_id: number;
+  device_code: string;
+  device_name: string;
+  device_type: AttendanceDeviceTypeCode;
+  bound_staff_profile_id: number | null;
+  attendance_location_id: number | null;
+  require_selfie: boolean;
+  status: AttendanceDeviceStatusCode;
+  rejection_reason: string | null;
+  last_seen_at: string | null;
+  created_by: number | null;
+  approved_by: number | null;
+  approved_at: string | null;
+  bound_staff_profile?: Pick<StaffProfileRecord, 'id' | 'employee_code' | 'full_name' | 'position_title'> | null;
+  location?: Pick<AttendanceLocationRecord, 'id' | 'code' | 'name' | 'latitude' | 'longitude' | 'radius_meters' | 'status'> | null;
+  creator?: { id: number; name: string } | null;
+  approver?: { id: number; name: string } | null;
+}
+
+export interface AttendanceScanEventRecord {
+  id: number;
+  organization_id: number;
+  attendance_period_id: number | null;
+  attendance_record_id: number | null;
+  attendance_location_id: number | null;
+  staff_profile_id: number | null;
+  staff_badge_id: number | null;
+  attendance_device_id: number | null;
+  attendance_mode?: AttendanceModeCode;
+  external_duty_reason?: string | null;
+  scan_action: 'check_in' | 'check_out' | 'rejected';
+  verification_status: 'accepted' | 'rejected';
+  rejection_reason: string | null;
+  scanned_at: string;
+  computed_status: string | null;
+  computed_late_minutes: number;
+  latitude: string | null;
+  longitude: string | null;
+  gps_accuracy_meters: string | null;
+  distance_meters: string | null;
+  location_flag: 'inside_radius' | 'outside_radius' | 'field_duty_outside' | 'accuracy_rejected' | 'not_provided';
+  has_snapshot?: boolean;
+  staff_profile?: Pick<StaffProfileRecord, 'id' | 'employee_code' | 'full_name' | 'position_title'> | null;
+  location?: Pick<AttendanceLocationRecord, 'id' | 'code' | 'name' | 'radius_meters'> | null;
+  device?: Pick<AttendanceDeviceRecord, 'id' | 'device_code' | 'device_name' | 'device_type'> | null;
+  badge?: Pick<StaffBadgeRecord, 'id' | 'badge_uid' | 'badge_version'> | null;
+}
+
+export interface PwaScannerContext {
+  server_time_utc: string;
+  server_time_local: string;
+  local_date: string;
+  timezone: string;
+  organization?: { id: number; code: string; name: string } | null;
+  device_paired: boolean;
+  device: {
+    id: number;
+    device_code: string;
+    device_name: string;
+    device_type: AttendanceDeviceTypeCode;
+    require_selfie: boolean;
+    bound_staff_profile_id: number | null;
+  } | null;
+  staff: {
+    id: number;
+    employee_code: string;
+    full_name: string;
+    position_title: string;
+  } | null;
+  shift: AttendanceShiftRecord | null;
+  location: {
+    id: number;
+    code: string;
+    name: string;
+    address: string | null;
+    latitude: string;
+    longitude: string;
+    radius_meters: number;
+    max_gps_accuracy_meters: number;
+    require_strict_geofence: boolean;
+  } | null;
+  attendance_period: {
+    id: number;
+    code: string;
+    name: string;
+    status: string;
+  } | null;
+  today_record: {
+    id: number;
+    status: string;
+    check_in_at: string | null;
+    check_out_at: string | null;
+    late_minutes: number;
+    overtime_hours: string;
+  } | null;
+  attendance_modes?: Array<{ value: AttendanceModeCode; label: string }>;
+}

@@ -9,6 +9,7 @@ import JournalsView from '@/views/journals/JournalsView.vue';
 import ReceivablesView from '@/views/receivables/ReceivablesView.vue';
 import TuitionView from '@/views/tuition/TuitionView.vue';
 import PayrollView from '@/views/payroll/PayrollView.vue';
+import PwaAttendanceScannerView from '@/views/payroll/PwaAttendanceScannerView.vue';
 import FundsView from '@/views/funds/FundsView.vue';
 import ReconciliationsView from '@/views/reconciliations/ReconciliationsView.vue';
 import ReportsView from '@/views/reports/ReportsView.vue';
@@ -27,6 +28,7 @@ const viewMap: Record<string, RouteRecordRaw['component']> = {
   receivables: ReceivablesView,
   tuition: TuitionView,
   payroll: PayrollView,
+  'pwa-absensi': PwaAttendanceScannerView,
   funds: FundsView,
   reconciliations: ReconciliationsView,
   reports: ReportsView,
@@ -41,9 +43,10 @@ const moduleRoutes: RouteRecordRaw[] = NAV_ITEMS.map((item) => ({
   name: item.id,
   component: viewMap[item.id] ?? ModuleScaffoldView,
   meta: {
-    requiresAuth: true,
+    requiresAuth: item.id !== 'pwa-absensi',
+    publicPwa: item.id === 'pwa-absensi',
     title: item.label,
-    permissions: item.permissions,
+    permissions: item.id === 'pwa-absensi' ? [] : item.permissions,
   },
 }));
 
@@ -98,7 +101,20 @@ export function createAppRouter() {
     }
 
     if (to.meta.guestOnly && auth.isAuthenticated) {
+      const canViewReports =
+        auth.roles.includes('SUPER_ADMIN') || auth.permissions.includes('report.view');
+      if (!canViewReports && auth.permissions.includes('payroll.pwa_scan')) {
+        return { path: '/pwa-absensi' };
+      }
       return { path: '/dashboard' };
+    }
+
+    if (to.path === '/dashboard' && auth.isAuthenticated) {
+      const canViewReports =
+        auth.roles.includes('SUPER_ADMIN') || auth.permissions.includes('report.view');
+      if (!canViewReports && auth.permissions.includes('payroll.pwa_scan')) {
+        return { path: '/pwa-absensi' };
+      }
     }
 
     const requiredPerms = (to.meta.permissions as string[] | undefined) ?? [];

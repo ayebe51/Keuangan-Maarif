@@ -37,7 +37,8 @@ apiClient.interceptors.request.use((config: InternalAxiosRequestConfig) => {
 apiClient.interceptors.response.use(
   (response) => response,
   (error: AxiosError) => {
-    if (error.response?.status === 401 && unauthorizedHandler) {
+    const reqUrl = String(error.config?.url ?? '');
+    if (error.response?.status === 401 && unauthorizedHandler && !reqUrl.includes('/pwa-attendance/')) {
       unauthorizedHandler();
     }
     return Promise.reject(error);

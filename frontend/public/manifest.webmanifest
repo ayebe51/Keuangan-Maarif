@@ -1,0 +1,20 @@
+{
+  "name": "Absensi Staff QR — LP Ma'arif NU PCNU Cilacap",
+  "short_name": "Absensi Ma'arif",
+  "description": "Scanner PWA QR Kartu ID + Auto-Foto Selfie + Geofencing ketat untuk Absensi Staff LP Ma'arif NU PCNU Cilacap",
+  "start_url": "/pwa-absensi",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0c0c0b",
+  "theme_color": "#15803d",
+  "lang": "id",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
