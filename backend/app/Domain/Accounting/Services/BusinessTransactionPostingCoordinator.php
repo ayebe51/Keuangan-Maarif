@@ -10,6 +10,7 @@ use App\Domain\Accounting\Models\JournalEntry;
 use App\Domain\Accounting\Models\JournalEntrySource;
 use App\Domain\Audit\Services\AuditService;
 use App\Domain\Classification\Models\BusinessTransaction;
+use App\Domain\Fund\Services\FundRealizationService;
 use App\Domain\Organization\Exceptions\CrossTenantViolationException;
 use App\Domain\Organization\Services\TenantContext;
 use App\Models\User;
@@ -186,6 +187,16 @@ class BusinessTransactionPostingCoordinator
 
             // Delegate to Phase 3 Single Accounting Core
             $postedEntry = $this->journalPostingService->post($draft, $approver);
+
+            // Synchronize Fund Subledger atomically for ALLOCATION_DISBURSEMENT (P9.4 — GAP-03 remediation)
+            if ($tx->transaction_type === 'ALLOCATION_DISBURSEMENT') {
+                app(FundRealizationService::class)->syncFromPostedBusinessTransaction(
+                    tx: $tx,
+                    postedJournal: $postedEntry,
+                    approver: $approver,
+                    makerId: $draft->created_by ? (int) $draft->created_by : null
+                );
+            }
 
             // Update BusinessTransaction Status & Denormalized Pointer
             $tx->status = 'posted';
@@ -430,6 +441,16 @@ class BusinessTransactionPostingCoordinator
                 $reversalDate,
                 $reason
             );
+
+            // Synchronize Fund Subledger reversal atomically for ALLOCATION_DISBURSEMENT (P9.4)
+            if ($tx->transaction_type === 'ALLOCATION_DISBURSEMENT') {
+                app(FundRealizationService::class)->reverseSyncedForBusinessTransaction(
+                    tx: $tx,
+                    reversalJournal: $reversalEntry,
+                    actor: $user,
+                    reason: $reason
+                );
+            }
 
             $before = $tx->toArray();
 
