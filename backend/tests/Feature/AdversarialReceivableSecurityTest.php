@@ -436,4 +436,82 @@ class AdversarialReceivableSecurityTest extends TestCase
         $this->expectException(InvoiceSelfApprovalException::class);
         $this->invoiceService->approve($invSub, $this->superAdminA);
     }
+
+    /**
+     * RSK-06: Lapping fraud — allocating School A1's payment receipt to School A2's invoice blocked.
+     */
+    public function test_rsk_06_cross_counterparty_lapping_fraud_blocked(): void
+    {
+        $invSchool2 = $this->issueInvoiceA($this->schoolA2, '1000000.00');
+        $receiptFromSchool1 = $this->createReceiptA($this->schoolA1, '1000000.00');
+
+        $this->expectException(InvoiceNotEligibleForPaymentException::class);
+        $this->allocationEngine->allocate(
+            new AllocatePaymentDTO($receiptFromSchool1->id, $invSchool2->id, '2026-03-10'),
+            $this->checkerA
+        );
+    }
+
+    /**
+     * RSK-07 & RSK-08: Cross-tenant invoice access, payment allocation, and waiver strictly forbidden.
+     */
+    public function test_rsk_07_and_08_cross_tenant_invoice_allocation_and_waiver_forbidden(): void
+    {
+        $invA = $this->issueInvoiceA($this->schoolA1, '1000000.00');
+
+        TenantContext::setTenantId($this->orgB->id);
+        $receiptB = $this->receiptService->registerManual(RegisterPaymentReceiptDTO::fromArray([
+            'organization_id' => $this->orgB->id,
+            'bank_account_id' => $this->bankB->id,
+            'receipt_date' => '2026-03-10',
+            'amount' => '1000000.00',
+            'counterparty_id' => $this->schoolB1->id,
+        ]), $this->makerB);
+
+        // RSK-08: Org B receipt -> Org A invoice
+        try {
+            $this->allocationEngine->allocate(new AllocatePaymentDTO($receiptB->id, $invA->id, '2026-03-10'), $this->checkerB);
+            $this->fail('Cross-tenant payment allocation MUST throw CrossTenantPaymentAllocationException.');
+        } catch (CrossTenantPaymentAllocationException) {
+            $this->assertTrue(true);
+        }
+
+        // RSK-07: Org B actor attempting waiver on Org A invoice
+        $this->expectException(CrossTenantViolationException::class);
+        $this->waiverService->propose($invA->id, '500000.00', 'Cross tenant attack', 'SK-HACK', $this->makerB, '2026-03-15');
+    }
+
+    /**
+     * RSK-09: Unauthorized debt waiver blocked (missing legal basis & self-approval even by SuperAdmin).
+     */
+    public function test_rsk_09_waiver_requires_dual_authorization_and_legal_document(): void
+    {
+        $invoice = $this->issueInvoiceA($this->schoolA1, '1000000.00');
+
+        try {
+            $this->waiverService->propose($invoice->id, '500000.00', 'Tanpa SK', '', $this->makerA, '2026-03-15');
+            $this->fail('Waiver without legal_basis_document MUST fail.');
+        } catch (InvalidArgumentException) {
+            $this->assertTrue(true);
+        }
+
+        $waiver = $this->waiverService->propose($invoice->id, '500000.00', 'Usulan SuperAdmin', 'SK-SA-09', $this->superAdminA, '2026-03-15');
+
+        $this->expectException(WaiverSelfApprovalException::class);
+        $this->waiverService->approve($waiver->id, $this->superAdminA);
+    }
+
+    /**
+     * RSK-10: Issued invoice with existing payment cannot be cancelled before allocation reversal.
+     */
+    public function test_rsk_10_issued_invoice_with_payment_cannot_be_cancelled_without_reversal(): void
+    {
+        $invoice = $this->issueInvoiceA($this->schoolA1, '1000000.00');
+        $receipt = $this->createReceiptA($this->schoolA1, '400000.00');
+        $this->allocationEngine->allocatePartial(new AllocatePaymentDTO($receipt->id, $invoice->id, '2026-03-10'), $this->checkerA);
+
+        $invoice->refresh();
+        $this->expectException(InvalidInvoiceStatusTransitionException::class);
+        $this->invoiceService->cancel($invoice, 'Mencoba batal saat sudah dibayar sebagian', $this->checkerA, '2026-03-12');
+    }
 }
