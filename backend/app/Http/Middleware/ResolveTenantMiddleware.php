@@ -34,11 +34,14 @@ class ResolveTenantMiddleware
                 ], 403);
             }
 
-            $headerOrgId = $request->header('X-Organization-ID') ?? $request->input('organization_id');
+            $headerOrgId = $request->header('X-Organization-ID');
+            $inputOrgId = $request->input('organization_id');
 
             if ($user->isSuperAdmin()) {
-                if ($headerOrgId !== null && is_numeric($headerOrgId)) {
-                    $org = Organization::find((int) $headerOrgId);
+                $targetOrgId = ($headerOrgId !== null && $headerOrgId !== '') ? $headerOrgId : $inputOrgId;
+
+                if ($targetOrgId !== null && $targetOrgId !== '' && is_numeric($targetOrgId)) {
+                    $org = Organization::find((int) $targetOrgId);
                     if ($org) {
                         TenantContext::setTenant($org);
                     } else {
@@ -53,10 +56,16 @@ class ResolveTenantMiddleware
                     TenantContext::setBypassScoping(true);
                 }
             } else {
-                // Non-superadmin user is strictly bound to their organization
+                // Non-superadmin user is strictly bound to their organization (GAP-P14-02: validate BOTH header AND body/query independently)
                 $userOrgId = (int) $user->organization_id;
 
-                if ($headerOrgId !== null && (int) $headerOrgId !== $userOrgId) {
+                if ($headerOrgId !== null && $headerOrgId !== '' && (int) $headerOrgId !== $userOrgId) {
+                    throw new CrossTenantViolationException(
+                        'Akses ditolak: Anda tidak memiliki izin untuk mengakses data organisasi lain.'
+                    );
+                }
+
+                if ($inputOrgId !== null && $inputOrgId !== '' && (int) $inputOrgId !== $userOrgId) {
                     throw new CrossTenantViolationException(
                         'Akses ditolak: Anda tidak memiliki izin untuk mengakses data organisasi lain.'
                     );

@@ -726,6 +726,7 @@ class JournalPostingService
             'bank_account_id' => $lineData['bank_account_id'] ?? null,
             'counterparty_id' => $lineData['counterparty_id'] ?? null,
             'fund_id' => $lineData['fund_id'] ?? null,
+            'program_id' => $lineData['program_id'] ?? null,
             'receivable_id' => $lineData['receivable_id'] ?? null,
         ]);
 
@@ -755,6 +756,20 @@ class JournalPostingService
             $cp = DB::table('counterparties')->where('id', $line->counterparty_id)->first();
             if (! $cp || (int) $cp->organization_id !== $organizationId) {
                 throw new CrossTenantViolationException("Counterparty {$line->counterparty_id} belongs to a different organization.");
+            }
+        }
+
+        if ($line->receivable_id) {
+            $receivable = DB::table('receivables')->where('id', $line->receivable_id)->first();
+            if (! $receivable || (int) $receivable->organization_id !== $organizationId) {
+                throw new CrossTenantViolationException("Receivable {$line->receivable_id} belongs to a different organization.");
+            }
+        }
+
+        if ($line->program_id) {
+            $program = DB::table('programs')->where('id', $line->program_id)->first();
+            if (! $program || (int) $program->organization_id !== $organizationId) {
+                throw new CrossTenantViolationException("Program {$line->program_id} belongs to a different organization.");
             }
         }
     }

@@ -80,6 +80,7 @@ class JournalEntryController extends Controller
             'lines.*.bank_account_id' => ['nullable', 'integer', 'exists:bank_accounts,id'],
             'lines.*.counterparty_id' => ['nullable', 'integer', 'exists:counterparties,id'],
             'lines.*.fund_id' => ['nullable', 'integer', 'exists:funds,id'],
+            'lines.*.program_id' => ['nullable', 'integer', 'exists:programs,id'],
             'lines.*.receivable_id' => ['nullable', 'integer'],
         ]);
 
