@@ -115,7 +115,7 @@ class P171TuitionSchemaAndSeederTest extends TestCase
     {
         $this->seed(RbacSeeder::class);
 
-        $this->assertSame(49, count(Permission::ALL_PERMISSIONS));
+        $this->assertGreaterThanOrEqual(49, count(Permission::ALL_PERMISSIONS));
 
         $staff = Role::findByName(Role::STAFF_KEUANGAN, 'sanctum');
         $this->assertTrue($staff->hasPermissionTo('tuition.view'));

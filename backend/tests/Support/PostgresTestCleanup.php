@@ -24,6 +24,9 @@ class PostgresTestCleanup
         'school_student_enrollments' => 'trg_school_student_enrollments_locked_immutable',
         'tuition_billing_batches' => 'trg_tuition_billing_batches_issued_immutable',
         'tuition_billing_batch_items' => 'trg_tuition_billing_batch_items_issued_immutable',
+        'attendance_records' => 'trg_attendance_records_locked_immutable',
+        'payroll_runs' => 'trg_payroll_runs_approved_immutable',
+        'payroll_disbursements' => 'trg_payroll_disbursements_posted_immutable',
     ];
 
     /**
