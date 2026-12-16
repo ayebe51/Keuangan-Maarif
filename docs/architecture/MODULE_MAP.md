@@ -1,6 +1,6 @@
 # MODULE MAP
 
-Arsitektur aplikasi menggunakan **Modular Monolith** dengan Next.js (Frontend) dan Laravel (Backend API). Dokumen ini memetakan batas-batas modul (Bounded Contexts) pada Backend (Laravel).
+Arsitektur aplikasi menggunakan **Modular Monolith** dengan Vue 3 + Vite (Frontend SPA) dan Laravel (Backend API). Dokumen ini memetakan batas-batas modul (Bounded Contexts) pada Backend (Laravel).
 
 ## 1. Domain/Organization
 **Tanggung Jawab:** Manajemen tenant, pengguna, role (RBAC), dan periode fiskal.

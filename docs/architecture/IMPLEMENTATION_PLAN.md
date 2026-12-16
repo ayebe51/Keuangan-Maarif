@@ -28,11 +28,16 @@ Implementation Plan fase discovery sudah kuat pada domain accounting, tetapi per
 ## 2. Technology Decision
 
 ### Frontend
-- Next.js (App Router)
+- Vue 3 (Composition API / `<script setup>`) + Vite (Ultra-lightweight SPA)
 - TypeScript
 - Tailwind CSS
-- TanStack Query
-- React Hook Form + Zod
+- Animation & Micro-Interactions (Non-basic, fluid, hardware-accelerated, lightweight):
+  - `@vueuse/motion` (Spring physics, staggered card/metric reveals, smooth page & modal transitions, gesture/hover effects)
+  - `@formkit/auto-animate` (Zero-config smooth transitions for dynamic lists, data tables, row additions/removals, accordion toggles)
+- State Management: Pinia
+- Data Fetching: TanStack Query Vue (`@tanstack/vue-query`) / Axios Client
+- Form & Validation: VeeValidate + Zod
+- Icons: Lucide Vue Next
 
 ### Backend
 - Laravel (PHP 8.3+)
@@ -69,7 +74,7 @@ Implementation Plan fase discovery sudah kuat pada domain accounting, tetapi per
 Gunakan **Modular Monolith**, bukan microservices.
 
 ```
-Next.js
+Vue 3 (Vite SPA)
    |
  HTTPS/JSON
    |
@@ -537,8 +542,8 @@ Output:
 ### Phase 1 — Foundation
 Deliverables:
 - Laravel project scaffolding (PHP 8.3, API)
-- Next.js project scaffolding (App Router, TypeScript)
-- Docker Compose (PostgreSQL, Redis, Laravel, Next.js, Nginx)
+- Vue 3 + Vite project scaffolding (TypeScript, Tailwind CSS)
+- Docker Compose (PostgreSQL, Redis, Laravel, Nginx static serving)
 - CI pipeline (lint, typecheck, test)
 - Database migration system (Laravel Migrations)
 - Logging + structured error handling
@@ -674,11 +679,13 @@ Deliverables:
 ### Phase 12 — Frontend UX
 **Dimulai setelah domain stabil (bukan sebelum).**
 
+**Stack:** Vue 3 (Composition API / `<script setup>`) + Vite + Tailwind CSS + `@vueuse/motion` + `@formkit/auto-animate` + Pinia.
+
 Deliverables:
-- Dashboard
-- Transaction workspace + classification queue
-- Journal management
-- AR management
+- Dashboard (Executive KPI cards, spring entrance animations)
+- Transaction workspace + classification queue (interactive animated review cards)
+- Journal management (general ledger viewer with expandable lines via AutoAnimate)
+- AR management (madrasah invoice tracking & partial payment modal)
 - Fund management
 - Bank reconciliation workspace
 - Reports viewer
@@ -844,7 +851,7 @@ Gate: PASS / FAIL
 ```
 USER (browser)
   ↓
-Next.js (App Router)
+Vue 3 (Vite SPA)
   ↓ HTTPS/JSON
 Laravel API (PHP 8.3)
   ↓
@@ -861,8 +868,7 @@ Object Storage (import files, exports, attachments)
 
 ```
 VPS / Managed Container
-├── Nginx (reverse proxy, SSL)
-├── Next.js (frontend)
+├── Nginx (reverse proxy, SSL, serving Vue 3 static SPA assets)
 ├── Laravel PHP-FPM (API)
 ├── Queue Worker (Laravel Queue)
 ├── PostgreSQL
@@ -877,7 +883,7 @@ Kubernetes tidak diperlukan untuk MVP.
 
 Sebelum Phase 1 dimulai:
 
-1. ✅ **Setujui stack** (Next.js + Laravel + PostgreSQL + Redis)
+1. ✅ **Setujui stack** (Vue 3 + Vite + Tailwind CSS + Laravel + PostgreSQL + Redis)
 2. ⏳ **Sediakan workbook Maret 2026** (`3. MARET 2026.xlsx`) untuk agent
 3. ⏳ **Kunci canonical COA mapping** untuk akun ambiguous (5000, 2500, 21xx/22xx)
 4. ⏳ **Dokumentasikan temporary policy** untuk 12 open decisions
