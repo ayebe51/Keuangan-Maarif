@@ -16,6 +16,7 @@ class DatabaseSeeder extends Seeder
             OrganizationSeeder::class,
             CoaSeeder::class,
             MasterDataSeeder::class,
+            BillingTypeSeeder::class,
         ]);
     }
 }
