@@ -268,3 +268,267 @@ class TariffService
                         ->orWhere('effective_to', '>=', $newFrom);
                 });
 
+            $existingActive = $overlapQuery->first();
+            if ($existingActive) {
+                $existingRange = $existingActive->effective_from->format('Y-m-d').' s/d '.($existingActive->effective_to?->format('Y-m-d') ?? 'tidak terbatas');
+                $newRange = $newFrom.' s/d '.($newTo ?? 'tidak terbatas');
+
+                throw new OverlappingActiveTariffException(
+                    "Terdapat tarif aktif (ID #{$existingActive->id}, Versi {$existingActive->version}, Periode: {$existingRange}) yang bertumpukan dengan periode berlaku tarif ini ({$newRange}). Nonaktifkan atau ubah periode tarif aktif terlebih dahulu."
+                );
+            }
+
+            $oldValues = $tariff->toArray();
+
+            $tariff->status = TariffStatus::ACTIVE;
+            $tariff->activated_by = $actor->id;
+            $tariff->activated_at = now();
+            $tariff->save();
+
+            AuditService::log(
+                action: 'TARIFF_ACTIVATED',
+                modelType: TariffVersion::class,
+                modelId: $tariff->id,
+                oldValues: $oldValues,
+                newValues: $tariff->fresh()->toArray(),
+                notes: "Tarif ID #{$tariff->id} versi {$tariff->version} berhasil diaktifkan oleh User #{$actor->id}",
+                userId: $actor->id,
+                organizationId: $tariff->organization_id
+            );
+
+            return $tariff->fresh(['billingType', 'creator', 'approver', 'activator']);
+        });
+    }
+
+    /**
+     * Expires an active tariff version (ACTIVE -> EXPIRED).
+     */
+    public function expire(TariffVersion $tariff, User $actor, ?string $expireDate = null): TariffVersion
+    {
+        return DB::transaction(function () use ($tariff, $actor, $expireDate) {
+            $this->ensureTenantAccess($tariff->organization_id);
+
+            if ($tariff->status !== TariffStatus::ACTIVE) {
+                throw new InvalidTariffStatusTransitionException(
+                    "Hanya tarif berstatus ACTIVE yang dapat diakhiri (expired). Status saat ini: {$tariff->status->value}"
+                );
+            }
+
+            $oldValues = $tariff->toArray();
+
+            $tariff->status = TariffStatus::EXPIRED;
+            if ($expireDate !== null) {
+                if ($expireDate < $tariff->effective_from->format('Y-m-d')) {
+                    throw new InvalidTariffEffectiveRangeException("Tanggal kedaluwarsa ({$expireDate}) tidak boleh sebelum tanggal mulai berlaku ({$tariff->effective_from->format('Y-m-d')})");
+                }
+                $tariff->effective_to = $expireDate;
+            }
+            $tariff->save();
+
+            AuditService::log(
+                action: 'TARIFF_EXPIRED',
+                modelType: TariffVersion::class,
+                modelId: $tariff->id,
+                oldValues: $oldValues,
+                newValues: $tariff->fresh()->toArray(),
+                notes: "Tarif ID #{$tariff->id} versi {$tariff->version} diakhiri (expired) oleh User #{$actor->id}",
+                userId: $actor->id,
+                organizationId: $tariff->organization_id
+            );
+
+            return $tariff->fresh(['billingType', 'creator', 'approver', 'activator']);
+        });
+    }
+
+    /**
+     * Cancels a tariff version (DRAFT, PENDING_APPROVAL, APPROVED, or ACTIVE -> CANCELLED).
+     */
+    public function cancel(TariffVersion $tariff, User $actor, string $reason): TariffVersion
+    {
+        return DB::transaction(function () use ($tariff, $actor, $reason) {
+            $this->ensureTenantAccess($tariff->organization_id);
+
+            if (! $tariff->status->canBeCancelled()) {
+                throw new InvalidTariffStatusTransitionException(
+                    "Tarif berstatus {$tariff->status->value} tidak dapat dibatalkan."
+                );
+            }
+
+            $oldValues = $tariff->toArray();
+
+            $tariff->status = TariffStatus::CANCELLED;
+            $note = "[DIBATALKAN oleh User #{$actor->id}]: ".trim($reason);
+            $tariff->description = $tariff->description ? $tariff->description."\n".$note : $note;
+            $tariff->save();
+
+            AuditService::log(
+                action: 'TARIFF_CANCELLED',
+                modelType: TariffVersion::class,
+                modelId: $tariff->id,
+                oldValues: $oldValues,
+                newValues: $tariff->fresh()->toArray(),
+                notes: "Tarif ID #{$tariff->id} dibatalkan oleh User #{$actor->id}. Alasan: {$reason}",
+                userId: $actor->id,
+                organizationId: $tariff->organization_id
+            );
+
+            return $tariff->fresh(['billingType', 'creator', 'approver', 'activator']);
+        });
+    }
+
+    /**
+     * Resolves the applicable active tariff deterministically.
+     * Hierarchy:
+     * 1. Exact school level match (e.g. 'MI')
+     * 2. Fallback to default level ('ALL')
+     *
+     * @throws TariffAmbiguityException If multiple active tariffs match for the exact same criteria and date.
+     */
+    public function resolveApplicableTariff(
+        int $organizationId,
+        int $billingTypeId,
+        string|SchoolLevel $schoolLevel,
+        string $targetDate
+    ): ?TariffVersion {
+        $levelVal = $schoolLevel instanceof SchoolLevel ? $schoolLevel->value : strtoupper(trim($schoolLevel));
+
+        // 1. Exact match attempt
+        $exactMatches = TariffVersion::withoutGlobalScopes()
+            ->where('organization_id', $organizationId)
+            ->where('billing_type_id', $billingTypeId)
+            ->where('school_level', $levelVal)
+            ->where('status', TariffStatus::ACTIVE->value)
+            ->where('effective_from', '<=', $targetDate)
+            ->where(function (Builder $q) use ($targetDate) {
+                $q->whereNull('effective_to')
+                    ->orWhere('effective_to', '>=', $targetDate);
+            })
+            ->get();
+
+        if ($exactMatches->count() > 1) {
+            throw new TariffAmbiguityException(
+                "Resolusi tarif ambigu: Ditemukan {$exactMatches->count()} tarif aktif untuk jenjang {$levelVal} pada tanggal {$targetDate}."
+            );
+        }
+
+        if ($exactMatches->count() === 1) {
+            return $exactMatches->first();
+        }
+
+        // 2. Fallback to 'ALL' if requested level was not already 'ALL'
+        if ($levelVal !== SchoolLevel::ALL->value) {
+            $fallbackMatches = TariffVersion::withoutGlobalScopes()
+                ->where('organization_id', $organizationId)
+                ->where('billing_type_id', $billingTypeId)
+                ->where('school_level', SchoolLevel::ALL->value)
+                ->where('status', TariffStatus::ACTIVE->value)
+                ->where('effective_from', '<=', $targetDate)
+                ->where(function (Builder $q) use ($targetDate) {
+                    $q->whereNull('effective_to')
+                        ->orWhere('effective_to', '>=', $targetDate);
+                })
+                ->get();
+
+            if ($fallbackMatches->count() > 1) {
+                throw new TariffAmbiguityException(
+                    "Resolusi tarif ambigu: Ditemukan {$fallbackMatches->count()} tarif aktif default (ALL) pada tanggal {$targetDate}."
+                );
+            }
+
+            if ($fallbackMatches->count() === 1) {
+                return $fallbackMatches->first();
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Resolves the applicable active tariff or throws an exception if none found.
+     *
+     * @throws NoApplicableTariffException
+     * @throws TariffAmbiguityException
+     */
+    public function resolveApplicableTariffOrFail(
+        int $organizationId,
+        int $billingTypeId,
+        string|SchoolLevel $schoolLevel,
+        string $targetDate
+    ): TariffVersion {
+        $tariff = $this->resolveApplicableTariff($organizationId, $billingTypeId, $schoolLevel, $targetDate);
+
+        if (! $tariff) {
+            $levelVal = $schoolLevel instanceof SchoolLevel ? $schoolLevel->value : $schoolLevel;
+            throw new NoApplicableTariffException(
+                "Tidak ditemukan tarif aktif yang berlaku untuk jenis tagihan #{$billingTypeId}, jenjang {$levelVal}, pada tanggal {$targetDate}."
+            );
+        }
+
+        return $tariff;
+    }
+
+    /**
+     * Retrieves the complete version history of tariffs for a billing type.
+     */
+    public function getTariffHistory(int $organizationId, int $billingTypeId, ?string $schoolLevel = null): Collection
+    {
+        $this->ensureTenantAccess($organizationId);
+
+        $query = TariffVersion::withoutGlobalScopes()
+            ->with(['creator', 'approver', 'activator'])
+            ->where('organization_id', $organizationId)
+            ->where('billing_type_id', $billingTypeId);
+
+        if ($schoolLevel !== null && $schoolLevel !== '') {
+            $query->where('school_level', strtoupper(trim($schoolLevel)));
+        }
+
+        return $query->orderBy('school_level')
+            ->orderByDesc('version')
+            ->get();
+    }
+
+    /**
+     * Lists tariffs with filtering.
+     */
+    public function list(int $organizationId, array $filters = []): Builder
+    {
+        $this->ensureTenantAccess($organizationId);
+
+        $query = TariffVersion::withoutGlobalScopes()
+            ->with(['billingType', 'creator', 'approver', 'activator'])
+            ->where('organization_id', $organizationId);
+
+        if (! empty($filters['billing_type_id'])) {
+            $query->where('billing_type_id', (int) $filters['billing_type_id']);
+        }
+
+        if (! empty($filters['school_level'])) {
+            $query->where('school_level', strtoupper(trim($filters['school_level'])));
+        }
+
+        if (! empty($filters['status'])) {
+            $query->where('status', $filters['status']);
+        }
+
+        if (! empty($filters['date'])) {
+            $date = $filters['date'];
+            $query->where('effective_from', '<=', $date)
+                ->where(function (Builder $q) use ($date) {
+                    $q->whereNull('effective_to')
+                        ->orWhere('effective_to', '>=', $date);
+                });
+        }
+
+        return $query->orderByDesc('id');
+    }
+
+    private function ensureTenantAccess(int $organizationId): void
+    {
+        if (TenantContext::hasTenant() && (int) TenantContext::getTenantId() !== $organizationId) {
+            throw new CrossTenantViolationException(
+                "Akses lintas tenant ditolak. Operasi untuk organisasi #{$organizationId}, tenant aktif: #".TenantContext::getTenantId()
+            );
+        }
+    }
+}
