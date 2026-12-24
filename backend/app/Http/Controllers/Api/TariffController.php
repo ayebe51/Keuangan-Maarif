@@ -1,0 +1,338 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Domain\Organization\Exceptions\CrossTenantViolationException;
+use App\Domain\Organization\Services\TenantContext;
+use App\Domain\Receivable\DTOs\TariffVersionDTO;
+use App\Domain\Receivable\Enums\SchoolLevel;
+use App\Domain\Receivable\Exceptions\InvalidTariffAmountException;
+use App\Domain\Receivable\Exceptions\InvalidTariffEffectiveRangeException;
+use App\Domain\Receivable\Exceptions\InvalidTariffStatusTransitionException;
+use App\Domain\Receivable\Exceptions\NoApplicableTariffException;
+use App\Domain\Receivable\Exceptions\OverlappingActiveTariffException;
+use App\Domain\Receivable\Exceptions\TariffAmbiguityException;
+use App\Domain\Receivable\Exceptions\TariffNotApprovedException;
+use App\Domain\Receivable\Exceptions\TariffSelfApprovalException;
+use App\Domain\Receivable\Models\TariffVersion;
+use App\Domain\Receivable\Services\TariffService;
+use App\Http\Controllers\Controller;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use InvalidArgumentException;
+
+class TariffController extends Controller
+{
+    public function __construct(
+        protected TariffService $tariffService
+    ) {}
+
+    /**
+     * Lists tariffs with filtering.
+     */
+    public function index(Request $request): JsonResponse
+    {
+        $tenantId = TenantContext::getTenantId();
+
+        $query = $this->tariffService->list($tenantId, [
+            'billing_type_id' => $request->query('billing_type_id'),
+            'school_level' => $request->query('school_level'),
+            'status' => $request->query('status'),
+            'date' => $request->query('date'),
+        ]);
+
+        $perPage = (int) $request->query('per_page', 25);
+        if ($perPage > 0 && $request->has('page')) {
+            $tariffs = $query->paginate($perPage);
+        } else {
+            $tariffs = $query->get();
+        }
+
+        return response()->json(['data' => $tariffs]);
+    }
+
+    /**
+     * Shows a specific tariff version.
+     */
+    public function show(int $id): JsonResponse
+    {
+        $tenantId = TenantContext::getTenantId();
+
+        $tariff = TariffVersion::withoutGlobalScopes()
+            ->where('organization_id', $tenantId)
+            ->with(['billingType', 'creator', 'approver', 'activator'])
+            ->findOrFail($id);
+
+        return response()->json(['data' => $tariff]);
+    }
+
+    /**
+     * Creates a new draft tariff version.
+     */
+    public function store(Request $request): JsonResponse
+    {
+        $tenantId = TenantContext::getTenantId();
+
+        $validated = $request->validate([
+            'billing_type_id' => ['required', 'integer', 'exists:billing_types,id'],
+            'school_level' => ['nullable', 'string', 'in:'.implode(',', SchoolLevel::values())],
+            'amount' => ['required', 'numeric', 'min:0'],
+            'effective_from' => ['required', 'date_format:Y-m-d'],
+            'effective_to' => ['nullable', 'date_format:Y-m-d', 'after_or_equal:effective_from'],
+            'sk_reference' => ['nullable', 'string', 'max:100'],
+            'description' => ['nullable', 'string'],
+        ]);
+
+        try {
+            $dto = TariffVersionDTO::fromArray($validated, $tenantId);
+            $tariff = $this->tariffService->createDraft($dto, $request->user());
+
+            return response()->json([
+                'message' => 'Draf tarif berhasil dibuat.',
+                'data' => $tariff,
+            ], 201);
+        } catch (InvalidTariffAmountException|InvalidTariffEffectiveRangeException|InvalidArgumentException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (CrossTenantViolationException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
+    }
+
+    /**
+     * Updates an existing draft tariff version.
+     */
+    public function update(Request $request, int $id): JsonResponse
+    {
+        $tenantId = TenantContext::getTenantId();
+
+        $tariff = TariffVersion::withoutGlobalScopes()
+            ->where('organization_id', $tenantId)
+            ->findOrFail($id);
+
+        $validated = $request->validate([
+            'amount' => ['nullable', 'numeric', 'min:0'],
+            'effective_from' => ['nullable', 'date_format:Y-m-d'],
+            'effective_to' => ['nullable', 'date_format:Y-m-d'],
+            'sk_reference' => ['nullable', 'string', 'max:100'],
+            'description' => ['nullable', 'string'],
+        ]);
+
+        try {
+            $updated = $this->tariffService->updateDraft($tariff, $validated, $request->user());
+
+            return response()->json([
+                'message' => 'Draf tarif berhasil diperbarui.',
+                'data' => $updated,
+            ]);
+        } catch (InvalidTariffStatusTransitionException|InvalidTariffAmountException|InvalidTariffEffectiveRangeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (CrossTenantViolationException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
+    }
+
+    /**
+     * Submits a draft tariff for approval.
+     */
+    public function submit(Request $request, int $id): JsonResponse
+    {
+        $tenantId = TenantContext::getTenantId();
+
+        $tariff = TariffVersion::withoutGlobalScopes()
+            ->where('organization_id', $tenantId)
+            ->findOrFail($id);
+
+        try {
+            $submitted = $this->tariffService->submitForApproval($tariff, $request->user());
+
+            return response()->json([
+                'message' => 'Tarif berhasil diajukan untuk persetujuan.',
+                'data' => $submitted,
+            ]);
+        } catch (InvalidTariffStatusTransitionException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (CrossTenantViolationException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
+    }
+
+    /**
+     * Approves a tariff version (Maker-Checker enforced).
+     */
+    public function approve(Request $request, int $id): JsonResponse
+    {
+        $tenantId = TenantContext::getTenantId();
+
+        $tariff = TariffVersion::withoutGlobalScopes()
+            ->where('organization_id', $tenantId)
+            ->findOrFail($id);
+
+        $validated = $request->validate([
+            'sk_reference' => ['nullable', 'string', 'max:100'],
+        ]);
+
+        try {
+            $approved = $this->tariffService->approve(
+                $tariff,
+                $request->user(),
+                $validated['sk_reference'] ?? null
+            );
+
+            return response()->json([
+                'message' => 'Tarif berhasil disetujui.',
+                'data' => $approved,
+            ]);
+        } catch (TariffSelfApprovalException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        } catch (InvalidTariffStatusTransitionException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (CrossTenantViolationException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
+    }
+
+    /**
+     * Activates an approved tariff version.
+     */
+    public function activate(Request $request, int $id): JsonResponse
+    {
+        $tenantId = TenantContext::getTenantId();
+
+        $tariff = TariffVersion::withoutGlobalScopes()
+            ->where('organization_id', $tenantId)
+            ->findOrFail($id);
+
+        try {
+            $activated = $this->tariffService->activate($tariff, $request->user());
+
+            return response()->json([
+                'message' => 'Tarif berhasil diaktifkan.',
+                'data' => $activated,
+            ]);
+        } catch (TariffNotApprovedException|OverlappingActiveTariffException|InvalidTariffStatusTransitionException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (CrossTenantViolationException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
+    }
+
+    /**
+     * Expires an active tariff version.
+     */
+    public function expire(Request $request, int $id): JsonResponse
+    {
+        $tenantId = TenantContext::getTenantId();
+
+        $tariff = TariffVersion::withoutGlobalScopes()
+            ->where('organization_id', $tenantId)
+            ->findOrFail($id);
+
+        $validated = $request->validate([
+            'expire_date' => ['nullable', 'date_format:Y-m-d'],
+        ]);
+
+        try {
+            $expired = $this->tariffService->expire(
+                $tariff,
+                $request->user(),
+                $validated['expire_date'] ?? null
+            );
+
+            return response()->json([
+                'message' => 'Masa berlaku tarif berhasil diakhiri.',
+                'data' => $expired,
+            ]);
+        } catch (InvalidTariffStatusTransitionException|InvalidTariffEffectiveRangeException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (CrossTenantViolationException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
+    }
+
+    /**
+     * Cancels a tariff version.
+     */
+    public function cancel(Request $request, int $id): JsonResponse
+    {
+        $tenantId = TenantContext::getTenantId();
+
+        $tariff = TariffVersion::withoutGlobalScopes()
+            ->where('organization_id', $tenantId)
+            ->findOrFail($id);
+
+        $validated = $request->validate([
+            'reason' => ['required', 'string', 'min:3', 'max:500'],
+        ]);
+
+        try {
+            $cancelled = $this->tariffService->cancel(
+                $tariff,
+                $request->user(),
+                $validated['reason']
+            );
+
+            return response()->json([
+                'message' => 'Tarif berhasil dibatalkan.',
+                'data' => $cancelled,
+            ]);
+        } catch (InvalidTariffStatusTransitionException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        } catch (CrossTenantViolationException $e) {
+            return response()->json(['message' => $e->getMessage()], 403);
+        }
+    }
+
+    /**
+     * Resolves the applicable tariff for a specific billing type, school level, and date.
+     */
+    public function resolve(Request $request): JsonResponse
+    {
+        $tenantId = TenantContext::getTenantId();
+
+        $validated = $request->validate([
+            'billing_type_id' => ['required', 'integer', 'exists:billing_types,id'],
+            'school_level' => ['required', 'string'],
+            'date' => ['required', 'date_format:Y-m-d'],
+        ]);
+
+        try {
+            $tariff = $this->tariffService->resolveApplicableTariffOrFail(
+                $tenantId,
+                (int) $validated['billing_type_id'],
+                $validated['school_level'],
+                $validated['date']
+            );
+
+            return response()->json([
+                'data' => $tariff->load(['billingType', 'creator', 'approver', 'activator']),
+            ]);
+        } catch (NoApplicableTariffException $e) {
+            return response()->json(['message' => $e->getMessage()], 404);
+        } catch (TariffAmbiguityException $e) {
+            return response()->json(['message' => $e->getMessage()], 422);
+        }
+    }
+
+    /**
+     * Retrieves the complete version history for a billing type.
+     */
+    public function history(Request $request, int $billingTypeId): JsonResponse
+    {
+        $tenantId = TenantContext::getTenantId();
+
+        $schoolLevel = $request->query('school_level');
+        $history = $this->tariffService->getTariffHistory($tenantId, $billingTypeId, $schoolLevel);
+
+        return response()->json(['data' => $history]);
+    }
+
+    /**
+     * Prevents hard-delete of tariff versions.
+     */
+    public function destroy(int $id): JsonResponse
+    {
+        return response()->json([
+            'message' => 'Penghapusan fisik (hard delete) versi tarif tidak diizinkan untuk menjaga integritas jejak audit. Gunakan endpoint pembatalan (POST /tariffs/{id}/cancel).',
+        ], 405);
+    }
+}
