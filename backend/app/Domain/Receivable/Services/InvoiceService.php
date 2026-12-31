@@ -328,3 +328,332 @@ class InvoiceService
                 );
             }
 
+            if ($invoice->items()->count() === 0) {
+                throw new EmptyInvoiceItemsException(
+                    "Invoice {$invoice->receivable_number} tidak memiliki item tagihan."
+                );
+            }
+
+            $oldValues = $invoice->toArray();
+            $invoice->status = InvoiceStatus::APPROVED;
+            $invoice->approved_by = $checker->id;
+            $invoice->approved_at = now();
+            $invoice->save();
+
+            AuditService::log(
+                action: 'INVOICE_APPROVED',
+                modelType: Receivable::class,
+                modelId: $invoice->id,
+                oldValues: $oldValues,
+                newValues: $invoice->fresh()->toArray(),
+                notes: "Invoice {$invoice->receivable_number} disetujui oleh Checker User #{$checker->id}",
+                userId: $checker->id,
+                organizationId: $invoice->organization_id
+            );
+
+            return $invoice->fresh(['items', 'counterparty', 'creator', 'approver']);
+        });
+    }
+
+    /**
+     * Issues an approved invoice officially (APPROVED -> ISSUED).
+     * Enforces:
+     * 1. Status must be APPROVED.
+     * 2. Fiscal period must be OPEN (locked against TOCTOU).
+     * 3. Maker-Checker: Creator cannot issue their own invoice.
+     * 4. Double-entry GL journal posted via Single Accounting Core (JournalPostingService).
+     * 5. Canonical linkage in journal_entry_sources.
+     * 6. Append-only subledger entry in receivable_ledger_entries.
+     */
+    public function issue(Receivable $invoice, User $issuer): Receivable
+    {
+        return DB::transaction(function () use ($invoice, $issuer) {
+            $orgId = $invoice->organization_id;
+            $this->ensureTenantAccess($orgId);
+
+            // Lock receivable row to prevent concurrent issuance
+            $lockedInvoice = Receivable::withoutGlobalScopes()
+                ->where('id', $invoice->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if ($lockedInvoice->status === InvoiceStatus::ISSUED) {
+                throw new InvoiceAlreadyIssuedException("Invoice {$lockedInvoice->receivable_number} sudah diterbitkan sebelumnya.");
+            }
+
+            if ($lockedInvoice->status !== InvoiceStatus::APPROVED) {
+                throw new InvoiceNotApprovedException(
+                    "Invoice {$lockedInvoice->receivable_number} tidak dapat diterbitkan karena belum berstatus APPROVED (Status: {$lockedInvoice->status->value})."
+                );
+            }
+
+            // Maker-Checker invariant
+            if ($lockedInvoice->created_by !== null && (int) $lockedInvoice->created_by === (int) $issuer->id) {
+                throw new InvoiceSelfApprovalException(
+                    'Prinsip Maker-Checker: Pembuat invoice tidak boleh menerbitkan invoice miliknya sendiri.'
+                );
+            }
+
+            if (bccomp((string) $lockedInvoice->original_amount, '0.00', 2) <= 0) {
+                throw new InvalidTariffAmountException(
+                    "Invoice {$lockedInvoice->receivable_number} tidak dapat diterbitkan dengan nominal total Rp 0.00."
+                );
+            }
+
+            // Ensure fiscal period is OPEN with row-level lock against TOCTOU
+            $this->fiscalPeriodService->ensureDateInOpenPeriod(
+                $lockedInvoice->issue_date->format('Y-m-d'),
+                $orgId,
+                lockForUpdate: true
+            );
+
+            // 1. Build Journal Lines (Double-Entry: Dr Receivable, Cr Revenue/Target Accounts)
+            $items = $lockedInvoice->items()->with('billingType')->get();
+            if ($items->isEmpty()) {
+                throw new EmptyInvoiceItemsException("Invoice {$lockedInvoice->receivable_number} tidak memiliki item.");
+            }
+
+            $primaryBillingType = $items->first()->billingType;
+            $receivableAccountId = $primaryBillingType->receivable_account_id;
+
+            $lines = [];
+            $lines[] = [
+                'account_id' => $receivableAccountId,
+                'debit' => (string) $lockedInvoice->original_amount,
+                'credit' => '0.00',
+                'description' => "Piutang {$lockedInvoice->receivable_number} — {$lockedInvoice->counterparty->name}",
+                'receivable_id' => $lockedInvoice->id,
+            ];
+
+            // Group credit lines by target_account_id
+            $creditGroups = [];
+            foreach ($items as $item) {
+                $targetAccId = $item->billingType->target_account_id;
+                if (! isset($creditGroups[$targetAccId])) {
+                    $creditGroups[$targetAccId] = [
+                        'account_id' => $targetAccId,
+                        'amount' => '0.00',
+                        'name' => $item->billingType->name,
+                    ];
+                }
+                $creditGroups[$targetAccId]['amount'] = bcadd($creditGroups[$targetAccId]['amount'], (string) $item->amount, 2);
+            }
+
+            // Adjust discount proportionally or apply to primary credit group
+            $totalCredit = '0.00';
+            foreach ($creditGroups as $group) {
+                $totalCredit = bcadd($totalCredit, $group['amount'], 2);
+            }
+
+            $discount = (string) $lockedInvoice->discount_amount;
+            foreach ($creditGroups as $group) {
+                $creditAmount = $group['amount'];
+                if (bccomp($discount, '0.00', 2) > 0 && bccomp($totalCredit, '0.00', 2) > 0) {
+                    // deduct discount
+                    $creditAmount = bcsub($creditAmount, $discount, 2);
+                    $discount = '0.00'; // applied
+                }
+
+                $lines[] = [
+                    'account_id' => $group['account_id'],
+                    'debit' => '0.00',
+                    'credit' => $creditAmount,
+                    'description' => "Pendapatan/Tagihan {$lockedInvoice->receivable_number} — {$group['name']}",
+                ];
+            }
+
+            // 2. Create Draft Journal Entry using invoice creator as maker
+            $journalMaker = $lockedInvoice->creator ?? User::find($lockedInvoice->created_by);
+            if (! $journalMaker) {
+                $journalMaker = $issuer; // Fallback if creator was deleted
+            }
+
+            $journalDraft = $this->journalPostingService->createDraft([
+                'organization_id' => $orgId,
+                'entry_date' => $lockedInvoice->issue_date->format('Y-m-d'),
+                'entry_type' => 'receivable',
+                'reference' => $lockedInvoice->receivable_number,
+                'description' => "Penerbitan Tagihan {$lockedInvoice->receivable_number} — {$lockedInvoice->counterparty->name}",
+                'lines' => $lines,
+            ], $journalMaker);
+
+            // 3. Post Journal via Single Accounting Core
+            $postedJournal = $this->journalPostingService->post($journalDraft, $issuer);
+
+            // 4. Update Invoice state
+            $oldValues = $lockedInvoice->toArray();
+            $lockedInvoice->status = InvoiceStatus::ISSUED;
+            $lockedInvoice->posted_journal_entry_id = $postedJournal->id;
+            $lockedInvoice->save();
+
+            // 5. Canonical linkage in journal_entry_sources
+            JournalEntrySource::create([
+                'organization_id' => $orgId,
+                'journal_entry_id' => $postedJournal->id,
+                'source_type' => 'receivable',
+                'source_id' => $lockedInvoice->id,
+                'leg_role' => 'primary',
+            ]);
+
+            // 6. Append-only subledger recording
+            $this->subledgerService->recordInvoiceIssuance($lockedInvoice, $postedJournal->id, $issuer);
+
+            AuditService::log(
+                action: 'INVOICE_ISSUED',
+                modelType: Receivable::class,
+                modelId: $lockedInvoice->id,
+                oldValues: $oldValues,
+                newValues: $lockedInvoice->fresh()->toArray(),
+                notes: "Invoice {$lockedInvoice->receivable_number} resmi diterbitkan oleh User #{$issuer->id}. Jurnal GL: #{$postedJournal->entry_number}",
+                userId: $issuer->id,
+                organizationId: $orgId
+            );
+
+            return $lockedInvoice->fresh(['items', 'counterparty', 'creator', 'approver', 'postedJournalEntry', 'ledgerEntries']);
+        });
+    }
+
+    /**
+     * Cancels an invoice.
+     * If the invoice was already ISSUED, reverses the GL journal and appends a cancellation subledger entry.
+     */
+    public function cancel(Receivable $invoice, string $reason, User $actor, ?string $cancellationDate = null): Receivable
+    {
+        return DB::transaction(function () use ($invoice, $reason, $actor, $cancellationDate) {
+            $orgId = $invoice->organization_id;
+            $this->ensureTenantAccess($orgId);
+
+            $lockedInvoice = Receivable::withoutGlobalScopes()
+                ->where('id', $invoice->id)
+                ->lockForUpdate()
+                ->firstOrFail();
+
+            if (in_array($lockedInvoice->status, [InvoiceStatus::CANCELLED, InvoiceStatus::REVERSED], true)) {
+                throw new InvalidInvoiceStatusTransitionException(
+                    "Invoice {$lockedInvoice->receivable_number} sudah dibatalkan sebelumnya."
+                );
+            }
+
+            if (in_array($lockedInvoice->status, [InvoiceStatus::PAID, InvoiceStatus::PARTIALLY_PAID], true)) {
+                throw new InvalidInvoiceStatusTransitionException(
+                    "Invoice {$lockedInvoice->receivable_number} memiliki catatan pembayaran dan tidak dapat dibatalkan langsung."
+                );
+            }
+
+            $oldValues = $lockedInvoice->toArray();
+            $reversalJournalId = null;
+            $effectiveCancelDate = $cancellationDate ?? $lockedInvoice->issue_date->format('Y-m-d');
+
+            // If issued and has posted GL journal, reverse the journal via JournalPostingService
+            if ($lockedInvoice->status === InvoiceStatus::ISSUED && $lockedInvoice->posted_journal_entry_id !== null) {
+                $postedJournal = JournalEntry::withoutGlobalScopes()->find($lockedInvoice->posted_journal_entry_id);
+                if ($postedJournal && $postedJournal->isPosted()) {
+                    $reversalJournal = $this->journalPostingService->reverse(
+                        $postedJournal,
+                        $actor,
+                        reversalDate: $effectiveCancelDate,
+                        reason: "Pembatalan invoice {$lockedInvoice->receivable_number}: {$reason}"
+                    );
+                    $reversalJournalId = $reversalJournal->id;
+                }
+
+                // Append cancellation entry in subledger
+                $this->subledgerService->recordCancellation($lockedInvoice, $reason, $reversalJournalId, $actor);
+            }
+
+            $lockedInvoice->status = InvoiceStatus::CANCELLED;
+            $cancelNote = "[DIBATALKAN oleh User #{$actor->id}]: ".trim($reason);
+            $lockedInvoice->description = $lockedInvoice->description ? $lockedInvoice->description."\n".$cancelNote : $cancelNote;
+            $lockedInvoice->save();
+
+            AuditService::log(
+                action: 'INVOICE_CANCELLED',
+                modelType: Receivable::class,
+                modelId: $lockedInvoice->id,
+                oldValues: $oldValues,
+                newValues: $lockedInvoice->fresh()->toArray(),
+                notes: "Invoice {$lockedInvoice->receivable_number} dibatalkan oleh User #{$actor->id}. Alasan: {$reason}",
+                userId: $actor->id,
+                organizationId: $orgId
+            );
+
+            return $lockedInvoice->fresh(['items', 'counterparty', 'creator', 'approver', 'postedJournalEntry']);
+        });
+    }
+
+    /**
+     * Lists invoices with filtering.
+     */
+    public function list(int $organizationId, array $filters = []): Builder
+    {
+        $this->ensureTenantAccess($organizationId);
+
+        $query = Receivable::withoutGlobalScopes()
+            ->with(['items.billingType', 'counterparty', 'creator', 'approver', 'postedJournalEntry'])
+            ->where('organization_id', $organizationId);
+
+        if (! empty($filters['counterparty_id'])) {
+            $query->where('counterparty_id', (int) $filters['counterparty_id']);
+        }
+
+        if (! empty($filters['status'])) {
+            $query->where('status', $filters['status']);
+        }
+
+        if (! empty($filters['billing_period'])) {
+            $query->where('billing_period', $filters['billing_period']);
+        }
+
+        if (! empty($filters['receivable_type'])) {
+            $query->where('receivable_type', $filters['receivable_type']);
+        }
+
+        if (! empty($filters['search'])) {
+            $search = '%'.$filters['search'].'%';
+            $query->where(function (Builder $q) use ($search) {
+                $q->where('receivable_number', 'LIKE', $search)
+                    ->orWhere('description', 'LIKE', $search);
+            });
+        }
+
+        return $query->orderByDesc('id');
+    }
+
+    private function resolveSchoolLevel(Counterparty $school): SchoolLevel
+    {
+        // Infer from school name, code, or metadata
+        $name = strtoupper($school->name.' '.$school->code);
+        if (str_contains($name, 'MI') || str_contains($name, 'IBTIDAIYAH')) {
+            return SchoolLevel::MI;
+        }
+        if (str_contains($name, 'MTS') || str_contains($name, 'TSANAWIYAH')) {
+            return SchoolLevel::MTS;
+        }
+        if (str_contains($name, 'MA') || str_contains($name, 'ALIYAH')) {
+            return SchoolLevel::MA;
+        }
+        if (str_contains($name, 'SMP')) {
+            return SchoolLevel::SMP;
+        }
+        if (str_contains($name, 'SMA')) {
+            return SchoolLevel::SMA;
+        }
+        if (str_contains($name, 'SMK') || str_contains($name, 'KEJURUAN')) {
+            return SchoolLevel::SMK;
+        }
+        if (str_contains($name, 'RA') || str_contains($name, 'ATHFAL')) {
+            return SchoolLevel::RA;
+        }
+
+        return SchoolLevel::ALL;
+    }
+
+    private function ensureTenantAccess(int $organizationId): void
+    {
+        if (TenantContext::hasTenant() && (int) TenantContext::getTenantId() !== $organizationId) {
+            throw new CrossTenantViolationException(
+                "Akses lintas tenant ditolak. Operasi untuk organisasi #{$organizationId}, tenant aktif: #".TenantContext::getTenantId()
+            );
+        }
+    }
+}
