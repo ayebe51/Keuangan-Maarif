@@ -298,3 +298,304 @@ class InvoiceServiceTest extends TestCase
         $dto = new CreateInvoiceDTO(
             organizationId: $this->orgA->id,
             counterpartyId: $this->schoolMI->id,
+            bankAccountId: null,
+            receivableType: 'school_fee',
+            billingPeriod: '2026-03',
+            issueDate: '2026-03-01',
+            dueDate: '2026-03-31',
+            items: [
+                new InvoiceItemDTO(
+                    billingTypeId: $this->billingType->id,
+                    tariffVersionId: $this->tariffMI->id,
+                    itemName: 'Item 1',
+                    quantity: 1,
+                    unitPrice: '50000.00'
+                ),
+            ]
+        );
+
+        $invoice = $this->invoiceService->createDraft($dto, $this->maker);
+        $this->invoiceService->submitForApproval($invoice, $this->maker);
+
+        $this->expectException(ImmutableInvoiceException::class);
+        $this->invoiceService->updateDraft($invoice, ['discount_amount' => '5000.00'], $this->maker);
+    }
+
+    public function test_can_submit_for_approval(): void
+    {
+        $dto = new CreateInvoiceDTO(
+            organizationId: $this->orgA->id,
+            counterpartyId: $this->schoolMI->id,
+            bankAccountId: null,
+            receivableType: 'school_fee',
+            billingPeriod: '2026-03',
+            issueDate: '2026-03-01',
+            dueDate: '2026-03-31',
+            items: [
+                new InvoiceItemDTO(
+                    billingTypeId: $this->billingType->id,
+                    tariffVersionId: $this->tariffMI->id,
+                    itemName: 'Item 1',
+                    quantity: 1,
+                    unitPrice: '50000.00'
+                ),
+            ]
+        );
+
+        $invoice = $this->invoiceService->createDraft($dto, $this->maker);
+        $submitted = $this->invoiceService->submitForApproval($invoice, $this->maker);
+
+        $this->assertEquals(InvoiceStatus::PENDING_APPROVAL, $submitted->status);
+    }
+
+    public function test_maker_cannot_approve_own_invoice(): void
+    {
+        $dto = new CreateInvoiceDTO(
+            organizationId: $this->orgA->id,
+            counterpartyId: $this->schoolMI->id,
+            bankAccountId: null,
+            receivableType: 'school_fee',
+            billingPeriod: '2026-03',
+            issueDate: '2026-03-01',
+            dueDate: '2026-03-31',
+            items: [
+                new InvoiceItemDTO(
+                    billingTypeId: $this->billingType->id,
+                    tariffVersionId: $this->tariffMI->id,
+                    itemName: 'Item 1',
+                    quantity: 1,
+                    unitPrice: '50000.00'
+                ),
+            ]
+        );
+
+        $invoice = $this->invoiceService->createDraft($dto, $this->maker);
+        $this->invoiceService->submitForApproval($invoice, $this->maker);
+
+        $this->expectException(InvoiceSelfApprovalException::class);
+        $this->invoiceService->approve($invoice, $this->maker);
+    }
+
+    public function test_checker_can_approve_invoice(): void
+    {
+        $dto = new CreateInvoiceDTO(
+            organizationId: $this->orgA->id,
+            counterpartyId: $this->schoolMI->id,
+            bankAccountId: null,
+            receivableType: 'school_fee',
+            billingPeriod: '2026-03',
+            issueDate: '2026-03-01',
+            dueDate: '2026-03-31',
+            items: [
+                new InvoiceItemDTO(
+                    billingTypeId: $this->billingType->id,
+                    tariffVersionId: $this->tariffMI->id,
+                    itemName: 'Item 1',
+                    quantity: 1,
+                    unitPrice: '50000.00'
+                ),
+            ]
+        );
+
+        $invoice = $this->invoiceService->createDraft($dto, $this->maker);
+        $this->invoiceService->submitForApproval($invoice, $this->maker);
+
+        $approved = $this->invoiceService->approve($invoice, $this->checker);
+
+        $this->assertEquals(InvoiceStatus::APPROVED, $approved->status);
+        $this->assertEquals($this->checker->id, $approved->approved_by);
+        $this->assertNotNull($approved->approved_at);
+    }
+
+    public function test_cannot_issue_unapproved_invoice(): void
+    {
+        $dto = new CreateInvoiceDTO(
+            organizationId: $this->orgA->id,
+            counterpartyId: $this->schoolMI->id,
+            bankAccountId: null,
+            receivableType: 'school_fee',
+            billingPeriod: '2026-03',
+            issueDate: '2026-03-01',
+            dueDate: '2026-03-31',
+            items: [
+                new InvoiceItemDTO(
+                    billingTypeId: $this->billingType->id,
+                    tariffVersionId: $this->tariffMI->id,
+                    itemName: 'Item 1',
+                    quantity: 1,
+                    unitPrice: '50000.00'
+                ),
+            ]
+        );
+
+        $invoice = $this->invoiceService->createDraft($dto, $this->maker);
+
+        $this->expectException(InvoiceNotApprovedException::class);
+        $this->invoiceService->issue($invoice, $this->checker);
+    }
+
+    public function test_can_issue_approved_invoice_with_gl_journal_and_subledger_entry(): void
+    {
+        $dto = new CreateInvoiceDTO(
+            organizationId: $this->orgA->id,
+            counterpartyId: $this->schoolMI->id,
+            bankAccountId: null,
+            receivableType: 'school_fee',
+            billingPeriod: '2026-03',
+            issueDate: '2026-03-01',
+            dueDate: '2026-03-31',
+            items: [
+                new InvoiceItemDTO(
+                    billingTypeId: $this->billingType->id,
+                    tariffVersionId: $this->tariffMI->id,
+                    itemName: 'Iuran Rutin Maret',
+                    quantity: 5,
+                    unitPrice: '50000.00'
+                ),
+            ]
+        );
+
+        $invoice = $this->invoiceService->createDraft($dto, $this->maker);
+        $this->invoiceService->submitForApproval($invoice, $this->maker);
+        $this->invoiceService->approve($invoice, $this->checker);
+
+        // Issue invoice
+        $issued = $this->invoiceService->issue($invoice, $this->checker);
+
+        $this->assertEquals(InvoiceStatus::ISSUED, $issued->status);
+        $this->assertNotNull($issued->posted_journal_entry_id);
+
+        // 1. Check posted GL Journal
+        $journal = $issued->postedJournalEntry;
+        $this->assertNotNull($journal);
+        $this->assertEquals('posted', $journal->status);
+        $this->assertEquals('250000.00', $issued->original_amount);
+
+        // Verify Journal Lines: Debit 1210 = 250,000, Credit 4100 = 250,000
+        $debitLine = $journal->lines()->where('debit', '>', 0)->first();
+        $creditLine = $journal->lines()->where('credit', '>', 0)->first();
+        $this->assertEquals('250000.00', $debitLine->debit);
+        $this->assertEquals('250000.00', $creditLine->credit);
+
+        // 2. Check canonical source linkage in journal_entry_sources
+        $source = JournalEntrySource::where('organization_id', $this->orgA->id)
+            ->where('source_type', 'receivable')
+            ->where('source_id', $issued->id)
+            ->first();
+        $this->assertNotNull($source);
+        $this->assertEquals($journal->id, $source->journal_entry_id);
+
+        // 3. Check append-only subledger entry
+        $subledgerEntries = $issued->ledgerEntries;
+        $this->assertCount(1, $subledgerEntries);
+        $rle = $subledgerEntries->first();
+        $this->assertEquals(ReceivableLedgerEntryType::INVOICE_ISSUED, $rle->entry_type);
+        $this->assertEquals('250000.00', $rle->debit_amount);
+        $this->assertEquals('0.00', $rle->credit_amount);
+        $this->assertEquals('250000.00', $rle->running_balance);
+        $this->assertEquals($journal->id, $rle->journal_entry_id);
+    }
+
+    public function test_cannot_issue_already_issued_invoice(): void
+    {
+        $dto = new CreateInvoiceDTO(
+            organizationId: $this->orgA->id,
+            counterpartyId: $this->schoolMI->id,
+            bankAccountId: null,
+            receivableType: 'school_fee',
+            billingPeriod: '2026-03',
+            issueDate: '2026-03-01',
+            dueDate: '2026-03-31',
+            items: [
+                new InvoiceItemDTO(
+                    billingTypeId: $this->billingType->id,
+                    tariffVersionId: $this->tariffMI->id,
+                    itemName: 'Iuran Rutin Maret',
+                    quantity: 1,
+                    unitPrice: '50000.00'
+                ),
+            ]
+        );
+
+        $invoice = $this->invoiceService->createDraft($dto, $this->maker);
+        $this->invoiceService->approve($invoice, $this->checker);
+        $this->invoiceService->issue($invoice, $this->checker);
+
+        $this->expectException(InvoiceAlreadyIssuedException::class);
+        $this->invoiceService->issue($invoice, $this->checker);
+    }
+
+    public function test_can_cancel_issued_invoice_reversing_journal_and_updating_subledger(): void
+    {
+        $dto = new CreateInvoiceDTO(
+            organizationId: $this->orgA->id,
+            counterpartyId: $this->schoolMI->id,
+            bankAccountId: null,
+            receivableType: 'school_fee',
+            billingPeriod: '2026-03',
+            issueDate: '2026-03-01',
+            dueDate: '2026-03-31',
+            items: [
+                new InvoiceItemDTO(
+                    billingTypeId: $this->billingType->id,
+                    tariffVersionId: $this->tariffMI->id,
+                    itemName: 'Iuran Rutin',
+                    quantity: 2,
+                    unitPrice: '50000.00'
+                ),
+            ]
+        );
+
+        $invoice = $this->invoiceService->createDraft($dto, $this->maker);
+        $this->invoiceService->approve($invoice, $this->checker);
+        $issued = $this->invoiceService->issue($invoice, $this->checker);
+
+        $originalJournalId = $issued->posted_journal_entry_id;
+
+        // Maker attempts cancellation with separate checker or superadmin user
+        $canceller = User::factory()->create([
+            'organization_id' => $this->orgA->id,
+            'is_active' => true,
+        ]);
+
+        $cancelled = $this->invoiceService->cancel($issued, 'Koreksi data murid rombel', $canceller);
+
+        $this->assertEquals(InvoiceStatus::CANCELLED, $cancelled->status);
+
+        // Subledger check: Should now have 2 entries (INVOICE_ISSUED and CANCELLATION)
+        $history = $this->subledgerService->getHistory($this->orgA->id, $this->schoolMI->id);
+        $this->assertCount(2, $history);
+
+        $cancelEntry = $history->last();
+        $this->assertEquals(ReceivableLedgerEntryType::CANCELLATION, $cancelEntry->entry_type);
+        $this->assertEquals('100000.00', $cancelEntry->credit_amount);
+        $this->assertEquals('0.00', $cancelEntry->running_balance);
+    }
+
+    public function test_cross_tenant_isolation_is_enforced(): void
+    {
+        TenantContext::setTenantId($this->orgB->id);
+
+        $dto = new CreateInvoiceDTO(
+            organizationId: $this->orgA->id, // Org A
+            counterpartyId: $this->schoolMI->id,
+            bankAccountId: null,
+            receivableType: 'school_fee',
+            billingPeriod: '2026-03',
+            issueDate: '2026-03-01',
+            dueDate: '2026-03-31',
+            items: [
+                new InvoiceItemDTO(
+                    billingTypeId: $this->billingType->id,
+                    tariffVersionId: $this->tariffMI->id,
+                    itemName: 'Iuran',
+                    quantity: 1,
+                    unitPrice: '50000.00'
+                ),
+            ]
+        );
+
+        $this->expectException(CrossTenantViolationException::class);
+        $this->invoiceService->createDraft($dto, $this->maker);
+    }
+}
